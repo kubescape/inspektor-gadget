@@ -473,9 +473,9 @@ func TestPreStart_ParentWithChildren_NotEmitted(t *testing.T) {
 }
 
 // Retaining an exported record must not retain a caller's mutable byte buffer.
-func TestCopyBytesToLogValueOwnsBuffer(t *testing.T) {
+func TestByteSliceValueOwnsBuffer(t *testing.T) {
 	input := []byte{0, 255, 42}
-	value := copyBytesToLogValue(input)
+	value := attribute.ByteSliceValue(input)
 	input[0] = 99
 	require.Equal(t, []byte{0, 255, 42}, value.AsByteSlice())
 	require.Equal(t, attribute.BYTESLICE, value.Type())

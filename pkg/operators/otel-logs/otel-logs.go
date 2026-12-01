@@ -201,16 +201,8 @@ func (o *otelLogsOperatorInstance) init(gadgetCtx operators.GadgetContext) error
 	return nil
 }
 
-// copyBytesToLogValue copies the bytes and returns an attribute.Value.
-// The exported value must remain independent of the datasource buffer.
-func copyBytesToLogValue(b []byte) attribute.Value {
-	cp := make([]byte, len(b))
-	copy(cp, b)
-	return attribute.ByteSliceValue(cp)
-}
-
 // makeAttrPrep returns a function that will produce an attribute.KeyValue for the provided field.
-// It preserves scalar kinds and copies byte fields before the datasource is released.
+// It preserves scalar kinds; byte fields are copied by attribute.ByteSliceValue.
 func makeAttrPrep(f datasource.FieldAccessor, nameOverride string) (func(data datasource.Data) attribute.KeyValue, error) {
 	name := f.FullName()
 	if nameOverride != "" {
@@ -222,7 +214,7 @@ func makeAttrPrep(f datasource.FieldAccessor, nameOverride string) (func(data da
 		return nil, nil
 	}
 
-	kvf, err := datasource.GetKeyValueFunc[attribute.Key, attribute.Value](f, name, attribute.Int64Value, attribute.Float64Value, attribute.StringValue, attribute.BoolValue, copyBytesToLogValue)
+	kvf, err := datasource.GetKeyValueFunc[attribute.Key, attribute.Value](f, name, attribute.Int64Value, attribute.Float64Value, attribute.StringValue, attribute.BoolValue, attribute.ByteSliceValue)
 	if err != nil {
 		return nil, err
 	}
