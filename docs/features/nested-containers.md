@@ -165,6 +165,23 @@ Gadget images built before the option existed (`trace_exec` and `trace_dns`
 of v0.58.1) were run with the option on: they load, and trace the selected
 container only.
 
+## Checked by hand on Kubernetes
+
+A privileged `docker:dind` pod on a Kubernetes 1.34 node (containerd 1.7.28,
+kernel 6.12, cgroup v2). The container is in the cgroup namespace of the host,
+and its Docker daemon creates the cgroups of nested containers beside the
+cgroup of the pod. `ig` built from this change ran on the node with
+`--runtimes containerd -c dind`:
+
+| Activity inside the pod | Without the option | With `--nested-containers` |
+| --- | --- | --- |
+| A process of the pod itself | traced | traced |
+| `docker run` (bridge network): process and DNS query | dropped | traced. The DNS event has no process fields |
+| `docker run --network host`: process and DNS query | dropped | traced, with the process |
+| `docker build`, a `RUN` step: process | dropped | traced |
+
+All events carry the container and pod of the outer container.
+
 ## Limits
 
 - `Start()` needs the host PID namespace: the mount namespace of the host is
