@@ -29,17 +29,32 @@ struct {
 
 const volatile bool gadget_filter_nested = false;
 
-// How many steps up the chain of mount namespaces are followed. Keep in sync
-// with MaxDepth in pkg/nestedcontainers.
+// How many ancestors of a mount namespace are remembered. Keep in sync with
+// MaxDepth in pkg/nestedcontainers.
 #define GADGET_NESTED_MAX_DEPTH 4
 
-// Mount namespace id -> id of the mount namespace it was created from. Mount
-// namespaces created from the one of the host are not in it. Keep compatible
-// with MapSpec in pkg/nestedcontainers.
+// What is known about a mount namespace. Keep the layout equal to
+// struct nested_entry in pkg/nestedcontainers/bpf/nested-mntns.bpf.c.
+struct gadget_nested_mntns {
+	// Mount namespace ids are reused. gen tells the namespaces that had
+	// the same id apart.
+	__u64 gen;
+	// Not 0 once the namespace is freed. No task runs in it then: an entry
+	// that is still found with it set is the one of an earlier namespace
+	// with this id.
+	__u64 freed;
+	// The mount namespaces this one was created from, the nearest first,
+	// 0 after the last, and the generation each of them had then.
+	__u64 ancestor[GADGET_NESTED_MAX_DEPTH];
+	__u64 ancestor_gen[GADGET_NESTED_MAX_DEPTH];
+};
+
+// Mount namespace id -> struct gadget_nested_mntns. Keep compatible with
+// MapSpec in pkg/nestedcontainers.
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__type(key, gadget_mntns_id);
-	__type(value, gadget_mntns_id);
+	__type(value, struct gadget_nested_mntns);
 	__uint(max_entries, 16384);
 } gadget_nested_mntns_map SEC(".maps");
 
@@ -49,7 +64,8 @@ static __always_inline bool
 gadget_should_discard_mntns_id(gadget_mntns_id mntns_id)
 {
 	gadget_mntns_id id = mntns_id;
-	gadget_mntns_id *parent;
+	struct gadget_nested_mntns *entry;
+	struct gadget_nested_mntns *ancestor;
 
 	if (!gadget_filter_by_mntns)
 		return false;
@@ -58,15 +74,24 @@ gadget_should_discard_mntns_id(gadget_mntns_id mntns_id)
 	if (!gadget_filter_nested)
 		return true;
 
-	// For the mount namespace of the host or of an ordinary container, the
-	// first lookup finds nothing.
+	// The mount namespace of the host has no entry, and the one of an
+	// ordinary container has no ancestors.
+	entry = bpf_map_lookup_elem(&gadget_nested_mntns_map, &id);
+	if (!entry || entry->freed)
+		return true;
+
 #pragma unroll
 	for (int i = 0; i < GADGET_NESTED_MAX_DEPTH; i++) {
-		parent = bpf_map_lookup_elem(&gadget_nested_mntns_map, &id);
-		if (!parent)
+		id = entry->ancestor[i];
+		if (id == 0)
 			return true;
-		id = *parent;
-		if (bpf_map_lookup_elem(&gadget_mntns_filter_map, &id))
+		if (!bpf_map_lookup_elem(&gadget_mntns_filter_map, &id))
+			continue;
+		// The id of the ancestor can belong to another mount namespace
+		// by now: only the one this namespace was created from counts.
+		ancestor = bpf_map_lookup_elem(&gadget_nested_mntns_map, &id);
+		if (ancestor && !ancestor->freed &&
+		    ancestor->gen == entry->ancestor_gen[i])
 			return false;
 	}
 

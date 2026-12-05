@@ -110,3 +110,45 @@ func edgesFromProcs(procs map[int]procInfo, hostMntns uint64) map[uint64]uint64 
 	}
 	return edges
 }
+
+// ancestorsFromEdges turns the guessed edges (namespace -> the one it was
+// created from) into the ancestors of each namespace, the nearest first. Like
+// the eBPF program, it keeps the oldest MaxDepth of them. order lists every
+// namespace of the edges, each after its ancestors.
+func ancestorsFromEdges(edges map[uint64]uint64) (order []uint64, ancestors map[uint64][]uint64) {
+	ancestors = make(map[uint64][]uint64)
+	depth := make(map[uint64]int)
+	all := make(map[uint64]bool)
+	for mntns, parent := range edges {
+		all[mntns] = true
+		all[parent] = true
+	}
+
+	for mntns := range all {
+		var chain []uint64
+		seen := map[uint64]bool{mntns: true}
+		for cur := mntns; ; {
+			parent, ok := edges[cur]
+			if !ok || seen[parent] {
+				break
+			}
+			seen[parent] = true
+			chain = append(chain, parent)
+			cur = parent
+		}
+		depth[mntns] = len(chain)
+		if len(chain) > MaxDepth {
+			chain = chain[len(chain)-MaxDepth:]
+		}
+		ancestors[mntns] = chain
+		order = append(order, mntns)
+	}
+
+	sort.Slice(order, func(i, j int) bool {
+		if depth[order[i]] != depth[order[j]] {
+			return depth[order[i]] < depth[order[j]]
+		}
+		return order[i] < order[j]
+	})
+	return order, ancestors
+}

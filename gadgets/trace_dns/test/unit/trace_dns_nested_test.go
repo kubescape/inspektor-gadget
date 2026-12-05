@@ -72,7 +72,6 @@ func sendWithoutSocketRecord(payload []byte) error {
 	return syscall.Sendto(fd, udp, 0, &syscall.SockaddrInet4{Port: 53, Addr: [4]byte{127, 0, 0, 1}})
 }
 
-// TestTraceDnsNestedCgroup checks the cgroup filter on a network gadget. The
 // TestTraceDnsNested checks the filter of a network gadget with nested
 // containers. The gadget is attached to the network namespace of the test. The
 // runner plays the selected container; it keeps that network namespace and

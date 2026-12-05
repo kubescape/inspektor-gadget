@@ -40,36 +40,82 @@ import (
 
 //go:generate go run github.com/cilium/ebpf/cmd/bpf2go -target $TARGET -cc clang -cflags ${CFLAGS} nestedmntns ./bpf/nested-mntns.bpf.c -- -I./bpf/
 
-// MaxDepth is how many steps up the chain of mount namespaces are followed.
-// Keep in sync with GADGET_NESTED_MAX_DEPTH in include/gadget/mntns_filter.h.
+// MaxDepth is how many ancestors of a mount namespace are remembered. Keep in
+// sync with GADGET_NESTED_MAX_DEPTH in include/gadget/mntns_filter.h.
 const MaxDepth = 4
 
-// MapSpec is the spec of the map of the tracker: mount namespace id -> id of
-// the mount namespace it was created from. It must stay compatible with
-// gadget_nested_mntns_map in include/gadget/mntns_filter.h, or the eBPF
-// operator does not replace the map of a gadget with the one of the tracker.
+// Entry is what the tracker knows about a mount namespace: the value of its
+// map. The layout is the one of struct nested_entry in the eBPF program.
+type Entry struct {
+	// Gen tells the mount namespaces that had the same id apart: ids are
+	// reused, and every entry gets a new generation.
+	Gen uint64
+	// Freed is not 0 once the namespace is freed. The entry stays, for the
+	// events that are read after that, until the id is given to a new
+	// namespace or the map is full.
+	Freed uint64
+	// Ancestors are the mount namespaces this one was created from, the
+	// nearest first, 0 after the last. A namespace created from the mount
+	// namespace of the host has none.
+	Ancestors [MaxDepth]uint64
+	// AncestorGens[i] is the generation Ancestors[i] had when this
+	// namespace was created. The ancestor counts only while its entry
+	// still has that generation.
+	AncestorGens [MaxDepth]uint64
+}
+
+// MapSpec is the spec of the map of the tracker: mount namespace id -> Entry.
+// It must stay compatible with gadget_nested_mntns_map in
+// include/gadget/mntns_filter.h, or the eBPF operator does not replace the
+// map of a gadget with the one of the tracker.
 var MapSpec = ebpf.MapSpec{
-	Type:       ebpf.Hash,
+	Type:       ebpf.LRUHash,
 	KeySize:    8,
-	ValueSize:  8,
+	ValueSize:  2*8 + 2*8*MaxDepth,
 	MaxEntries: 16384,
 }
 
+// How the tracker is attached to copy_mnt_ns, see Mode.
+const (
+	ModeFexit  = "fexit"
+	ModeKprobe = "kprobe"
+)
+
+// scanGenBase is the first generation given by the scan. The eBPF programs
+// count from 1.
+const scanGenBase = uint64(1) << 63
+
 type tracker struct {
-	objs  nestedmntnsObjects
-	links []link.Link
+	coll   *ebpf.Collection
+	nested *ebpf.Map
+	links  []link.Link
+	mode   string
+	hostNs uint64
 }
 
 func (t *tracker) close() {
 	for _, l := range t.links {
 		gadgets.CloseLink(l)
 	}
-	t.objs.Close()
+	if t.coll != nil {
+		t.coll.Close()
+	}
+}
+
+func (t *tracker) lookup(mntns uint64) (Entry, bool) {
+	var e Entry
+	if err := t.nested.Lookup(mntns, &e); err != nil {
+		return Entry{}, false
+	}
+	return e, true
 }
 
 var (
 	mu      sync.RWMutex
 	current *tracker
+
+	// forceKprobe makes Start skip fexit. For tests.
+	forceKprobe bool
 )
 
 func hostMntns() (uint64, error) {
@@ -79,6 +125,70 @@ func hostMntns() (uint64, error) {
 		return 0, fmt.Errorf("reading the mount namespace of the host from %s: %w", path, err)
 	}
 	return st.Ino, nil
+}
+
+// The programs of each mode. ig_mntns_free is in both.
+var modePrograms = map[string][]string{
+	ModeFexit:  {"ig_mntns_copy_fx"},
+	ModeKprobe: {"ig_mntns_copy_e", "ig_mntns_copy_x"},
+}
+
+// load loads the programs of one mode and attaches them.
+func load(mode string, hostNs uint64) (*tracker, error) {
+	spec, err := loadNestedmntns()
+	if err != nil {
+		return nil, fmt.Errorf("loading the eBPF spec: %w", err)
+	}
+	if err := spec.Variables["host_mntns"].Set(hostNs); err != nil {
+		return nil, fmt.Errorf("setting the host mount namespace: %w", err)
+	}
+	for other, names := range modePrograms {
+		if other == mode {
+			continue
+		}
+		for _, name := range names {
+			delete(spec.Programs, name)
+		}
+	}
+
+	opts := ebpf.CollectionOptions{
+		Programs: ebpf.ProgramOptions{KernelTypes: btfgen.GetBTFSpec()},
+	}
+	coll, err := ebpf.NewCollectionWithOptions(spec, opts)
+	if err != nil {
+		return nil, fmt.Errorf("loading the eBPF programs: %w", err)
+	}
+	t := &tracker{
+		coll:   coll,
+		nested: coll.Maps[gadgets.NestedMntNsMapName],
+		mode:   mode,
+		hostNs: hostNs,
+	}
+
+	attach := func(l link.Link, err error) error {
+		if err != nil {
+			return err
+		}
+		t.links = append(t.links, l)
+		return nil
+	}
+	switch mode {
+	case ModeFexit:
+		err = attach(link.AttachTracing(link.TracingOptions{Program: coll.Programs["ig_mntns_copy_fx"]}))
+	default:
+		err = errors.Join(
+			attach(link.Kprobe("copy_mnt_ns", coll.Programs["ig_mntns_copy_e"], nil)),
+			attach(link.Kretprobe("copy_mnt_ns", coll.Programs["ig_mntns_copy_x"], nil)),
+		)
+	}
+	// Without it, entries would stay when a namespace is freed, and its id
+	// is soon given to another namespace.
+	err = errors.Join(err, attach(link.Kprobe("free_mnt_ns", coll.Programs["ig_mntns_free"], nil)))
+	if err != nil {
+		t.close()
+		return nil, fmt.Errorf("attaching to the kernel: %w", err)
+	}
+	return t, nil
 }
 
 // Start loads the tracker, once for the process. Calling it again does
@@ -100,50 +210,50 @@ func Start() error {
 		return err
 	}
 
-	spec, err := loadNestedmntns()
-	if err != nil {
-		return fmt.Errorf("loading the eBPF spec: %w", err)
+	var t *tracker
+	var fexitErr error
+	if !forceKprobe {
+		t, fexitErr = load(ModeFexit, hostNs)
 	}
-	if err := spec.Variables["host_mntns"].Set(hostNs); err != nil {
-		return fmt.Errorf("setting the host mount namespace: %w", err)
-	}
-
-	t := &tracker{}
-	opts := ebpf.CollectionOptions{
-		Programs: ebpf.ProgramOptions{KernelTypes: btfgen.GetBTFSpec()},
-	}
-	if err := spec.LoadAndAssign(&t.objs, &opts); err != nil {
-		return fmt.Errorf("loading the eBPF programs: %w", err)
-	}
-
-	attach := func(l link.Link, err error) error {
+	if t == nil {
+		// fexit needs a kernel with BTF and trampolines for the
+		// architecture.
+		t, err = load(ModeKprobe, hostNs)
 		if err != nil {
-			return err
+			return errors.Join(fexitErr, err)
 		}
-		t.links = append(t.links, l)
-		return nil
-	}
-	err = errors.Join(
-		attach(link.Kprobe("copy_mnt_ns", t.objs.IgMntnsCopyE, nil)),
-		attach(link.Kretprobe("copy_mnt_ns", t.objs.IgMntnsCopyX, nil)),
-		// Without it, entries would stay when a namespace is freed, and its
-		// id is soon given to another namespace.
-		attach(link.Kprobe("free_mnt_ns", t.objs.IgMntnsFree, nil)),
-	)
-	if err != nil {
-		t.close()
-		return fmt.Errorf("attaching to the kernel: %w", err)
 	}
 
-	// The namespaces that exist already. The programs are attached first,
-	// and what they record is not overwritten: it is exact, the scan is a
-	// guess.
-	for mntns, parent := range edgesFromProcs(readProcs(host.HostProcFs), hostNs) {
-		t.objs.GadgetNestedMntnsMap.Update(mntns, parent, ebpf.UpdateNoExist)
-	}
+	t.scan(readProcs(host.HostProcFs))
 
 	current = t
 	return nil
+}
+
+// scan adds the namespaces that exist already. The programs are attached
+// first, and what they record is not overwritten: it is exact, the scan is a
+// guess.
+func (t *tracker) scan(procs map[int]procInfo) {
+	order, ancestors := ancestorsFromEdges(edgesFromProcs(procs, t.hostNs))
+	gen := scanGenBase
+	for _, mntns := range order {
+		gen++
+		e := Entry{Gen: gen}
+		complete := true
+		for i, ancestor := range ancestors[mntns] {
+			// Its entry was written before, by this loop or by a program.
+			a, ok := t.lookup(ancestor)
+			if !ok {
+				complete = false
+				break
+			}
+			e.Ancestors[i] = ancestor
+			e.AncestorGens[i] = a.Gen
+		}
+		if complete {
+			t.nested.Update(mntns, e, ebpf.UpdateNoExist)
+		}
+	}
 }
 
 // Stop unloads the tracker. Gadgets that got its map keep it, with the
@@ -167,36 +277,49 @@ func Map() *ebpf.Map {
 	if current == nil {
 		return nil
 	}
-	return current.objs.GadgetNestedMntnsMap
+	return current.nested
 }
 
-// Parent returns the mount namespace that mntns was created from. It returns
-// false for a namespace created from the mount namespace of the host, and when
-// the tracker does not run.
-func Parent(mntns uint64) (uint64, bool) {
+// Mode returns how the running tracker is attached to copy_mnt_ns: ModeFexit
+// or ModeKprobe. It returns "" when the tracker does not run.
+func Mode() string {
 	mu.RLock()
 	defer mu.RUnlock()
 
 	if current == nil {
-		return 0, false
+		return ""
 	}
-	var parent uint64
-	if err := current.objs.GadgetNestedMntnsMap.Lookup(mntns, &parent); err != nil {
-		return 0, false
-	}
-	return parent, true
+	return current.mode
 }
 
-func resolve(mntns uint64, parent func(uint64) (uint64, bool), known func(uint64) bool) (uint64, bool) {
-	for i := 0; i < MaxDepth; i++ {
-		next, ok := parent(mntns)
-		if !ok {
-			return 0, false
+// Lookup returns the entry of a mount namespace. The mount namespace of the
+// host has none, and no namespace has one when the tracker does not run.
+func Lookup(mntns uint64) (Entry, bool) {
+	mu.RLock()
+	defer mu.RUnlock()
+
+	if current == nil {
+		return Entry{}, false
+	}
+	return current.lookup(mntns)
+}
+
+func resolve(mntns uint64, lookup func(uint64) (Entry, bool), known func(uint64) bool) (uint64, bool) {
+	e, ok := lookup(mntns)
+	if !ok {
+		return 0, false
+	}
+	for i, ancestor := range e.Ancestors {
+		if ancestor == 0 {
+			break
 		}
-		if known(next) {
-			return next, true
+		if !known(ancestor) {
+			continue
 		}
-		mntns = next
+		// The id can belong to another mount namespace by now.
+		if a, ok := lookup(ancestor); ok && a.Gen == e.AncestorGens[i] {
+			return ancestor, true
+		}
 	}
 	return 0, false
 }
@@ -235,42 +358,17 @@ func SetFilterVars(vars VarSetter) {
 	vars.SetVar(gadgets.FilterNestedName, true)
 }
 
-// Resolve follows the chain of mount namespaces from mntns upwards, MaxDepth
-// steps at most, and returns the first ancestor for which known returns true.
-// mntns itself is not tried.
+// Resolve returns the nearest ancestor of the mount namespace mntns for which
+// known returns true: the namespace it was created from, directly or through
+// other namespaces. mntns itself is not tried. An ancestor whose id was given
+// to another mount namespace since is not returned.
 func Resolve(mntns uint64, known func(uint64) bool) (uint64, bool) {
-	return resolve(mntns, Parent, known)
-}
-
-// ForgetBelow deletes the entries of the mount namespaces that were created,
-// directly or not, from mntns. To call when the container of mntns is gone:
-// its id can be given to another namespace.
-func ForgetBelow(mntns uint64) {
 	mu.RLock()
 	defer mu.RUnlock()
 
-	if current == nil {
-		return
+	// Most events that reach this are of the host.
+	if current == nil || mntns == current.hostNs {
+		return 0, false
 	}
-	m := current.objs.GadgetNestedMntnsMap
-
-	edges := make(map[uint64]uint64)
-	var key, value uint64
-	iter := m.Iterate()
-	for iter.Next(&key, &value) {
-		edges[key] = value
-	}
-	// An iteration that was interrupted misses entries. They go when their
-	// namespace is freed.
-
-	parent := func(k uint64) (uint64, bool) {
-		p, ok := edges[k]
-		return p, ok
-	}
-	isRoot := func(k uint64) bool { return k == mntns }
-	for key := range edges {
-		if _, ok := resolve(key, parent, isRoot); ok {
-			m.Delete(key)
-		}
-	}
+	return resolve(mntns, current.lookup, known)
 }

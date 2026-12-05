@@ -17,6 +17,7 @@ package containercollection
 import (
 	"fmt"
 	"math/rand"
+	"sync"
 	"testing"
 	"time"
 
@@ -363,12 +364,37 @@ func TestEnrichNestedMntns(t *testing.T) {
 	// The container itself is not its own nested namespace.
 	require.Nil(t, cc.LookupContainerByNestedMntns(8000))
 
-	// The outer container is gone and its mount namespace id may be reused:
-	// a nested namespace must not resolve to the removed container.
+	// Without a cache of removed containers, the nested namespace resolves
+	// to nothing once the outer container is gone.
 	cc.RemoveContainer("outer-id")
 	require.Nil(t, cc.LookupContainerByNestedMntns(9000))
 	var ev types.CommonData
 	cc.EnrichByMntNs(&ev, 9000)
+	require.Empty(t, ev.Runtime.ContainerName)
+}
+
+// TestEnrichNestedMntnsRemovedContainer: a removed container stays in the
+// cache for late events, and holds its mount namespace until it leaves the
+// cache. The late events of its nested containers are enriched like its own.
+func TestEnrichNestedMntnsRemovedContainer(t *testing.T) {
+	cc := newNestedTestCollection(t)
+	cc.cachedContainers = &sync.Map{}
+
+	cc.RemoveContainer("outer-id")
+	require.Nil(t, cc.LookupContainerByMntns(8000))
+
+	for _, nested := range []uint64{9000, 9100} {
+		var ev types.CommonData
+		cc.EnrichByMntNs(&ev, nested)
+		require.Equal(t, "outer-id", ev.Runtime.ContainerID)
+
+		event := &nestedTestEvent{mntns: nested}
+		require.True(t, cc.EnrichEventByMntNs(event))
+		require.Equal(t, "outer-id", event.container.Runtime.ContainerID)
+	}
+
+	var ev types.CommonData
+	cc.EnrichByMntNs(&ev, 9500)
 	require.Empty(t, ev.Runtime.ContainerName)
 }
 

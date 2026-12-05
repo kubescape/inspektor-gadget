@@ -219,9 +219,6 @@ func (cc *ContainerCollection) removeContainer(id string, container *Container) 
 		log.Warn("container not found or mismatch in mntns lookup map")
 	} else {
 		cc.containersByMntNs.Delete(container.Mntns)
-		// The id of the mount namespace can be given to another namespace:
-		// what was created from this one must not point to the next owner.
-		nestedcontainers.ForgetBelow(container.Mntns)
 	}
 
 	// Remove from NetNs lookup; arrays should be immutable, so recreate them
@@ -360,6 +357,10 @@ func (cc *ContainerCollection) LookupContainerByMntns(mntnsid uint64) *Container
 // container of the collection, or when the tracker of nested containers does
 // not run.
 //
+// A container that was removed is still found while it is kept for late
+// events (WithTracerCollection): it holds its mount namespace until then, so
+// the id cannot belong to another container yet.
+//
 // It is kept apart from LookupContainerByMntns, whose callers act on the
 // container that owns the namespace.
 func (cc *ContainerCollection) LookupContainerByNestedMntns(mntnsid uint64) *Container {
@@ -367,14 +368,21 @@ func (cc *ContainerCollection) LookupContainerByNestedMntns(mntnsid uint64) *Con
 	if resolve == nil {
 		resolve = nestedcontainers.Resolve
 	}
-	ancestor, ok := resolve(mntnsid, func(m uint64) bool {
-		return cc.LookupContainerByMntns(m) != nil
-	})
+	lookup := func(m uint64) *Container {
+		if c := cc.LookupContainerByMntns(m); c != nil {
+			return c
+		}
+		if cc.cachedContainers != nil {
+			return lookupContainerByMntns(cc.cachedContainers, m)
+		}
+		return nil
+	}
+	ancestor, ok := resolve(mntnsid, func(m uint64) bool { return lookup(m) != nil })
 	if !ok {
 		return nil
 	}
-	// The container can be removed between the two lookups: nil then.
-	return cc.LookupContainerByMntns(ancestor)
+	// The container can go away between the two lookups: nil then.
+	return lookup(ancestor)
 }
 
 // LookupContainersByNetns returns a slice of containers that run in a given

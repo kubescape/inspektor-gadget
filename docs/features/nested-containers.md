@@ -11,49 +11,69 @@ relation itself, when a namespace is created.
 
 ## The tracker
 
-`pkg/nestedcontainers` loads three small eBPF programs, once for the process
-(`Start()`):
+`pkg/nestedcontainers` loads a small set of eBPF programs, once for the
+process (`Start()`):
 
 | Program | Attached to | What it does |
 | --- | --- | --- |
-| `ig_mntns_copy_e`, `ig_mntns_copy_x` | `copy_mnt_ns` (kprobe and kretprobe) | When a task creates a mount namespace (`clone` or `unshare` with `CLONE_NEWNS`), records `new ID -> ID of the namespace the task was in` |
-| `ig_mntns_free` | `free_mnt_ns` (kprobe) | Deletes the entry of the freed namespace. Mount namespace IDs are reused quickly |
+| `ig_mntns_copy_fx` | `copy_mnt_ns` (fexit) | When a task creates a mount namespace (`clone` or `unshare` with `CLONE_NEWNS`), writes the entry of the new namespace |
+| `ig_mntns_copy_e`, `ig_mntns_copy_x` | `copy_mnt_ns` (kprobe and kretprobe) | The same, loaded instead when fexit is not available (no kernel BTF, or no trampolines for the architecture). A kretprobe has a limited number of instances and can miss returns when many tasks create namespaces at once |
+| `ig_mntns_free` | `free_mnt_ns` (kprobe) | Marks the entry of the freed namespace |
 
-The map is `gadget_nested_mntns_map` (`nestedcontainers.MapSpec`, `Map()`).
+`Mode()` tells which of the two is in use.
 
-A namespace created from the mount namespace of the host is not recorded: that
-is an ordinary container. So the map only holds the namespaces created inside
-containers: one entry per nested container, and one per `unshare -m` in a
-container.
+The map is `gadget_nested_mntns_map` (`nestedcontainers.MapSpec`, `Map()`):
+mount namespace ID to `Entry`.
+
+| Field of `Entry` | Meaning |
+| --- | --- |
+| `Gen` | A generation, new for every entry. Mount namespace IDs are reused quickly, and the generation tells the namespaces that had the same ID apart |
+| `Freed` | Not 0 once the namespace is freed |
+| `Ancestors` | The mount namespaces it was created from, the nearest first, `MaxDepth` (4) at most. With more, the oldest are kept: they are the containers |
+| `AncestorGens` | The generation each ancestor had when the namespace was created |
+
+A namespace created from the mount namespace of the host is an ordinary
+container: its entry has no ancestors. The mount namespace of the host has no
+entry.
 
 A container runtime inside a container starts a nested container from its own
 mount namespace, which is the one of the outer container. This does not depend
 on cgroups: a privileged container on Kubernetes shares the cgroup namespace
 of the host, and its nested containers get cgroups beside its own, not below.
 
-User space reads the relation with `Parent()` and `Resolve()`, which follows
-the chain upwards for `MaxDepth` (4) steps. `ForgetBelow()` deletes the entries
-below a namespace.
+An ancestor counts only while the entry of its ID still has the generation
+that was recorded, and is not freed. So a namespace is never attributed to
+the next owner of the ID of its ancestor. A namespace in between that goes
+away changes nothing: every entry holds all its ancestors.
+
+Entries are not deleted when a namespace is freed: the last events of a
+short-lived nested container (an image build step) are read by user space
+after it ended, and still need their container. An entry is replaced when its
+ID is given to a new namespace. The map is an LRU map: when it is full
+(16384 entries), the entries that were not used for the longest time go first.
+
+User space reads the relation with `Lookup()` and `Resolve()`, which returns
+the nearest ancestor that the caller knows.
 
 ### Namespaces that already exist
 
-`Start()` also scans `/proc` (`edgesFromProcs()`): a mount namespace gets the
-mount namespace of the parent of a process that runs in it. A namespace with a
-process whose parent is in the host namespace is an ordinary container and
-gets no entry. This is a guess by process parent, used only for namespaces
-created before the tracker started. What the eBPF programs record is not
-overwritten.
+`Start()` also scans `/proc` (`edgesFromProcs()`, `ancestorsFromEdges()`): a
+mount namespace gets the mount namespace of the parent of a process that runs
+in it. A namespace with a process whose parent is in the host namespace is an
+ordinary container and gets no ancestors. This is a guess by process parent,
+used only for namespaces created before the tracker started. What the eBPF
+programs record is not overwritten.
 
 ## The filter
 
 `gadget_should_discard_mntns_id()` keeps an event when its mount namespace is
 in `gadget_mntns_filter_map`, as before. When the variable
 `gadget_filter_nested` is set, it also keeps the event when one of the
-ancestors of the mount namespace is in that map. It follows
-`gadget_nested_mntns_map` upwards for `GADGET_NESTED_MAX_DEPTH` (4) steps.
+ancestors in the entry of the mount namespace is in that map, with the
+recorded generation.
 
-Every gadget that filters by container uses this function, so all of them
-handle nested containers: the ones that filter on the current task
+Every eBPF gadget that filters by container with this function handles nested
+containers: the ones that filter on the current task
 (`gadget_should_discard_data_current()`), the ones that call it directly, and
 the network gadgets, which filter on the mount namespace stored for a socket.
 
@@ -66,9 +86,8 @@ Without them the gadget loads its own map with a single entry
 (`shrinkUnusedNestedMap()`) and never reads it. A gadget image built before
 the option existed does not declare the map or the variable and ignores both.
 
-An event that is dropped costs one more map lookup: for the mount namespace of
-the host or of an ordinary container, the first lookup in the nested map finds
-nothing.
+An event that is dropped costs one more map lookup: the mount namespace of the
+host has no entry, and an ordinary container has no ancestors.
 
 ## Network gadgets
 
@@ -126,10 +145,13 @@ collection.
 `LookupContainerByMntns()` is not changed and does not return a container for
 a nested namespace: its callers act on the container that owns the namespace.
 
-When a container is removed from the collection, the entries below its mount
-namespace are deleted (`ForgetBelow()`), and its nested namespaces resolve to
-nothing. Events of a nested container that arrive after its outer container
-was removed are not enriched.
+A removed container that is kept for late events (`WithTracerCollection()`)
+is still found: it holds its mount namespace until it leaves that cache, so
+the ID cannot belong to another container yet. Without that cache, a nested
+namespace resolves to nothing once its outer container is removed.
+
+The option is for the whole process: while the tracker runs, every gadget
+that is filtered by container gets the variables.
 
 ## Cost
 
@@ -139,27 +161,28 @@ that the filter drops), three rounds each, kernel 6.8, x86-64:
 
 | | `ig_execve_e` (the program that filters), average per run |
 | --- | --- |
-| Without the option | 284 to 370 ns |
-| With the option | 364 to 379 ns |
+| Without the option | 289 to 363 ns |
+| With the option | 390 to 458 ns |
 
-The difference is within the noise of the measurement. The programs of the
-tracker run only when a mount namespace is created or freed.
+About 100 ns more for an event that is dropped. The programs of the tracker
+run only when a mount namespace is created or freed.
 
 ## Tests
 
 | Test | What it covers |
 | --- | --- |
-| `pkg/nestedcontainers` (`TestTracker`, `TestTrackerScan`, `TestResolve`, `TestEdgesFromProcs`, `TestStartOrWarnFailure`) | The tracker, the scan of `/proc`, the chain walk, a tracker that cannot start |
-| `TestTraceExecNested` (`gadgets/trace_exec/test/unit`) | The filter: option off, on, a chain of two namespaces, a gadget that does not select the ancestor |
+| `pkg/nestedcontainers` (`TestTracker`, `TestTrackerScan`, `TestResolve`, `TestEdgesFromProcs`, `TestAncestorsFromEdges`, `TestMapSpec`, `TestStartOrWarnFailure`) | The tracker with fexit and with kprobes, the scan of `/proc`, generations, freed entries, a tracker that cannot start |
+| `TestTraceExecNested`, `TestTraceExecNestedGeneration` (`gadgets/trace_exec/test/unit`) | The filter: option off, on, two levels, a gadget that does not select the ancestor, an ancestor ID that belonged to another namespace, entries of freed namespaces |
 | `TestTraceDnsNested` (`gadgets/trace_dns/test/unit`) | The packet filter: a socket in the same network namespace, a packet without socket record, a process filter |
 | `TestShrinkUnusedNestedMap` (`pkg/operators/ebpf`) | The one-entry map without the option |
-| `TestEnrichNestedMntns`, `TestEnrichEventByNestedMntns` (`pkg/container-collection`) | Container fields of nested events |
+| `TestEnrichNestedMntns`, `TestEnrichNestedMntnsRemovedContainer`, `TestEnrichEventByNestedMntns` (`pkg/container-collection`) | Container fields of nested events, also after the outer container was removed |
 | `TestLocalManagerNestedContainers` (`pkg/operators/localmanager`) | The parameter starts and stops the tracker |
 | `TestNestedContainers` (`integration/ig/non-k8s`) | End to end on Docker-in-Docker with `trace_exec` and `trace_dns`: `docker run`, `docker run --network host`, `docker build`, and a container of a second, privileged Docker-in-Docker that shares the cgroup namespace (two levels) |
 
 The unit tests need root and the host PID namespace. They start a copy of the
 test binary in a new mount namespace as the nested process
-(`utils.StartNestedChild()`).
+(`utils.StartNestedChild()`). In a container, the test of a namespace created
+from the host namespace is skipped: run the package once on a host for it.
 
 Gadget images built before the option existed (`trace_exec` and `trace_dns`
 of v0.58.1) were run with the option on: they load, and trace the selected
@@ -171,7 +194,7 @@ A privileged `docker:dind` pod on a Kubernetes 1.34 node (containerd 1.7.28,
 kernel 6.12, cgroup v2). The container is in the cgroup namespace of the host,
 and its Docker daemon creates the cgroups of nested containers beside the
 cgroup of the pod. `ig` built from this change ran on the node with
-`--runtimes containerd -c dind`:
+`--runtimes containerd -c dind` (the tracker attached with fexit):
 
 | Activity inside the pod | Without the option | With `--nested-containers` |
 | --- | --- | --- |
@@ -187,14 +210,22 @@ All events carry the container and pod of the outer container.
 - `Start()` needs the host PID namespace: the mount namespace of the host is
   read from process 1.
 - `free_mnt_ns` is a static kernel function. On a kernel build that inlines
-  it, `Start()` fails and nothing is loaded.
+  it, `Start()` fails and nothing is loaded. If it is inlined in part, frees
+  are missed: entries then stay unmarked until their ID is reused.
+- With the kprobe fallback, the creation of a namespace can be missed under
+  load. That nested container is then dropped by the filter, with no log.
 - A nested process whose parents ended before the tracker started is not found
   by the scan.
-- If the outer namespace is freed while a nested one still exists, the entry
-  of the nested one names an ID that can be given to another namespace.
-- Namespaces more than `MaxDepth` (4) levels below a selected container are
-  not followed.
+- Only `MaxDepth` (4) ancestors are kept, the oldest ones.
 - A process that enters the mount namespace of a container with `setns` and
   then creates a namespace is recorded below that container.
+- A container runtime that does not run in the mount namespace of the host
+  (snap, rootless, a node that is itself a container): all its containers get
+  ancestors, and one entry each. Selecting such a container still works.
+- A container started through a Docker socket of the host that is mounted
+  into a container is not nested: the host runtime creates it.
+- Gadgets that do not filter with `gadget_should_discard_mntns_id()` do not
+  see nested containers: the WebAssembly filter helper (`advise_seccomp`), and
+  uprobes, which are attached to the binaries of the selected container only.
 - Not tried: containerd or podman as the inner runtime, arm64 at run time,
   kernels older than 6.8.

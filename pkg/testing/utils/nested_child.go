@@ -40,8 +40,9 @@ import (
 //	udp=<addr>=<hex>    send one UDP datagram
 //
 // After the actions the child prints "ready <first> <last>", the mount
-// namespace ids before and after the actions, and keeps
-// running (and its socket open) until its stdin is closed.
+// namespace ids before and after the actions. It then does the actions it
+// reads from its stdin, one list per line, and answers each line with "done".
+// It runs (and keeps its sockets open) until its stdin is closed.
 const nestedChildEnv = "IG_TEST_NESTED_CHILD"
 
 func init() {
@@ -67,15 +68,11 @@ func threadMntns() (uint64, error) {
 	return st.Ino, nil
 }
 
-func runNestedChild(spec string) error {
-	// Namespaces belong to a thread: everything happens on this one.
-	runtime.LockOSThread()
+// nestedChildConns are the sockets of the udp actions, kept open while the
+// child runs.
+var nestedChildConns []net.Conn
 
-	first, err := threadMntns()
-	if err != nil {
-		return err
-	}
-
+func doNestedChildActions(spec string) error {
 	var actions []string
 	if spec != "" {
 		actions = strings.Split(spec, ",")
@@ -110,7 +107,7 @@ func runNestedChild(spec string) error {
 			if err != nil {
 				return err
 			}
-			defer conn.Close()
+			nestedChildConns = append(nestedChildConns, conn)
 			if _, err := conn.Write(payload); err != nil {
 				return err
 			}
@@ -118,14 +115,34 @@ func runNestedChild(spec string) error {
 			return fmt.Errorf("unknown action %q", actions[i])
 		}
 	}
+	return nil
+}
 
+func runNestedChild(spec string) error {
+	// Namespaces belong to a thread: everything happens on this one.
+	runtime.LockOSThread()
+
+	first, err := threadMntns()
+	if err != nil {
+		return err
+	}
+	if err := doNestedChildActions(spec); err != nil {
+		return err
+	}
 	last, err := threadMntns()
 	if err != nil {
 		return err
 	}
 	fmt.Printf("ready %d %d\n", first, last)
-	_, err = io.Copy(io.Discard, os.Stdin)
-	return err
+
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		if err := doNestedChildActions(scanner.Text()); err != nil {
+			return err
+		}
+		fmt.Println("done")
+	}
+	return scanner.Err()
 }
 
 // NestedChildExec is the action of StartNestedChild that runs path with one
@@ -155,7 +172,20 @@ type NestedChild struct {
 	// Comm is the command name of the process, as the kernel reports it.
 	Comm string
 
-	stop func()
+	stop   func()
+	stdin  io.Writer
+	stdout *bufio.Reader
+}
+
+// Do makes the running child do more actions, in the mount namespace it is
+// in, and waits until they are done.
+func (c *NestedChild) Do(t testing.TB, actions ...string) {
+	t.Helper()
+	_, err := fmt.Fprintln(c.stdin, strings.Join(actions, ","))
+	require.NoError(t, err)
+	line, err := c.stdout.ReadString('\n')
+	require.NoError(t, err, "the nested child did not do %v", actions)
+	require.Equal(t, "done\n", line)
 }
 
 // Stop ends the child and waits for it. It is also called when the test ends.
@@ -188,7 +218,7 @@ func StartNestedChild(t testing.TB, runner *Runner, actions ...string) *NestedCh
 	require.NoError(t, runner.Run(cmd.Start), "starting the nested child")
 
 	stopped := false
-	child := &NestedChild{Pid: cmd.Process.Pid}
+	child := &NestedChild{Pid: cmd.Process.Pid, stdin: stdin, stdout: bufio.NewReader(stdout)}
 	child.stop = func() {
 		if stopped {
 			return
@@ -199,7 +229,7 @@ func StartNestedChild(t testing.TB, runner *Runner, actions ...string) *NestedCh
 	}
 	t.Cleanup(child.stop)
 
-	line, err := bufio.NewReader(stdout).ReadString('\n')
+	line, err := child.stdout.ReadString('\n')
 	require.NoError(t, err, "the nested child did not get ready")
 	_, err = fmt.Sscanf(line, "ready %d %d\n", &child.FirstMntnsID, &child.MntnsID)
 	require.NoError(t, err, "unexpected line from the nested child: %q", line)

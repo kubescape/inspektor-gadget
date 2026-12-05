@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"github.com/stretchr/testify/require"
 
 	gadgettesting "github.com/inspektor-gadget/inspektor-gadget/gadgets/testing"
@@ -102,6 +103,97 @@ func TestTraceExecNested(t *testing.T) {
 			require.Equal(t, child.MntnsID, got[0].Proc.MntNsID,
 				"the event keeps the mount namespace of the nested process")
 			require.NotEqual(t, runner.Info.MountNsID, got[0].Proc.MntNsID)
+		})
+	}
+}
+
+// TestTraceExecNestedGeneration checks that the filter does not trust the id
+// of an ancestor alone. Mount namespace ids are reused: an entry that names
+// the id of the selected mount namespace, from the time that id belonged to
+// another namespace, must not get its events through. The map is written by
+// hand, as the tracker would.
+func TestTraceExecNestedGeneration(t *testing.T) {
+	gadgettesting.InitUnitTest(t)
+
+	const selectedGen = 7
+
+	testCases := map[string]struct {
+		// ancestorGen is the generation of the selected namespace that the
+		// entry of the child remembers.
+		ancestorGen uint64
+		// position of the selected namespace in the ancestors of the child.
+		position int
+		// freed: the entry of the child, or of the selected namespace, is
+		// left from a namespace that was freed.
+		childFreed    bool
+		selectedFreed bool
+		wantEvent     bool
+	}{
+		"same_generation":             {ancestorGen: selectedGen, wantEvent: true},
+		"same_generation_far":         {ancestorGen: selectedGen, position: nestedcontainers.MaxDepth - 1, wantEvent: true},
+		"earlier_owner_of_the_id":     {ancestorGen: selectedGen - 1},
+		"stale_entry_of_the_child":    {ancestorGen: selectedGen, childFreed: true},
+		"stale_entry_of_the_selected": {ancestorGen: selectedGen, selectedFreed: true},
+	}
+
+	for name, testCase := range testCases {
+		t.Run(name, func(t *testing.T) {
+			marker := "nested-generation-" + name
+			runner := utils.NewRunnerWithTest(t, nil)
+			selected := runner.Info.MountNsID
+
+			spec := nestedcontainers.MapSpec
+			nestedMap, err := ebpf.NewMap(&spec)
+			require.NoError(t, err)
+			t.Cleanup(func() { nestedMap.Close() })
+
+			opts := gadgetrunner.GadgetRunnerOpts[ExpectedTraceExecEvent]{
+				Image:   "trace_exec",
+				Timeout: 5 * time.Second,
+				ParamValues: api.ParamValues{
+					"operator.oci.ebpf.ignore-failed": "false",
+				},
+				MntnsFilterMap: utils.CreateMntNsFilterMap(t, selected),
+				NestedMntnsMap: nestedMap,
+				OnGadgetRun: func(gadgetCtx operators.GadgetContext) error {
+					child := utils.StartNestedChild(t, runner)
+
+					entry := nestedcontainers.Entry{Gen: 20}
+					for i := 0; i < testCase.position; i++ {
+						// Namespaces in between, which nobody selects.
+						entry.Ancestors[i] = selected + 1000 + uint64(i)
+						entry.AncestorGens[i] = 1
+					}
+					entry.Ancestors[testCase.position] = selected
+					entry.AncestorGens[testCase.position] = testCase.ancestorGen
+					if testCase.childFreed {
+						entry.Freed = 1
+					}
+					selectedEntry := nestedcontainers.Entry{Gen: selectedGen}
+					if testCase.selectedFreed {
+						selectedEntry.Freed = 1
+					}
+					require.NoError(t, nestedMap.Put(child.MntnsID, entry))
+					require.NoError(t, nestedMap.Put(selected, selectedEntry))
+
+					child.Do(t, utils.NestedChildExec("/bin/echo", marker))
+					return nil
+				},
+			}
+			gadgetRunner := gadgetrunner.NewGadgetRunner(t, opts)
+			gadgetRunner.RunGadget()
+
+			var got []ExpectedTraceExecEvent
+			for _, ev := range gadgetRunner.CapturedEvents {
+				if strings.Contains(ev.Args, marker) {
+					got = append(got, ev)
+				}
+			}
+			if testCase.wantEvent {
+				require.Len(t, got, 1, "the nested process must be traced once")
+			} else {
+				require.Empty(t, got, "a namespace below an earlier owner of the id must not be traced")
+			}
 		})
 	}
 }

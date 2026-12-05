@@ -8,9 +8,18 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
+	"structs"
 
 	"github.com/cilium/ebpf"
 )
+
+type nestedmntnsNestedEntry struct {
+	_           structs.HostLayout
+	Gen         uint64
+	Freed       uint64
+	Ancestor    [4]uint64
+	AncestorGen [4]uint64
+}
 
 // Names of all BPF objects in the ELF.
 //
@@ -19,9 +28,11 @@ const (
 	nestedmntnsMapGadgetNestedMntnsMap = "gadget_nested_mntns_map"
 	nestedmntnsMapIgNestedStart        = "ig_nested_start"
 	nestedmntnsProgIgMntnsCopyE        = "ig_mntns_copy_e"
+	nestedmntnsProgIgMntnsCopyFx       = "ig_mntns_copy_fx"
 	nestedmntnsProgIgMntnsCopyX        = "ig_mntns_copy_x"
 	nestedmntnsProgIgMntnsFree         = "ig_mntns_free"
 	nestedmntnsVarHostMntns            = "host_mntns"
+	nestedmntnsVarIgNestedNextGen      = "ig_nested_next_gen"
 )
 
 // loadNestedmntns returns the embedded CollectionSpec for nestedmntns.
@@ -66,9 +77,10 @@ type nestedmntnsSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type nestedmntnsProgramSpecs struct {
-	IgMntnsCopyE *ebpf.ProgramSpec `ebpf:"ig_mntns_copy_e"`
-	IgMntnsCopyX *ebpf.ProgramSpec `ebpf:"ig_mntns_copy_x"`
-	IgMntnsFree  *ebpf.ProgramSpec `ebpf:"ig_mntns_free"`
+	IgMntnsCopyE  *ebpf.ProgramSpec `ebpf:"ig_mntns_copy_e"`
+	IgMntnsCopyFx *ebpf.ProgramSpec `ebpf:"ig_mntns_copy_fx"`
+	IgMntnsCopyX  *ebpf.ProgramSpec `ebpf:"ig_mntns_copy_x"`
+	IgMntnsFree   *ebpf.ProgramSpec `ebpf:"ig_mntns_free"`
 }
 
 // nestedmntnsMapSpecs contains maps before they are loaded into the kernel.
@@ -83,7 +95,8 @@ type nestedmntnsMapSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type nestedmntnsVariableSpecs struct {
-	HostMntns *ebpf.VariableSpec `ebpf:"host_mntns"`
+	HostMntns       *ebpf.VariableSpec `ebpf:"host_mntns"`
+	IgNestedNextGen *ebpf.VariableSpec `ebpf:"ig_nested_next_gen"`
 }
 
 // nestedmntnsObjects contains all objects after they have been loaded into the kernel.
@@ -121,21 +134,24 @@ func (m *nestedmntnsMaps) Close() error {
 //
 // It can be passed to loadNestedmntnsObjects or ebpf.CollectionSpec.LoadAndAssign.
 type nestedmntnsVariables struct {
-	HostMntns *ebpf.Variable `ebpf:"host_mntns"`
+	HostMntns       *ebpf.Variable `ebpf:"host_mntns"`
+	IgNestedNextGen *ebpf.Variable `ebpf:"ig_nested_next_gen"`
 }
 
 // nestedmntnsPrograms contains all programs after they have been loaded into the kernel.
 //
 // It can be passed to loadNestedmntnsObjects or ebpf.CollectionSpec.LoadAndAssign.
 type nestedmntnsPrograms struct {
-	IgMntnsCopyE *ebpf.Program `ebpf:"ig_mntns_copy_e"`
-	IgMntnsCopyX *ebpf.Program `ebpf:"ig_mntns_copy_x"`
-	IgMntnsFree  *ebpf.Program `ebpf:"ig_mntns_free"`
+	IgMntnsCopyE  *ebpf.Program `ebpf:"ig_mntns_copy_e"`
+	IgMntnsCopyFx *ebpf.Program `ebpf:"ig_mntns_copy_fx"`
+	IgMntnsCopyX  *ebpf.Program `ebpf:"ig_mntns_copy_x"`
+	IgMntnsFree   *ebpf.Program `ebpf:"ig_mntns_free"`
 }
 
 func (p *nestedmntnsPrograms) Close() error {
 	return _NestedmntnsClose(
 		p.IgMntnsCopyE,
+		p.IgMntnsCopyFx,
 		p.IgMntnsCopyX,
 		p.IgMntnsFree,
 	)
