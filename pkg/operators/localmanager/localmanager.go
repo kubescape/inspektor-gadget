@@ -41,6 +41,7 @@ import (
 	apihelpers "github.com/inspektor-gadget/inspektor-gadget/pkg/gadget-service/api-helpers"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/gadgets"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/logger"
+	"github.com/inspektor-gadget/inspektor-gadget/pkg/nestedcontainers"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/operators"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/operators/common"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/params"
@@ -61,6 +62,7 @@ const (
 	RuntimeProtocol        = "runtime-protocol"
 	EnrichWithK8sApiserver = "enrich-with-k8s-apiserver"
 	KubeconfigPath         = "kubeconfig"
+	NestedContainers       = "nested-containers"
 
 	// ECS parameters
 	EcsClusterName = "ecs-cluster-name"
@@ -92,6 +94,10 @@ type localManager struct {
 	containerCollection *containercollection.ContainerCollection
 	tracerCollection    *tracercollection.TracerCollection
 	externalCollections bool
+
+	// nestedStarted is set when this manager started the tracker of nested
+	// containers, and so has to stop it.
+	nestedStarted bool
 
 	fakeContainer *containercollection.Container
 }
@@ -175,6 +181,12 @@ func (l *localManager) GlobalParamDescs() params.ParamDescs {
 			Key:          AwsRegion,
 			DefaultValue: "",
 			Description:  "AWS region for ECS enrichment. Can also be set via AWS_REGION env var.",
+		},
+		{
+			Key:          NestedContainers,
+			DefaultValue: "false",
+			Description:  "Also show the events of containers started inside the selected containers (for example Docker-in-Docker)",
+			TypeHint:     params.TypeBool,
 		},
 	}
 }
@@ -293,6 +305,10 @@ func (l *localManager) Init(operatorParams *params.Params) error {
 		log.Debugf("Failed to create container-collection: %s", err)
 	}
 
+	if operatorParams.Get(NestedContainers).AsBool() {
+		l.nestedStarted = nestedcontainers.StartOrWarn()
+	}
+
 	return nil
 }
 
@@ -383,6 +399,10 @@ func (l *localManager) initCollections(rc []*containerutilsTypes.RuntimeConfig, 
 }
 
 func (l *localManager) Close() error {
+	if l.nestedStarted {
+		nestedcontainers.Stop()
+		l.nestedStarted = false
+	}
 	if l.containerCollection != nil {
 		l.containerCollection.Close()
 	}
@@ -738,6 +758,7 @@ func (l *localManagerTraceWrapper) PreStart(gadgetCtx operators.GadgetContext) e
 		gadgetCtx.Logger().Debugf("set mountnsmap for gadget")
 		gadgetCtx.SetVar(gadgets.MntNsFilterMapName, mountnsmap)
 		gadgetCtx.SetVar(gadgets.FilterByMntNsName, true)
+		nestedcontainers.SetFilterVars(gadgetCtx)
 
 		l.tracerID = id
 		l.mountnsmap = mountnsmap

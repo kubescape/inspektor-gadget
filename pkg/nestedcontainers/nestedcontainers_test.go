@@ -15,6 +15,7 @@
 package nestedcontainers
 
 import (
+	"errors"
 	"os"
 	"strconv"
 	"syscall"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/inspektor-gadget/inspektor-gadget/pkg/gadgets"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/testing/utils"
 )
 
@@ -89,6 +91,30 @@ func TestEdgesFromProcs(t *testing.T) {
 	require.Equal(t, map[uint64]uint64{200: 100, 400: 200}, edgesFromProcs(procs, host))
 }
 
+type fakeVarSetter map[string]any
+
+func (f fakeVarSetter) SetVar(name string, value any) { f[name] = value }
+
+func TestSetFilterVarsNotRunning(t *testing.T) {
+	Stop()
+	vars := fakeVarSetter{}
+	SetFilterVars(vars)
+	require.Empty(t, vars, "a gadget gets nothing when the tracker does not run")
+}
+
+func TestStartOrWarnFailure(t *testing.T) {
+	Stop()
+	start = func() error { return errors.New("no such function") }
+	t.Cleanup(func() { start = Start })
+
+	require.False(t, StartOrWarn(), "a tracker that cannot start is reported, not fatal")
+	require.Nil(t, Map())
+
+	vars := fakeVarSetter{}
+	SetFilterVars(vars)
+	require.Empty(t, vars)
+}
+
 func mntnsOf(t *testing.T, pid int) uint64 {
 	t.Helper()
 	var st syscall.Stat_t
@@ -108,6 +134,13 @@ func TestTracker(t *testing.T) {
 	t.Cleanup(Stop)
 	require.NoError(t, Start(), "a second start is accepted")
 	require.NotNil(t, Map())
+
+	vars := fakeVarSetter{}
+	SetFilterVars(vars)
+	require.Equal(t, fakeVarSetter{
+		gadgets.NestedMntNsMapName: Map(),
+		gadgets.FilterNestedName:   true,
+	}, vars)
 
 	// The runner is a thread in a mount namespace of its own. It plays the
 	// container, and what it starts plays the nested containers.

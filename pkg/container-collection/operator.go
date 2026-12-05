@@ -26,6 +26,9 @@ func (cc *ContainerCollection) EnrichEventByMntNs(event operators.ContainerInfoF
 	if container == nil && cc.cachedContainers != nil {
 		container = lookupContainerByMntns(cc.cachedContainers, mountNsId)
 	}
+	if container == nil {
+		container = cc.LookupContainerByNestedMntns(mountNsId)
+	}
 	if container != nil {
 		event.SetContainerMetadata(container)
 	}

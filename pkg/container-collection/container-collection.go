@@ -28,6 +28,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/inspektor-gadget/inspektor-gadget/pkg/nestedcontainers"
 	eventtypes "github.com/inspektor-gadget/inspektor-gadget/pkg/types"
 )
 
@@ -55,6 +56,11 @@ type ContainerCollection struct {
 	// Keys:   NetNsID     string
 	// Values: container   Container
 	containersByNetNs sync.Map
+
+	// nestedResolve finds the first known ancestor of a mount namespace that
+	// was created inside a container. nil means nestedcontainers.Resolve.
+	// Tests replace it.
+	nestedResolve func(mntns uint64, known func(uint64) bool) (uint64, bool)
 
 	// Saves containers for "cacheDelay" to be able to enrich events after the container is
 	// removed. This is enabled by using WithTracerCollection().
@@ -213,6 +219,9 @@ func (cc *ContainerCollection) removeContainer(id string, container *Container) 
 		log.Warn("container not found or mismatch in mntns lookup map")
 	} else {
 		cc.containersByMntNs.Delete(container.Mntns)
+		// The id of the mount namespace can be given to another namespace:
+		// what was created from this one must not point to the next owner.
+		nestedcontainers.ForgetBelow(container.Mntns)
 	}
 
 	// Remove from NetNs lookup; arrays should be immutable, so recreate them
@@ -342,6 +351,30 @@ func (cc *ContainerCollection) LookupContainerByMntns(mntnsid uint64) *Container
 		return nil
 	}
 	return container.(*Container)
+}
+
+// LookupContainerByNestedMntns returns the container inside which the mount
+// namespace mntnsid was created, directly or through other namespaces (a
+// nested container, see pkg/nestedcontainers). It returns nil when mntnsid is
+// the mount namespace of a container itself, when it was not created inside a
+// container of the collection, or when the tracker of nested containers does
+// not run.
+//
+// It is kept apart from LookupContainerByMntns, whose callers act on the
+// container that owns the namespace.
+func (cc *ContainerCollection) LookupContainerByNestedMntns(mntnsid uint64) *Container {
+	resolve := cc.nestedResolve
+	if resolve == nil {
+		resolve = nestedcontainers.Resolve
+	}
+	ancestor, ok := resolve(mntnsid, func(m uint64) bool {
+		return cc.LookupContainerByMntns(m) != nil
+	})
+	if !ok {
+		return nil
+	}
+	// The container can be removed between the two lookups: nil then.
+	return cc.LookupContainerByMntns(ancestor)
 }
 
 // LookupContainersByNetns returns a slice of containers that run in a given
@@ -493,6 +526,9 @@ func (cc *ContainerCollection) EnrichByMntNs(event *eventtypes.CommonData, mount
 	container := cc.LookupContainerByMntns(mountnsid)
 	if container == nil && cc.cachedContainers != nil {
 		container = lookupContainerByMntns(cc.cachedContainers, mountnsid)
+	}
+	if container == nil {
+		container = cc.LookupContainerByNestedMntns(mountnsid)
 	}
 
 	if container != nil {

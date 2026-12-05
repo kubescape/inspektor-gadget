@@ -31,6 +31,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	log "github.com/sirupsen/logrus"
 
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/btfgen"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/gadgets"
@@ -198,6 +199,40 @@ func resolve(mntns uint64, parent func(uint64) (uint64, bool), known func(uint64
 		mntns = next
 	}
 	return 0, false
+}
+
+// start is Start. Tests replace it.
+var start = Start
+
+// StartOrWarn starts the tracker for an operator whose option asks for nested
+// containers. A tracker that cannot start (a kernel function that cannot be
+// probed, for example) must not stop the gadgets: it logs one warning and
+// returns false, and the gadgets filter as without the option. The caller
+// calls Stop when it returns true.
+func StartOrWarn() bool {
+	if err := start(); err != nil {
+		log.Warnf("nested containers: the option is off, events of nested containers are not shown: %v", err)
+		return false
+	}
+	return true
+}
+
+// VarSetter is the part of a gadget context that SetFilterVars needs.
+type VarSetter interface {
+	SetVar(name string, value any)
+}
+
+// SetFilterVars gives the map of the tracker to a gadget and turns on its
+// filter for nested mount namespaces. It does nothing when the tracker does
+// not run, so the gadget then filters as if the option did not exist. To call
+// where the mount namespace filter of the gadget is set.
+func SetFilterVars(vars VarSetter) {
+	m := Map()
+	if m == nil {
+		return
+	}
+	vars.SetVar(gadgets.NestedMntNsMapName, m)
+	vars.SetVar(gadgets.FilterNestedName, true)
 }
 
 // Resolve follows the chain of mount namespaces from mntns upwards, MaxDepth

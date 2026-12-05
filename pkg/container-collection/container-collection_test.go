@@ -287,3 +287,109 @@ func TestSettledAtDiscovery(t *testing.T) {
 	require.False(t, fresh.SettledAtDiscovery(),
 		"a container added directly (the fanotify discovery shape) must NOT be marked settled -- its pid may still be the runtime shim")
 }
+
+// nestedResolveStub resolves through a fixed chain of mount namespaces, the
+// way nestedcontainers.Resolve does through the map of the tracker.
+func nestedResolveStub(parents map[uint64]uint64) func(uint64, func(uint64) bool) (uint64, bool) {
+	return func(mntns uint64, known func(uint64) bool) (uint64, bool) {
+		for i := 0; i < 4; i++ {
+			parent, ok := parents[mntns]
+			if !ok {
+				return 0, false
+			}
+			if known(parent) {
+				return parent, true
+			}
+			mntns = parent
+		}
+		return 0, false
+	}
+}
+
+func newNestedTestCollection(t *testing.T) *ContainerCollection {
+	cc := &ContainerCollection{}
+	require.NoError(t, cc.Initialize())
+	t.Cleanup(cc.Close)
+	// 9000 was created from the outer container, 9100 from 9000. 9500 was
+	// created from a namespace that is no container of the collection.
+	cc.nestedResolve = nestedResolveStub(map[uint64]uint64{9000: 8000, 9100: 9000, 9500: 7000})
+	cc.AddContainer(&Container{
+		Runtime: RuntimeMetadata{
+			BasicRuntimeMetadata: types.BasicRuntimeMetadata{
+				ContainerID:   "outer-id",
+				ContainerName: "outer",
+			},
+		},
+		K8s: K8sMetadata{
+			BasicK8sMetadata: types.BasicK8sMetadata{
+				Namespace:     "ns",
+				PodName:       "pod",
+				ContainerName: "outer",
+			},
+		},
+		Mntns: 8000,
+	})
+	return cc
+}
+
+func TestEnrichNestedMntns(t *testing.T) {
+	cc := newNestedTestCollection(t)
+
+	for _, nested := range []uint64{9000, 9100} {
+		var ev types.CommonData
+		cc.EnrichByMntNs(&ev, nested)
+		require.Equal(t, "outer", ev.Runtime.ContainerName)
+		require.Equal(t, "outer-id", ev.Runtime.ContainerID)
+		require.Equal(t, "pod", ev.K8s.PodName)
+		require.Equal(t, "ns", ev.K8s.Namespace)
+
+		outer := cc.LookupContainerByNestedMntns(nested)
+		require.NotNil(t, outer)
+		require.Equal(t, "outer-id", outer.Runtime.ContainerID)
+
+		// The plain lookup must not know the nested namespace: its callers
+		// act on the container itself (exec notifications, attaching).
+		require.Nil(t, cc.LookupContainerByMntns(nested))
+	}
+
+	// Not below a container of the collection, and not known at all.
+	for _, other := range []uint64{9500, 9999} {
+		var ev types.CommonData
+		cc.EnrichByMntNs(&ev, other)
+		require.Empty(t, ev.Runtime.ContainerName)
+		require.Nil(t, cc.LookupContainerByNestedMntns(other))
+	}
+
+	// The container itself is not its own nested namespace.
+	require.Nil(t, cc.LookupContainerByNestedMntns(8000))
+
+	// The outer container is gone and its mount namespace id may be reused:
+	// a nested namespace must not resolve to the removed container.
+	cc.RemoveContainer("outer-id")
+	require.Nil(t, cc.LookupContainerByNestedMntns(9000))
+	var ev types.CommonData
+	cc.EnrichByMntNs(&ev, 9000)
+	require.Empty(t, ev.Runtime.ContainerName)
+}
+
+type nestedTestEvent struct {
+	mntns     uint64
+	container *Container
+}
+
+func (e *nestedTestEvent) SetNode(string)                         {}
+func (e *nestedTestEvent) SetPodMetadata(types.Container)         {}
+func (e *nestedTestEvent) GetMountNSID() uint64                   { return e.mntns }
+func (e *nestedTestEvent) SetContainerMetadata(c types.Container) { e.container, _ = c.(*Container) }
+
+func TestEnrichEventByNestedMntns(t *testing.T) {
+	cc := newNestedTestCollection(t)
+
+	ev := &nestedTestEvent{mntns: 9100}
+	require.True(t, cc.EnrichEventByMntNs(ev))
+	require.NotNil(t, ev.container)
+	require.Equal(t, "outer-id", ev.container.Runtime.ContainerID)
+
+	ev = &nestedTestEvent{mntns: 9999}
+	require.False(t, cc.EnrichEventByMntNs(ev))
+}

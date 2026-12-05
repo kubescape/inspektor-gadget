@@ -70,6 +70,47 @@ An event that is dropped costs one more map lookup: for the mount namespace of
 the host or of an ordinary container, the first lookup in the nested map finds
 nothing.
 
+## The option
+
+Both container managers have the global parameter `nested-containers`
+(`localmanager.NestedContainers`, `kubemanager.ParamNestedContainers`), off by
+default:
+
+```bash
+sudo ig run trace_exec --nested-containers -c mycontainer
+```
+
+With the option, the manager starts the tracker when it is initialized
+(`nestedcontainers.StartOrWarn()`) and stops it when it is closed. For each
+gadget that is filtered by container it calls `nestedcontainers.SetFilterVars()`
+beside the mount namespace filter. That function sets the two variables only
+while the tracker runs.
+
+If the tracker cannot start, one warning is logged and the gadgets run and
+filter as without the option.
+
+A program that creates the manager with its own collections
+(`NewLocalManager()`, `NewKubeManager()`) skips the initialization of the
+manager, and so the parameter. It calls `nestedcontainers.Start()` itself, and
+the gadgets then get the variables the same way.
+
+## Container fields of the events
+
+An event of a nested container gets the fields of the container it runs
+inside (container name and ID, pod, namespace): when the mount namespace of an
+event belongs to no container, `EnrichByMntNs()` and `EnrichEventByMntNs()` of
+the container collection ask `LookupContainerByNestedMntns()`, which follows
+the map of the tracker up to the first namespace that is a container of the
+collection.
+
+`LookupContainerByMntns()` is not changed and does not return a container for
+a nested namespace: its callers act on the container that owns the namespace.
+
+When a container is removed from the collection, the entries below its mount
+namespace are deleted (`ForgetBelow()`), and its nested namespaces resolve to
+nothing. Events of a nested container that arrive after its outer container
+was removed are not enriched.
+
 ## Limits
 
 - `Start()` needs the host PID namespace: the mount namespace of the host is

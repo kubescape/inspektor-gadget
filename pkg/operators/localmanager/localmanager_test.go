@@ -26,6 +26,7 @@ import (
 
 	containercollection "github.com/inspektor-gadget/inspektor-gadget/pkg/container-collection"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/container-utils/testutils"
+	"github.com/inspektor-gadget/inspektor-gadget/pkg/nestedcontainers"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/testing/utils"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/utils/host"
 )
@@ -152,4 +153,27 @@ func TestLocalManagerClose(t *testing.T) {
 	}
 
 	checkFdList(t, initialFdList, checkFdListAttempts, checkFdListInterval)
+}
+
+func TestLocalManagerNestedContainers(t *testing.T) {
+	utils.RequireRoot(t)
+
+	err := host.Init(host.Config{})
+	require.NoError(t, err, "Failed to initialize host")
+
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nested-containers=%t", enabled), func(t *testing.T) {
+			lm := &localManager{}
+			gParams := lm.GlobalParamDescs().ToParams()
+			require.False(t, gParams.Get(NestedContainers).AsBool(), "must be off by default")
+			require.NoError(t, gParams.Get(NestedContainers).Set(fmt.Sprintf("%t", enabled)))
+			require.NoError(t, lm.Init(gParams), "Failed to initialize localManager")
+
+			// The tracker runs only with the option, and stops with the
+			// manager that started it.
+			require.Equal(t, enabled, nestedcontainers.Map() != nil)
+			lm.Close()
+			require.Nil(t, nestedcontainers.Map())
+		})
+	}
 }

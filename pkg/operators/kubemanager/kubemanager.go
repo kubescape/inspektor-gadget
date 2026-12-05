@@ -41,6 +41,7 @@ import (
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/gadget-service/auth"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/gadgets"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/logger"
+	"github.com/inspektor-gadget/inspektor-gadget/pkg/nestedcontainers"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/operators"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/operators/common"
 	hookservice "github.com/inspektor-gadget/inspektor-gadget/pkg/operators/kubemanager/hook-service"
@@ -58,6 +59,7 @@ const (
 	ParamHookMode               = "hook-mode"
 	ParamFallbackPodInformer    = "fallback-podinformer"
 	ParamHookLivenessSocketFile = "hook-liveness-socketfile"
+	ParamNestedContainers       = "nested-containers"
 
 	// Instance parameter keys
 	ParamAllNamespaces = kubemanagerpolicy.ParamAllNamespaces
@@ -90,6 +92,10 @@ type KubeManager struct {
 	containerCollection *containercollection.ContainerCollection
 	tracerCollection    *tracercollection.TracerCollection
 	externalCollections bool
+
+	// nestedStarted is set when this manager started the tracker of nested
+	// containers, and so has to stop it.
+	nestedStarted bool
 }
 
 // NewKubeManager creates a new KubeManager operator skipping the Init() method.
@@ -131,6 +137,12 @@ func (k *KubeManager) GlobalParamDescs() params.ParamDescs {
 			DefaultValue: types.DefaultHookAndLivenessSocketFile,
 			Description:  "Path to the socket file for serving hook's requests for adding/removing containers and for liveness checks",
 			TypeHint:     params.TypeString,
+		},
+		{
+			Key:          ParamNestedContainers,
+			DefaultValue: "false",
+			Description:  "Also show the events of containers started inside the selected containers (for example Docker-in-Docker)",
+			TypeHint:     params.TypeBool,
 		},
 	}
 }
@@ -184,6 +196,10 @@ func (k *KubeManager) Init(params *params.Params) error {
 	log.Printf("Serving hook-service and health-checks on %s", socketPath)
 	go grpcServer.Serve(listener)
 
+	if params.Get(ParamNestedContainers).AsBool() {
+		k.nestedStarted = nestedcontainers.StartOrWarn()
+	}
+
 	return nil
 }
 
@@ -234,6 +250,10 @@ func (k *KubeManager) initCollections(hookMode string, fallbackPodInformer bool)
 }
 
 func (k *KubeManager) Close() error {
+	if k.nestedStarted {
+		nestedcontainers.Stop()
+		k.nestedStarted = false
+	}
 	return nil
 }
 
@@ -556,6 +576,7 @@ func (m *KubeManagerInstance) PreStart(gadgetCtx operators.GadgetContext) error 
 	gadgetCtx.Logger().Debugf("set mountnsmap for gadget")
 	gadgetCtx.SetVar(gadgets.MntNsFilterMapName, mountnsmap)
 	gadgetCtx.SetVar(gadgets.FilterByMntNsName, true)
+	nestedcontainers.SetFilterVars(gadgetCtx)
 
 	m.mountnsmap = mountnsmap
 	// using PreGadgetRun() for the time being to register attacher funcs
