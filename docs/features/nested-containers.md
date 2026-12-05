@@ -70,6 +70,26 @@ An event that is dropped costs one more map lookup: for the mount namespace of
 the host or of an ordinary container, the first lookup in the nested map finds
 nothing.
 
+## Network gadgets
+
+A network gadget (`trace_dns`, `trace_sni`, `tcpdump`, ...) is attached to the
+network namespace of each selected container, and filters a packet on the
+socket record of the socket enricher
+(`gadget_should_discard_data_by_skb()` in `include/gadget/filter.h`).
+
+| Nested container | What happens |
+| --- | --- |
+| Shares the network namespace of the selected container | Its socket has a record with its own mount namespace, and the filter above resolves it. The event has the process of the nested container |
+| Has a network namespace of its own (a Docker bridge network, an image build step) | Its packets are forwarded through the network namespace of the selected container, where no socket matches them. With `gadget_filter_nested` set, a packet without socket record is kept. The event has no process fields |
+
+A process filter (pid, tid, uid, gid, command name) still drops a packet
+without socket record: there is no process to compare.
+
+Keeping these packets is not limited to nested containers. With the option, a
+gadget shows every packet without socket record that passes the network
+namespaces it is attached to. For a selected container that uses the network
+namespace of the host, this is all the traffic that the node forwards.
+
 ## The option
 
 Both container managers have the global parameter `nested-containers`

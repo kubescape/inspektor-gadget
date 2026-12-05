@@ -127,16 +127,25 @@ static __always_inline bool gadget_should_discard_data_current()
 
 // gadget_should_discard_data_by_skb returns true if the gadget should skip this
 // event based on the fields of the skb_val struct.
+//
+// A packet without socket record (skb_val is NULL) has no process and no mount
+// namespace to compare. It is dropped when the gadget is filtered, with one
+// exception: with nested containers (gadget_filter_nested, see mntns_filter.h)
+// and no process filter, it is kept. A nested container with a network
+// namespace of its own sends its packets through the network namespace of the
+// selected container, where no socket matches them.
 static __always_inline bool
 gadget_should_discard_data_by_skb(struct gadget_socket_value *skb_val)
 {
 	if (!skb_val) {
-		// drop the packet if any filtering is specified
-		if (gadget_filter_by_mntns || targ_pid != 0 || targ_tid != 0 ||
+		// drop the packet if any process filtering is specified
+		if (targ_pid != 0 || targ_tid != 0 ||
 		    targ_uid != GADGET_INVALID_ID ||
 		    targ_gid != GADGET_INVALID_ID || targ_comm[0] != '\0')
 			return true;
-		return false;
+		// drop the packet if it is filtered by container, unless it can
+		// come from a nested container
+		return gadget_filter_by_mntns && !gadget_filter_nested;
 	}
 
 	return gadget_should_discard_data(
