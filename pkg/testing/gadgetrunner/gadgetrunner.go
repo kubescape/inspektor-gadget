@@ -57,9 +57,13 @@ import (
 )
 
 type GadgetRunnerOpts[T any] struct {
-	Image              string
-	Timeout            time.Duration
-	MntnsFilterMap     *ebpf.Map
+	Image          string
+	Timeout        time.Duration
+	MntnsFilterMap *ebpf.Map
+	// NestedMntnsMap is the map of the nested containers tracker
+	// (pkg/nestedcontainers). When set, the mount namespace filter also
+	// keeps the namespaces created from a selected one.
+	NestedMntnsMap     *ebpf.Map
 	ParamValues        api.ParamValues
 	GlobalParamsValues api.ParamValues
 	OrasReadonlyTarget oras.ReadOnlyTarget
@@ -73,6 +77,7 @@ type GadgetRunner[T any] struct {
 	image              string
 	timeout            time.Duration
 	mntnsFilterMap     *ebpf.Map
+	nestedMntnsMap     *ebpf.Map
 	paramValues        api.ParamValues
 	globalParamValues  api.ParamValues
 	orasReadonlyTarget oras.ReadOnlyTarget
@@ -127,6 +132,7 @@ func NewGadgetRunner[T any](t *testing.T, opts GadgetRunnerOpts[T]) *GadgetRunne
 		orasReadonlyTarget: opts.OrasReadonlyTarget,
 		CapturedEvents:     make([]T, 0),
 		mntnsFilterMap:     opts.MntnsFilterMap,
+		nestedMntnsMap:     opts.NestedMntnsMap,
 		testCtx:            t,
 
 		onGadgetRun:     opts.OnGadgetRun,
@@ -175,6 +181,10 @@ func (g *GadgetRunner[T]) RunGadget() {
 			simple.OnPreStart(func(gadgetCtx operators.GadgetContext) error {
 				gadgetCtx.SetVar(gadgets.MntNsFilterMapName, g.mntnsFilterMap)
 				gadgetCtx.SetVar(gadgets.FilterByMntNsName, true)
+				if g.nestedMntnsMap != nil {
+					gadgetCtx.SetVar(gadgets.NestedMntNsMapName, g.nestedMntnsMap)
+					gadgetCtx.SetVar(gadgets.FilterNestedName, true)
+				}
 
 				return nil
 			}),

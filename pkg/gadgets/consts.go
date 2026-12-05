@@ -26,4 +26,15 @@ const (
 	// Name of the map that stores the mount namespace inode id to filter on.
 	// Keep in syn with name used in include/gadget/mntns_filter.h.
 	MntNsFilterMapName = "gadget_mntns_filter_map"
+
+	// Constant used to make the mount namespace filter also keep the mount
+	// namespaces that were created, directly or not, from a selected one
+	// (nested containers).
+	// Keep in sync with variable defined in include/gadget/mntns_filter.h.
+	FilterNestedName = "gadget_filter_nested"
+
+	// Name of the map that stores, for a mount namespace, the mount namespace
+	// it was created from. It is filled by pkg/nestedcontainers.
+	// Keep in sync with name used in include/gadget/mntns_filter.h.
+	NestedMntNsMapName = "gadget_nested_mntns_map"
 )

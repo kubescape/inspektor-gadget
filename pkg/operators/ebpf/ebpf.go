@@ -330,6 +330,9 @@ func (i *ebpfInstance) analyze(gadgetCtx operators.GadgetContext, paramValues ap
 				if s == gadgets.MntNsFilterMapName {
 					return gadgets.MntNsFilterMapName, true
 				}
+				if s == gadgets.NestedMntNsMapName {
+					return gadgets.NestedMntNsMapName, true
+				}
 				if s == socketenricher.SocketsMapName {
 					return socketenricher.SocketsMapName, true
 				}
@@ -345,6 +348,9 @@ func (i *ebpfInstance) analyze(gadgetCtx operators.GadgetContext, paramValues ap
 				// Exceptions for backwards-compatibility
 				if s == gadgets.FilterByMntNsName {
 					return gadgets.FilterByMntNsName, true
+				}
+				if s == gadgets.FilterNestedName {
+					return gadgets.FilterNestedName, true
 				}
 				return hasPrefix(varPrefix)(s)
 			},
@@ -961,6 +967,8 @@ func (i *ebpfInstance) Start(gadgetCtx operators.GadgetContext) error {
 		}
 	}
 
+	shrinkUnusedNestedMap(i.collectionSpec, mapReplacements)
+
 	// Maps with a parameter _max_entries can have their size set at runtime.
 	// Example:
 	//     const volatile int mymap_max_entries = 1024;
@@ -1415,4 +1423,19 @@ var ebpfOp = &ebpfOperator{
 func init() {
 	operators.RegisterOperatorForMediaType(eBPFObjectMediaType, ebpfOp)
 	operators.RegisterDataOperator(ebpfOp)
+}
+
+// shrinkUnusedNestedMap gives the gadget's own nested mount namespace map a
+// single entry when it is not replaced by the map of the tracker
+// (pkg/nestedcontainers). The gadget then never reads it, and a map is
+// allocated with its full size when it is created.
+func shrinkUnusedNestedMap(spec *ebpf.CollectionSpec, replacements map[string]*ebpf.Map) {
+	m, ok := spec.Maps[gadgets.NestedMntNsMapName]
+	if !ok {
+		return
+	}
+	if _, replaced := replacements[gadgets.NestedMntNsMapName]; replaced {
+		return
+	}
+	m.MaxEntries = 1
 }

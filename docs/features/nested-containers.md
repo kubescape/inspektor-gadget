@@ -44,7 +44,33 @@ gets no entry. This is a guess by process parent, used only for namespaces
 created before the tracker started. What the eBPF programs record is not
 overwritten.
 
-### Limits
+## The filter
+
+`gadget_should_discard_mntns_id()` keeps an event when its mount namespace is
+in `gadget_mntns_filter_map`, as before. When the variable
+`gadget_filter_nested` is set, it also keeps the event when one of the
+ancestors of the mount namespace is in that map. It follows
+`gadget_nested_mntns_map` upwards for `GADGET_NESTED_MAX_DEPTH` (4) steps.
+
+Every gadget that filters by container uses this function, so all of them
+handle nested containers: the ones that filter on the current task
+(`gadget_should_discard_data_current()`), the ones that call it directly, and
+the network gadgets, which filter on the mount namespace stored for a socket.
+
+An event of a nested container keeps its own mount namespace ID.
+
+The map of a gadget is replaced with the map of the tracker by the eBPF
+operator, like the mount namespace filter map, when the gadget context has
+the variables `gadgets.NestedMntNsMapName` and `gadgets.FilterNestedName`.
+Without them the gadget loads its own map with a single entry
+(`shrinkUnusedNestedMap()`) and never reads it. A gadget image built before
+the option existed does not declare the map or the variable and ignores both.
+
+An event that is dropped costs one more map lookup: for the mount namespace of
+the host or of an ordinary container, the first lookup in the nested map finds
+nothing.
+
+## Limits
 
 - `Start()` needs the host PID namespace: the mount namespace of the host is
   read from process 1.
