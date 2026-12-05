@@ -131,6 +131,40 @@ namespace are deleted (`ForgetBelow()`), and its nested namespaces resolve to
 nothing. Events of a nested container that arrive after its outer container
 was removed are not enriched.
 
+## Cost
+
+Measured with the eBPF run time statistics of the kernel on `trace_exec`,
+filtered on one container, for 20,000 executions of a host process (events
+that the filter drops), three rounds each, kernel 6.8, x86-64:
+
+| | `ig_execve_e` (the program that filters), average per run |
+| --- | --- |
+| Without the option | 284 to 370 ns |
+| With the option | 364 to 379 ns |
+
+The difference is within the noise of the measurement. The programs of the
+tracker run only when a mount namespace is created or freed.
+
+## Tests
+
+| Test | What it covers |
+| --- | --- |
+| `pkg/nestedcontainers` (`TestTracker`, `TestTrackerScan`, `TestResolve`, `TestEdgesFromProcs`, `TestStartOrWarnFailure`) | The tracker, the scan of `/proc`, the chain walk, a tracker that cannot start |
+| `TestTraceExecNested` (`gadgets/trace_exec/test/unit`) | The filter: option off, on, a chain of two namespaces, a gadget that does not select the ancestor |
+| `TestTraceDnsNested` (`gadgets/trace_dns/test/unit`) | The packet filter: a socket in the same network namespace, a packet without socket record, a process filter |
+| `TestShrinkUnusedNestedMap` (`pkg/operators/ebpf`) | The one-entry map without the option |
+| `TestEnrichNestedMntns`, `TestEnrichEventByNestedMntns` (`pkg/container-collection`) | Container fields of nested events |
+| `TestLocalManagerNestedContainers` (`pkg/operators/localmanager`) | The parameter starts and stops the tracker |
+| `TestNestedContainers` (`integration/ig/non-k8s`) | End to end on Docker-in-Docker with `trace_exec` and `trace_dns`: `docker run`, `docker run --network host`, `docker build`, and a container of a second, privileged Docker-in-Docker that shares the cgroup namespace (two levels) |
+
+The unit tests need root and the host PID namespace. They start a copy of the
+test binary in a new mount namespace as the nested process
+(`utils.StartNestedChild()`).
+
+Gadget images built before the option existed (`trace_exec` and `trace_dns`
+of v0.58.1) were run with the option on: they load, and trace the selected
+container only.
+
 ## Limits
 
 - `Start()` needs the host PID namespace: the mount namespace of the host is
@@ -141,3 +175,9 @@ was removed are not enriched.
   by the scan.
 - If the outer namespace is freed while a nested one still exists, the entry
   of the nested one names an ID that can be given to another namespace.
+- Namespaces more than `MaxDepth` (4) levels below a selected container are
+  not followed.
+- A process that enters the mount namespace of a container with `setns` and
+  then creates a namespace is recorded below that container.
+- Not tried: containerd or podman as the inner runtime, arm64 at run time,
+  kernels older than 6.8.
