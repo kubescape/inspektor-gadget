@@ -20,7 +20,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/cilium/ebpf"
@@ -124,6 +123,86 @@ func (i *ebpfInstance) populateTracer(t btf.Type, varName string) error {
 	return nil
 }
 
+// lostSampleMap is the part of *ebpf.Map that lostSamplePoller uses.
+type lostSampleMap interface {
+	Lookup(key, valueOut any) error
+	Update(key, value any, flags ebpf.MapUpdateFlags) error
+}
+
+// lostSamplePoller reads the lost sample map of a ring buffer tracer.
+//
+// A ring buffer does not report lost samples itself. gadget_reserve_buf()
+// counts them, per CPU, in a map declared for each ring buffer. The poller
+// reads and resets that map, and reports the sum to the data source at once,
+// without waiting for the next ring buffer record. Then it sets its checker's
+// checked time to the time taken just before the read, so that
+// datasource.LostDataCheckedAt can tell up to when the count is complete.
+type lostSamplePoller struct {
+	m       lostSampleMap
+	cpus    int
+	ds      datasource.DataSource
+	logger  logger.Logger
+	lossLog logger.Logger
+	checker *datasource.LostDataChecker
+}
+
+// poll reads and resets the lost sample map once. If the read or the reset
+// fails, it reports nothing and keeps the previous checked time; samples
+// still in the map are reported by a later poll.
+func (p *lostSamplePoller) poll() {
+	readValues := make([]uint64, p.cpus)
+	zeroValues := make([]uint64, p.cpus)
+	zero := uint32(0)
+
+	checkedAt := time.Now()
+	if err := p.m.Lookup(&zero, readValues); err != nil {
+		p.logger.Warnf("getting lost samples: %v", err)
+		return
+	}
+	if err := p.m.Update(&zero, zeroValues, ebpf.UpdateExist); err != nil {
+		p.logger.Warnf("resetting lost samples: %v", err)
+		return
+	}
+
+	sum := uint64(0)
+	for i := range readValues {
+		sum += readValues[i]
+	}
+	if sum > 0 {
+		p.lossLog.Warnf("reading event: lost %d samples", sum)
+		p.ds.ReportLostData(sum)
+	}
+	p.checker.SetCheckedAt(checkedAt)
+}
+
+// run polls once at once, then on every tick until done is closed.
+func (p *lostSamplePoller) run(ticks <-chan time.Time, done <-chan struct{}) {
+	p.poll()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticks:
+		}
+		p.poll()
+	}
+}
+
+// ringbufRecordReader is the part of *ringbuf.Reader that newRingbufReadCb uses.
+type ringbufRecordReader interface {
+	ReadInto(*ringbuf.Record) error
+}
+
+// newRingbufReadCb returns the read callback of a ring buffer tracer. It always
+// returns 0 lost samples: ring buffer losses are reported by lostSamplePoller.
+func newRingbufReadCb(r ringbufRecordReader) func() ([]byte, uint64, error) {
+	var rec ringbuf.Record
+	return func() ([]byte, uint64, error) {
+		err := r.ReadInto(&rec)
+		return rec.RawSample, 0, err
+	}
+}
+
 func (t *Tracer) receiveEvents(gadgetCtx operators.GadgetContext, wg *sync.WaitGroup) error {
 	defer wg.Done()
 
@@ -136,62 +215,27 @@ func (t *Tracer) receiveEvents(gadgetCtx operators.GadgetContext, wg *sync.WaitG
 
 	switch t.mapType {
 	case ebpf.RingBuf:
-		var rec ringbuf.Record
-		lostSamples := uint64(0)
-
 		if t.lostSampleMap != nil {
+			p := &lostSamplePoller{
+				m:       t.lostSampleMap,
+				cpus:    cpus,
+				ds:      t.ds,
+				logger:  t.logger,
+				lossLog: gadgetCtx.Logger(),
+				checker: datasource.RegisterLostDataChecker(),
+			}
 			lostSamplesDone := make(chan struct{})
-			readLostSamples := func() {
+			go func() {
 				defer close(lostSamplesDone)
+				defer p.checker.Unregister()
 				ticker := time.NewTicker(time.Second)
 				defer ticker.Stop()
-				for {
-					select {
-					case <-t.done:
-						return
-					case <-ticker.C:
-					}
-
-					// Ring buffer does not report the number of lost samples. For this,
-					// we have a specific map, for each ring buffer, which store the
-					// number of lost samples when gadget_reserve_buf() is used.
-					// We periodically read this map to know the number of lost samples
-					// for this period. The next time the ring buffer will be read, the
-					// number of lost samples will be reported and reset until next period.
-					readValues := make([]uint64, cpus)
-					zeroValues := make([]uint64, cpus)
-					zero := uint32(0)
-
-					err := t.lostSampleMap.Lookup(&zero, readValues)
-					if err != nil {
-						t.logger.Warnf("getting lost samples: %v", err)
-
-						continue
-					}
-
-					err = t.lostSampleMap.Update(&zero, zeroValues, ebpf.UpdateExist)
-					if err != nil {
-						t.logger.Warnf("resetting lost samples: %v", err)
-
-						continue
-					}
-
-					sum := uint64(0)
-					for i := range readValues {
-						sum += readValues[i]
-					}
-					atomic.StoreUint64(&lostSamples, sum)
-				}
-			}
-
-			go readLostSamples()
+				p.run(ticker.C, t.done)
+			}()
 			defer func() { <-lostSamplesDone }()
 		}
 
-		readCb = func() ([]byte, uint64, error) {
-			err := t.ringbufReader.ReadInto(&rec)
-			return rec.RawSample, atomic.SwapUint64(&lostSamples, 0), err
-		}
+		readCb = newRingbufReadCb(t.ringbufReader)
 	case ebpf.PerfEventArray:
 		var rec perf.Record
 		readCb = func() ([]byte, uint64, error) {

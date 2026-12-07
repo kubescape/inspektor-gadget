@@ -16,6 +16,7 @@ package datasource
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -36,4 +37,33 @@ func TestReportLostDataAddsToLostDataTotal(t *testing.T) {
 	ds2.ReportLostData(3)
 	ds1.ReportLostData(0)
 	require.Equal(t, before+8, LostDataTotal(), "reports from every data source add up, by sample count")
+}
+
+// TestLostDataCheckedAt is not parallel: the set of checkers is process-wide.
+func TestLostDataCheckedAt(t *testing.T) {
+	before := time.Now()
+	require.False(t, LostDataCheckedAt().Before(before), "with no checker registered it returns the current time")
+
+	c1 := RegisterLostDataChecker()
+	require.True(t, LostDataCheckedAt().IsZero(), "a checker without a completed poll holds it at the zero time")
+
+	t1 := time.Now().Add(-3 * time.Second)
+	c1.SetCheckedAt(t1)
+	require.Equal(t, t1, LostDataCheckedAt())
+
+	c2 := RegisterLostDataChecker()
+	t2 := time.Now().Add(-time.Second)
+	c2.SetCheckedAt(t2)
+	require.Equal(t, t1, LostDataCheckedAt(), "it is the earliest checked time over the checkers")
+
+	t3 := time.Now()
+	c1.SetCheckedAt(t3)
+	require.Equal(t, t2, LostDataCheckedAt(), "it follows the checker that is now the earliest")
+
+	c2.Unregister()
+	require.Equal(t, t3, LostDataCheckedAt(), "an unregistered checker no longer counts")
+
+	c1.Unregister()
+	after := time.Now()
+	require.False(t, LostDataCheckedAt().Before(after), "with every checker unregistered it returns the current time again")
 }

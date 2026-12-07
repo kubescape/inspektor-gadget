@@ -940,6 +940,10 @@ var lostDataTotal atomic.Uint64
 // ReportLostData by every data source in this process since it started. The
 // count never decreases. A caller that needs "was anything lost after time T"
 // reads it at T and compares it later.
+//
+// A sample is counted when its loss is reported, which can be after the loss
+// happened: see LostDataCheckedAt for the time up to which the count is
+// complete. Read LostDataCheckedAt before LostDataTotal.
 func LostDataTotal() uint64 {
 	return lostDataTotal.Load()
 }
