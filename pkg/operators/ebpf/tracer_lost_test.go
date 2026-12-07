@@ -104,20 +104,21 @@ func newTestPoller(t *testing.T, m *fakeLostSampleMap) *lostSamplePoller {
 }
 
 // startPoller runs p.run on a goroutine with a test tick channel. stop closes
-// done and returns run's result.
-func startPoller(p *lostSamplePoller) (ticks chan time.Time, stop func() bool) {
+// done and waits for run to return.
+func startPoller(p *lostSamplePoller) (ticks chan time.Time, stop func()) {
 	ticks = make(chan time.Time)
 	done := make(chan struct{})
-	result := make(chan bool, 1)
-	go func() { result <- p.run(ticks, done) }()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		p.run(ticks, done)
+	}()
 	var once sync.Once
-	var ok bool
-	return ticks, func() bool {
+	return ticks, func() {
 		once.Do(func() {
 			close(done)
-			ok = <-result
+			<-returned
 		})
-		return ok
 	}
 }
 
@@ -230,39 +231,56 @@ func TestLostSamplePollerCountsResetValue(t *testing.T) {
 	require.Equal(t, total+19, datasource.LostDataTotal())
 }
 
-// TestLostSamplePollerFinalPollOnDone: a loss after the last tick is counted
-// by the final poll on done, and the checker is then unregistered.
-func TestLostSamplePollerFinalPollOnDone(t *testing.T) {
+// TestLostSamplePollerShutdownOrdering: when the tracer is closed, its eBPF
+// programs can still be attached, so a loss can land after the poll on done.
+// The checker stays registered, frozen at that poll, until finish runs after
+// the programs are detached; finish counts the late loss, then unregisters.
+func TestLostSamplePollerShutdownOrdering(t *testing.T) {
 	m := &fakeLostSampleMap{perCPU: make([]uint64, 2)}
 	p := newTestPoller(t, m)
+	released := false
+	p.release = func() { released = true }
 	_, stop := startPoller(p)
 	require.Eventually(t, func() bool { return m.lookupCount() == 1 }, time.Second, time.Millisecond)
 
 	total := datasource.LostDataTotal()
 	m.lose(1, 5)
-	require.True(t, stop(), "the final poll succeeds")
-	require.Equal(t, 2, m.lookupCount(), "done triggers one final poll")
-	require.Equal(t, total+5, datasource.LostDataTotal(), "the final poll counts the loss after the last tick")
+	stop()
+	require.Equal(t, 2, m.lookupCount(), "done triggers one more poll")
+	require.Equal(t, total+5, datasource.LostDataTotal(), "that poll counts the loss after the last tick")
+	frozen := datasource.LostDataCheckedAt()
+	require.False(t, frozen.IsZero())
 
-	before := time.Now()
-	p.stop(true)
-	require.False(t, datasource.LostDataCheckedAt().Before(before),
-		"after a successful final poll the checker is unregistered")
+	// A producer that is still attached loses a sample after that poll.
+	m.lose(0, 3)
+	lateLossAt := time.Now()
+	time.Sleep(5 * time.Millisecond)
+	require.Equal(t, frozen, datasource.LostDataCheckedAt(),
+		"the stopped tracer keeps the checked time frozen while its producers may still be attached")
+	require.True(t, datasource.LostDataCheckedAt().Before(lateLossAt),
+		"so the checked time never passes the uncounted loss")
+
+	// The programs are detached: finish reads the map a last time.
+	p.finish()
+	require.Equal(t, total+8, datasource.LostDataTotal(), "the last poll counts the loss that landed after the poll on done")
+	require.True(t, released, "finish releases the poller's map handle")
+	require.False(t, datasource.LostDataCheckedAt().Before(lateLossAt),
+		"after a successful last poll the checker is unregistered")
 }
 
-// TestLostSamplePollerFailedFinalPollLeavesTombstone: if the final poll fails,
+// TestLostSamplePollerFailedFinishLeavesTombstone: if the last poll fails,
 // the checker stays registered, frozen at the last successful poll, so
 // LostDataCheckedAt never claims completeness past it.
-func TestLostSamplePollerFailedFinalPollLeavesTombstone(t *testing.T) {
+func TestLostSamplePollerFailedFinishLeavesTombstone(t *testing.T) {
 	m := &fakeLostSampleMap{perCPU: make([]uint64, 2)}
 	p := newTestPoller(t, m)
 	_, stop := startPoller(p)
 	require.Eventually(t, func() bool { return !datasource.LostDataCheckedAt().IsZero() }, time.Second, time.Millisecond)
+	stop()
 	lastOK := datasource.LostDataCheckedAt()
 
 	m.setLookupErr(errors.New("lookup failed"))
-	require.False(t, stop(), "the final poll fails")
-	p.stop(false)
+	p.finish()
 
 	time.Sleep(5 * time.Millisecond)
 	require.Equal(t, lastOK, datasource.LostDataCheckedAt(),
@@ -277,9 +295,30 @@ func TestLostSamplePollerNeverPolledLeavesZeroTombstone(t *testing.T) {
 	_, stop := startPoller(p)
 	require.Eventually(t, func() bool { return m.lookupCount() == 1 }, time.Second, time.Millisecond)
 
-	require.False(t, stop())
-	p.stop(false)
+	stop()
+	p.finish()
 	require.True(t, datasource.LostDataCheckedAt().IsZero())
+}
+
+// TestCloseFinishesLostSamplePollers: ebpfInstance.Stop leaves the checker
+// frozen; only Close, after every program is detached, polls a last time and
+// unregisters it.
+func TestCloseFinishesLostSamplePollers(t *testing.T) {
+	m := &fakeLostSampleMap{perCPU: make([]uint64, 2)}
+	p := newTestPoller(t, m)
+	i := &ebpfInstance{done: make(chan struct{}), bpfOperator: &ebpfOperator{}, lostPollers: []*lostSamplePoller{p}}
+	require.NoError(t, p.poll())
+
+	require.NoError(t, i.Stop(nil))
+	total := datasource.LostDataTotal()
+	m.lose(1, 4) // a producer still attached after Stop
+	lateLossAt := time.Now()
+	require.True(t, datasource.LostDataCheckedAt().Before(lateLossAt), "Stop does not end coverage")
+
+	require.NoError(t, i.Close(nil))
+	require.Equal(t, total+4, datasource.LostDataTotal(), "Close's last poll counts the loss after Stop")
+	require.False(t, datasource.LostDataCheckedAt().Before(lateLossAt), "and unregisters the checker")
+	require.Nil(t, i.lostPollers)
 }
 
 // TestRegisterLostDataChecker covers the checker runTracer registers before

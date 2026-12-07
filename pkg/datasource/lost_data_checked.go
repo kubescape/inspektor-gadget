@@ -75,9 +75,12 @@ func (c *LostDataChecker) Unregister() {
 //
 // The eBPF operator registers one checker per ring buffer tracer that has a
 // lost sample map, and polls that map about once a second, so the returned time
-// trails real time by about a second. When such a tracer stops, it polls a last
-// time and unregisters; if that poll fails, its checker stays, frozen at its
-// last successful poll (or the zero time), for the life of the process.
+// trails real time by about a second. When such a tracer stops, its eBPF
+// programs can still be attached for a while, so its checker stays frozen at
+// its last poll until the gadget instance is closed: once every program is
+// detached, the operator polls a last time and unregisters the checker. If
+// that poll fails, or the instance is never closed, the checker stays, frozen
+// at its last successful poll (or the zero time), for the life of the process.
 //
 // Perf buffer losses come with the records and are counted only when the
 // reader reaches them, so the operator registers a checker for each perf

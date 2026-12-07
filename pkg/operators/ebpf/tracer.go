@@ -48,7 +48,9 @@ type Tracer struct {
 	// lostChecker is registered by runTracer before receiveEvents starts, so
 	// datasource.LostDataCheckedAt never misses a running tracer. See
 	// registerLostDataChecker.
-	lostChecker   *datasource.LostDataChecker
+	lostChecker *datasource.LostDataChecker
+	// lostPoller reads lostSampleMap; nil without a lost sample map.
+	lostPoller    *lostSamplePoller
 	ringbufReader *ringbuf.Reader
 	perfReader    *perf.Reader
 	slowBuf       []byte
@@ -150,6 +152,9 @@ type lostSamplePoller struct {
 	logger  logger.Logger
 	lossLog logger.Logger
 	checker *datasource.LostDataChecker
+	// release, if set, closes the poller's own handle on the map (see
+	// newLostSamplePoller); finish calls it.
+	release func()
 	// prev holds the per-CPU values of the last successful read; nil before
 	// the first one, which is the same as all zero (the map starts at zero).
 	prev []uint64
@@ -193,30 +198,40 @@ func (p *lostSamplePoller) poll() error {
 }
 
 // run polls once at once, then on every tick until done is closed, then polls
-// a final time. It returns whether that final poll succeeded.
-func (p *lostSamplePoller) run(ticks <-chan time.Time, done <-chan struct{}) bool {
+// once more. It does not unregister the checker: when done is closed the
+// eBPF programs that write the map can still be attached, so a loss can still
+// land after this poll. The checker stays registered, frozen at this poll,
+// until finish runs after the programs are detached.
+func (p *lostSamplePoller) run(ticks <-chan time.Time, done <-chan struct{}) {
 	p.poll()
 	for {
 		select {
 		case <-done:
-			return p.poll() == nil
+			p.poll()
+			return
 		case <-ticks:
 		}
 		p.poll()
 	}
 }
 
-// stop ends the poller's coverage after run returned. If the final poll
-// succeeded, every loss up to the stop has been reported, and the checker is
-// unregistered. Otherwise the checker stays registered for the life of the
-// process, frozen at its last successful poll (or the zero time), so that
-// datasource.LostDataCheckedAt never claims completeness past it.
-func (p *lostSamplePoller) stop(finalPollOK bool) {
-	if finalPollOK {
+// finish ends the poller's coverage. The eBPF operator calls it from
+// ebpfInstance.Close once every program of the instance is detached, so no
+// loss can land in the map any more, and after run returned. It polls a last
+// time: if that succeeds, every loss of the tracer has been reported and the
+// checker is unregistered. Otherwise the checker stays registered for the life
+// of the process, frozen at its last successful poll (or the zero time), so
+// that datasource.LostDataCheckedAt never claims completeness past it. finish
+// then releases the poller's map.
+func (p *lostSamplePoller) finish() {
+	if err := p.poll(); err == nil {
 		p.checker.Unregister()
-		return
+	} else {
+		p.logger.Warnf("final read of lost samples failed: lost data is reported as checked only up to the last successful read for the rest of the process")
 	}
-	p.logger.Warnf("final read of lost samples failed: lost data is reported as checked only up to the last successful read for the rest of the process")
+	if p.release != nil {
+		p.release()
+	}
 }
 
 // ringbufRecordReader is the part of *ringbuf.Reader that newRingbufReadCb uses.
@@ -239,28 +254,15 @@ func (t *Tracer) receiveEvents(gadgetCtx operators.GadgetContext, wg *sync.WaitG
 
 	var readCb func() (data []byte, lost uint64, err error)
 
-	cpus, err := ebpf.PossibleCPU()
-	if err != nil {
-		return fmt.Errorf("getting eBPF possibles CPUs: %w", err)
-	}
-
 	switch t.mapType {
 	case ebpf.RingBuf:
-		if t.lostSampleMap != nil && t.lostChecker != nil {
-			p := &lostSamplePoller{
-				m:       t.lostSampleMap,
-				cpus:    cpus,
-				ds:      t.ds,
-				logger:  t.logger,
-				lossLog: gadgetCtx.Logger(),
-				checker: t.lostChecker,
-			}
+		if p := t.lostPoller; p != nil {
 			lostSamplesDone := make(chan struct{})
 			go func() {
 				defer close(lostSamplesDone)
 				ticker := time.NewTicker(time.Second)
 				defer ticker.Stop()
-				p.stop(p.run(ticker.C, t.done))
+				p.run(ticker.C, t.done)
 			}()
 			defer func() { <-lostSamplesDone }()
 		}
@@ -372,8 +374,11 @@ func (t *Tracer) close() {
 // holds datasource.LostDataCheckedAt at the zero time.
 //
 //   - A ring buffer tracer with a lost sample map polls that map and advances
-//     its checker (see lostSamplePoller). It unregisters after a successful
-//     final poll; otherwise the checker stays frozen for the process's life.
+//     its checker (see lostSamplePoller). It unregisters only after a
+//     successful poll once the instance's programs are detached
+//     (ebpfInstance.Close calls lostSamplePoller.finish); until then, and for
+//     the process's life if that poll fails or Close never runs, the checker
+//     stays frozen at its last poll.
 //   - A perf buffer tracer's checker never advances and is never unregistered.
 //     Perf buffer losses are only known when the reader reaches the records
 //     that carry them, and records still unread when the tracer stops are
@@ -388,6 +393,41 @@ func (t *Tracer) registerLostDataChecker() {
 		t.mapType == ebpf.PerfEventArray:
 		t.lostChecker = datasource.RegisterLostDataChecker()
 	}
+}
+
+// newLostSamplePoller returns the poller of a ring buffer tracer's lost sample
+// map. The poller reads the map through its own handle (a clone of the map's
+// file descriptor), so that ebpfInstance.Close can poll it a last time after
+// the collection, and the programs that write the map, are closed.
+func newLostSamplePoller(gadgetCtx operators.GadgetContext, t *Tracer) (*lostSamplePoller, error) {
+	cpus, err := ebpf.PossibleCPU()
+	if err != nil {
+		return nil, fmt.Errorf("getting eBPF possible CPUs: %w", err)
+	}
+	m, err := t.lostSampleMap.Clone()
+	if err != nil {
+		return nil, fmt.Errorf("cloning the map: %w", err)
+	}
+	return &lostSamplePoller{
+		m:       m,
+		cpus:    cpus,
+		ds:      t.ds,
+		logger:  t.logger,
+		lossLog: gadgetCtx.Logger(),
+		checker: t.lostChecker,
+		release: func() { m.Close() },
+	}, nil
+}
+
+// finishLostSamplePollers polls each ring buffer tracer's lost sample map a
+// last time and ends its coverage (see lostSamplePoller.finish). Close calls
+// it once every program of the instance is detached and every reader has
+// stopped.
+func (i *ebpfInstance) finishLostSamplePollers() {
+	for _, p := range i.lostPollers {
+		p.finish()
+	}
+	i.lostPollers = nil
 }
 
 func (i *ebpfInstance) runTracer(gadgetCtx operators.GadgetContext, tracer *Tracer) error {
@@ -433,6 +473,17 @@ func (i *ebpfInstance) runTracer(gadgetCtx operators.GadgetContext, tracer *Trac
 	}
 
 	tracer.registerLostDataChecker()
+	if tracer.mapType == ebpf.RingBuf && tracer.lostChecker != nil {
+		p, err := newLostSamplePoller(gadgetCtx, tracer)
+		if err != nil {
+			// The checker stays registered at the zero time: this tracer's
+			// losses cannot be read, so no time is complete for them.
+			i.logger.Warnf("reading lost samples of map %q: %v; lost data is reported as checked up to no time for the rest of the process", tracer.mapName, err)
+		} else {
+			tracer.lostPoller = p
+			i.lostPollers = append(i.lostPollers, p)
+		}
+	}
 
 	i.wg.Add(1)
 	go tracer.receiveEvents(gadgetCtx, &i.wg)

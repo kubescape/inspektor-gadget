@@ -254,6 +254,10 @@ type ebpfInstance struct {
 	stopOnce  sync.Once
 	closeOnce sync.Once
 
+	// lostPollers are the ring buffer tracers' lost sample pollers, kept
+	// past Stop (which drops tracers) for the last poll in Close.
+	lostPollers []*lostSamplePoller
+
 	// used to be sure all tracers are done before returning from Stop()
 	wg sync.WaitGroup
 }
@@ -1290,6 +1294,12 @@ func (i *ebpfInstance) Close(gadgetCtx operators.GadgetContext) error {
 		for _, uprobeTracer := range i.uprobeTracers {
 			uprobeTracer.Close()
 		}
+
+		// Every program of the instance is detached now (Stop closed the
+		// links, raw attachments and perf events; the collection and the
+		// network, tc and uprobe tracers are closed above), so no loss can
+		// land in a lost sample map any more: read each one a last time.
+		i.finishLostSamplePollers()
 
 		if i.bpfOperator != nil {
 			i.bpfOperator.mu.Lock()
