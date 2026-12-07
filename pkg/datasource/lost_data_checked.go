@@ -19,10 +19,17 @@ import (
 	"time"
 )
 
-// LostDataChecker is registered by a reader that finds lost samples by
-// polling, such as the eBPF operator's ring buffer tracer with a lost sample
-// map. After each poll the reader reports, with SetCheckedAt, a time up to
-// which every loss it can see has been added to LostDataTotal.
+// LostDataChecker is registered by a reader whose losses are counted in
+// LostDataTotal, such as the eBPF operator's ring buffer tracer with a lost
+// sample map. After each poll the reader reports, with SetCheckedAt, a time up
+// to which every loss it can see has been added to LostDataTotal.
+//
+// A reader that cannot tell up to when its losses are counted registers a
+// checker and never calls SetCheckedAt, so LostDataCheckedAt stays at the zero
+// time: the eBPF operator does this for each perf buffer tracer. A reader that
+// stops without a last successful poll does not unregister its checker, so
+// LostDataCheckedAt never moves past its last successful poll for the life of
+// the process.
 type LostDataChecker struct {
 	// checkedAt is guarded by lostDataCheckers.mu. The zero time means the
 	// reader has not completed a poll yet.
@@ -66,11 +73,18 @@ func (c *LostDataChecker) Unregister() {
 // checkers, or the zero time if one of them has not completed a poll yet. With
 // no checker registered it returns time.Now().
 //
-// The eBPF operator registers one checker per running ring buffer tracer that
-// has a lost sample map, and polls that map about once a second, so the
-// returned time trails real time by about a second. Perf buffer losses are not
-// covered: they come with the records and are counted when the reader reaches
-// them. Ring buffers without a lost sample map report no losses at all.
+// The eBPF operator registers one checker per ring buffer tracer that has a
+// lost sample map, and polls that map about once a second, so the returned time
+// trails real time by about a second. When such a tracer stops, it polls a last
+// time and unregisters; if that poll fails, its checker stays, frozen at its
+// last successful poll (or the zero time), for the life of the process.
+//
+// Perf buffer losses come with the records and are counted only when the
+// reader reaches them, so the operator registers a checker for each perf
+// buffer tracer that never advances and is never unregistered: while a perf
+// buffer tracer runs, and after one ran, LostDataCheckedAt returns the zero
+// time. Ring buffers without a lost sample map report no losses at all and
+// register no checker.
 //
 // Read LostDataCheckedAt before LostDataTotal: a total read after a checked
 // time T includes every loss the checkers found before T.
