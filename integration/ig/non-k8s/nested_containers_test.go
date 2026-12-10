@@ -74,8 +74,15 @@ func startIgRun(t *testing.T, gadget, container string, nested bool) *igRun {
 	t.Helper()
 
 	args := []string{"run", nestedGadgetImage(gadget), "-o", "json", "--runtimes=docker", "-c", container}
-	if strings.ToLower(os.Getenv("IG_VERIFY_IMAGE")) == "false" {
-		args = append(args, "--verify-image=false")
+	// As for the unit tests of the gadgets (pkg/testing/gadgetrunner).
+	if verify := strings.ToLower(os.Getenv("IG_VERIFY_IMAGE")); verify == "true" || verify == "false" {
+		args = append(args, "--verify-image="+verify)
+	}
+	if publicKey := os.Getenv("IG_PUBLIC_KEY"); publicKey != "" {
+		args = append(args, "--public-keys="+publicKey)
+	}
+	if registry := os.Getenv("GADGET_INSECURE_REGISTRY"); registry != "" {
+		args = append(args, "--insecure-registries="+registry)
 	}
 	if nested {
 		args = append(args, "--nested-containers")

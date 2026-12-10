@@ -15,6 +15,9 @@
 package ebpfoperator
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/cilium/ebpf"
@@ -23,7 +26,7 @@ import (
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/gadgets"
 )
 
-func TestShrinkUnusedNestedMap(t *testing.T) {
+func TestDisableNestedFilterWithoutMapShrinks(t *testing.T) {
 	newSpec := func() *ebpf.CollectionSpec {
 		return &ebpf.CollectionSpec{Maps: map[string]*ebpf.MapSpec{
 			gadgets.NestedMntNsMapName: {Type: ebpf.Hash, KeySize: 8, ValueSize: 8, MaxEntries: 16384},
@@ -33,17 +36,63 @@ func TestShrinkUnusedNestedMap(t *testing.T) {
 
 	// Not replaced: the gadget never reads it.
 	spec := newSpec()
-	shrinkUnusedNestedMap(spec, map[string]*ebpf.Map{})
+	disableNestedFilterWithoutMap(spec, map[string]*ebpf.Map{})
 	require.Equal(t, uint32(1), spec.Maps[gadgets.NestedMntNsMapName].MaxEntries)
 	require.Equal(t, uint32(1024), spec.Maps[gadgets.MntNsFilterMapName].MaxEntries)
 
 	// Replaced by the map of the tracker: the spec must stay compatible.
 	spec = newSpec()
-	shrinkUnusedNestedMap(spec, map[string]*ebpf.Map{gadgets.NestedMntNsMapName: nil})
+	disableNestedFilterWithoutMap(spec, map[string]*ebpf.Map{gadgets.NestedMntNsMapName: nil})
 	require.Equal(t, uint32(16384), spec.Maps[gadgets.NestedMntNsMapName].MaxEntries)
 
 	// A gadget image built before the map existed.
 	old := &ebpf.CollectionSpec{Maps: map[string]*ebpf.MapSpec{}}
-	shrinkUnusedNestedMap(old, map[string]*ebpf.Map{})
+	disableNestedFilterWithoutMap(old, map[string]*ebpf.Map{})
 	require.Empty(t, old.Maps)
+}
+
+const nestedFilterVarSource = `
+const volatile _Bool gadget_filter_nested = 0;
+__attribute__((section("socket"), used)) int prog(void *ctx)
+{
+	return gadget_filter_nested;
+}
+char _license[] __attribute__((section("license"), used)) = "GPL";
+`
+
+// TestDisableNestedFilterWithoutMapVariable: a gadget whose map was not
+// replaced (the map of its image is not compatible) must not filter with its
+// own, empty map, also when the gadget context turned the filter on.
+func TestDisableNestedFilterWithoutMapVariable(t *testing.T) {
+	clang, err := exec.LookPath("clang")
+	if err != nil {
+		t.Skip("the test needs clang")
+	}
+	dir := t.TempDir()
+	src, obj := filepath.Join(dir, "v.bpf.c"), filepath.Join(dir, "v.bpf.o")
+	require.NoError(t, os.WriteFile(src, []byte(nestedFilterVarSource), 0o600))
+	out, err := exec.Command(clang, "-target", "bpf", "-O2", "-g", "-c", src, "-o", obj).CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	for name, tc := range map[string]struct {
+		replacements map[string]*ebpf.Map
+		want         bool
+	}{
+		"not replaced": {replacements: map[string]*ebpf.Map{}, want: false},
+		"replaced":     {replacements: map[string]*ebpf.Map{gadgets.NestedMntNsMapName: nil}, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec, err := ebpf.LoadCollectionSpec(obj)
+			require.NoError(t, err)
+			v := spec.Variables[gadgets.FilterNestedName]
+			require.NotNil(t, v)
+			require.NoError(t, v.Set(true))
+
+			disableNestedFilterWithoutMap(spec, tc.replacements)
+
+			var got bool
+			require.NoError(t, v.Get(&got))
+			require.Equal(t, tc.want, got)
+		})
+	}
 }

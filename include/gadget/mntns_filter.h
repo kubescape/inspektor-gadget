@@ -39,10 +39,6 @@ struct gadget_nested_mntns {
 	// Mount namespace ids are reused. gen tells the namespaces that had
 	// the same id apart.
 	__u64 gen;
-	// Not 0 once the namespace is freed. No task runs in it then: an entry
-	// that is still found with it set is the one of an earlier namespace
-	// with this id.
-	__u64 freed;
 	// The mount namespaces this one was created from, the nearest first,
 	// 0 after the last, and the generation each of them had then.
 	__u64 ancestor[GADGET_NESTED_MAX_DEPTH];
@@ -74,10 +70,11 @@ gadget_should_discard_mntns_id(gadget_mntns_id mntns_id)
 	if (!gadget_filter_nested)
 		return true;
 
-	// The mount namespace of the host has no entry, and the one of an
-	// ordinary container has no ancestors.
+	// Only a namespace that was created inside a container has ancestors.
+	// The mount namespace of the host and the one of an ordinary container
+	// have no entry.
 	entry = bpf_map_lookup_elem(&gadget_nested_mntns_map, &id);
-	if (!entry || entry->freed)
+	if (!entry)
 		return true;
 
 #pragma unroll
@@ -90,8 +87,7 @@ gadget_should_discard_mntns_id(gadget_mntns_id mntns_id)
 		// The id of the ancestor can belong to another mount namespace
 		// by now: only the one this namespace was created from counts.
 		ancestor = bpf_map_lookup_elem(&gadget_nested_mntns_map, &id);
-		if (ancestor && !ancestor->freed &&
-		    ancestor->gen == entry->ancestor_gen[i])
+		if (ancestor && ancestor->gen == entry->ancestor_gen[i])
 			return false;
 	}
 

@@ -16,7 +16,6 @@ import (
 type nestedmntnsNestedEntry struct {
 	_           structs.HostLayout
 	Gen         uint64
-	Freed       uint64
 	Ancestor    [4]uint64
 	AncestorGen [4]uint64
 }
@@ -26,13 +25,11 @@ type nestedmntnsNestedEntry struct {
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
 	nestedmntnsMapGadgetNestedMntnsMap = "gadget_nested_mntns_map"
-	nestedmntnsMapIgNestedStart        = "ig_nested_start"
-	nestedmntnsProgIgMntnsCopyE        = "ig_mntns_copy_e"
-	nestedmntnsProgIgMntnsCopyFx       = "ig_mntns_copy_fx"
-	nestedmntnsProgIgMntnsCopyX        = "ig_mntns_copy_x"
-	nestedmntnsProgIgMntnsFree         = "ig_mntns_free"
+	nestedmntnsMapIgNestedUnshare      = "ig_nested_unshare"
+	nestedmntnsProgIgMntnsFork         = "ig_mntns_fork"
+	nestedmntnsProgIgMntnsUnshareE     = "ig_mntns_unshare_e"
+	nestedmntnsProgIgMntnsUnshareX     = "ig_mntns_unshare_x"
 	nestedmntnsVarHostMntns            = "host_mntns"
-	nestedmntnsVarIgNestedNextGen      = "ig_nested_next_gen"
 )
 
 // loadNestedmntns returns the embedded CollectionSpec for nestedmntns.
@@ -77,10 +74,9 @@ type nestedmntnsSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type nestedmntnsProgramSpecs struct {
-	IgMntnsCopyE  *ebpf.ProgramSpec `ebpf:"ig_mntns_copy_e"`
-	IgMntnsCopyFx *ebpf.ProgramSpec `ebpf:"ig_mntns_copy_fx"`
-	IgMntnsCopyX  *ebpf.ProgramSpec `ebpf:"ig_mntns_copy_x"`
-	IgMntnsFree   *ebpf.ProgramSpec `ebpf:"ig_mntns_free"`
+	IgMntnsFork     *ebpf.ProgramSpec `ebpf:"ig_mntns_fork"`
+	IgMntnsUnshareE *ebpf.ProgramSpec `ebpf:"ig_mntns_unshare_e"`
+	IgMntnsUnshareX *ebpf.ProgramSpec `ebpf:"ig_mntns_unshare_x"`
 }
 
 // nestedmntnsMapSpecs contains maps before they are loaded into the kernel.
@@ -88,15 +84,14 @@ type nestedmntnsProgramSpecs struct {
 // It can be passed ebpf.CollectionSpec.Assign.
 type nestedmntnsMapSpecs struct {
 	GadgetNestedMntnsMap *ebpf.MapSpec `ebpf:"gadget_nested_mntns_map"`
-	IgNestedStart        *ebpf.MapSpec `ebpf:"ig_nested_start"`
+	IgNestedUnshare      *ebpf.MapSpec `ebpf:"ig_nested_unshare"`
 }
 
 // nestedmntnsVariableSpecs contains global variables before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type nestedmntnsVariableSpecs struct {
-	HostMntns       *ebpf.VariableSpec `ebpf:"host_mntns"`
-	IgNestedNextGen *ebpf.VariableSpec `ebpf:"ig_nested_next_gen"`
+	HostMntns *ebpf.VariableSpec `ebpf:"host_mntns"`
 }
 
 // nestedmntnsObjects contains all objects after they have been loaded into the kernel.
@@ -120,13 +115,13 @@ func (o *nestedmntnsObjects) Close() error {
 // It can be passed to loadNestedmntnsObjects or ebpf.CollectionSpec.LoadAndAssign.
 type nestedmntnsMaps struct {
 	GadgetNestedMntnsMap *ebpf.Map `ebpf:"gadget_nested_mntns_map"`
-	IgNestedStart        *ebpf.Map `ebpf:"ig_nested_start"`
+	IgNestedUnshare      *ebpf.Map `ebpf:"ig_nested_unshare"`
 }
 
 func (m *nestedmntnsMaps) Close() error {
 	return _NestedmntnsClose(
 		m.GadgetNestedMntnsMap,
-		m.IgNestedStart,
+		m.IgNestedUnshare,
 	)
 }
 
@@ -134,26 +129,23 @@ func (m *nestedmntnsMaps) Close() error {
 //
 // It can be passed to loadNestedmntnsObjects or ebpf.CollectionSpec.LoadAndAssign.
 type nestedmntnsVariables struct {
-	HostMntns       *ebpf.Variable `ebpf:"host_mntns"`
-	IgNestedNextGen *ebpf.Variable `ebpf:"ig_nested_next_gen"`
+	HostMntns *ebpf.Variable `ebpf:"host_mntns"`
 }
 
 // nestedmntnsPrograms contains all programs after they have been loaded into the kernel.
 //
 // It can be passed to loadNestedmntnsObjects or ebpf.CollectionSpec.LoadAndAssign.
 type nestedmntnsPrograms struct {
-	IgMntnsCopyE  *ebpf.Program `ebpf:"ig_mntns_copy_e"`
-	IgMntnsCopyFx *ebpf.Program `ebpf:"ig_mntns_copy_fx"`
-	IgMntnsCopyX  *ebpf.Program `ebpf:"ig_mntns_copy_x"`
-	IgMntnsFree   *ebpf.Program `ebpf:"ig_mntns_free"`
+	IgMntnsFork     *ebpf.Program `ebpf:"ig_mntns_fork"`
+	IgMntnsUnshareE *ebpf.Program `ebpf:"ig_mntns_unshare_e"`
+	IgMntnsUnshareX *ebpf.Program `ebpf:"ig_mntns_unshare_x"`
 }
 
 func (p *nestedmntnsPrograms) Close() error {
 	return _NestedmntnsClose(
-		p.IgMntnsCopyE,
-		p.IgMntnsCopyFx,
-		p.IgMntnsCopyX,
-		p.IgMntnsFree,
+		p.IgMntnsFork,
+		p.IgMntnsUnshareE,
+		p.IgMntnsUnshareX,
 	)
 }
 

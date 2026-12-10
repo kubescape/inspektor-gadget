@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build linux
+
 package utils
 
 import (
@@ -199,15 +201,30 @@ func (c *NestedChild) Stop() {
 // does the given actions (NestedChildExec, NestedChildUDP,
 // NestedChildUnshare) and then runs until the test ends.
 //
+// The child gets its mount namespace with unshare(), after the fork.
+// StartNestedChildClone is the same with clone().
+//
 // The test must run in the host PID namespace: Pid is compared with the PIDs
 // eBPF programs report.
 func StartNestedChild(t testing.TB, runner *Runner, actions ...string) *NestedChild {
+	t.Helper()
+	return startNestedChild(t, runner, &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}, actions)
+}
+
+// StartNestedChildClone is StartNestedChild with a child that is created in
+// its mount namespace, by clone() with CLONE_NEWNS.
+func StartNestedChildClone(t testing.TB, runner *Runner, actions ...string) *NestedChild {
+	t.Helper()
+	return startNestedChild(t, runner, &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNS}, actions)
+}
+
+func startNestedChild(t testing.TB, runner *Runner, attr *syscall.SysProcAttr, actions []string) *NestedChild {
 	t.Helper()
 
 	cmd := exec.Command("/proc/self/exe")
 	cmd.Env = append(os.Environ(), nestedChildEnv+"="+strings.Join(actions, ","))
 	cmd.Stderr = os.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Unshareflags: syscall.CLONE_NEWNS}
+	cmd.SysProcAttr = attr
 	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
 	stdout, err := cmd.StdoutPipe()

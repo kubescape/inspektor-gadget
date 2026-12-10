@@ -967,7 +967,7 @@ func (i *ebpfInstance) Start(gadgetCtx operators.GadgetContext) error {
 		}
 	}
 
-	shrinkUnusedNestedMap(i.collectionSpec, mapReplacements)
+	disableNestedFilterWithoutMap(i.collectionSpec, mapReplacements)
 
 	// Maps with a parameter _max_entries can have their size set at runtime.
 	// Example:
@@ -1425,17 +1425,21 @@ func init() {
 	operators.RegisterDataOperator(ebpfOp)
 }
 
-// shrinkUnusedNestedMap gives the gadget's own nested mount namespace map a
-// single entry when it is not replaced by the map of the tracker
-// (pkg/nestedcontainers). The gadget then never reads it, and a map is
-// allocated with its full size when it is created.
-func shrinkUnusedNestedMap(spec *ebpf.CollectionSpec, replacements map[string]*ebpf.Map) {
-	m, ok := spec.Maps[gadgets.NestedMntNsMapName]
-	if !ok {
-		return
-	}
+// disableNestedFilterWithoutMap handles a gadget whose nested mount namespace
+// map is not replaced by the map of the tracker (pkg/nestedcontainers): the
+// option is off, or the map of the gadget image is not compatible with this
+// version. The gadget must not read its own, empty map: the filter for nested
+// mount namespaces is turned off, whatever the gadget context asked for, and
+// the map gets a single entry (a map is allocated with its full size when it
+// is created).
+func disableNestedFilterWithoutMap(spec *ebpf.CollectionSpec, replacements map[string]*ebpf.Map) {
 	if _, replaced := replacements[gadgets.NestedMntNsMapName]; replaced {
 		return
 	}
-	m.MaxEntries = 1
+	if v, ok := spec.Variables[gadgets.FilterNestedName]; ok {
+		v.Set(false)
+	}
+	if m, ok := spec.Maps[gadgets.NestedMntNsMapName]; ok {
+		m.MaxEntries = 1
+	}
 }

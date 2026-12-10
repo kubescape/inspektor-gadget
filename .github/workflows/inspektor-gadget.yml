@@ -2523,7 +2523,13 @@ jobs:
       - build-ig
       - build-helper-images
       - build-and-push-gadgets
+      - check-secrets
     runs-on: ubuntu-22.04
+    services:
+      registry:
+        image: ${{ github.event_name == 'pull_request' && 'ghcr.io/inspektor-gadget/ci/registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373' || '' }}
+        ports:
+          - 5000:5000
     strategy:
       fail-fast: false
       matrix:
@@ -2532,6 +2538,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set container repository and determine image tag
+        id: set-repo-determine-image-tag
+        uses: ./.github/actions/set-container-repo-and-determine-image-tag
+        with:
+          registry: ${{ env.REGISTRY }}
+          container-image: ${{ env.CONTAINER_REPO }}
       - name: Setup go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -2546,10 +2558,28 @@ jobs:
         run: |
           tar zxvf /home/runner/work/inspektor-gadget/ig-linux-amd64.tar.gz
           mv ig ig-linux-amd64
+      # The tests that run a gadget image must run the one built from this
+      # change, not the released one.
+      - name: Install ig for importing gadget images
+        if: github.event_name == 'pull_request'
+        run: |
+          sudo install ig-linux-amd64 /usr/local/bin/ig
+      - name: Prepare gadget images
+        id: gadget-images
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/prepare-gadget-images
+        with:
+          gadget-repository: ${{ steps.set-repo-determine-image-tag.outputs.gadget-repository }}
+          gadget-tag: ${{ steps.set-repo-determine-image-tag.outputs.gadget-tag }}
       - name: Run integration for container runtime ${{ matrix.runtime }}
         id: integration-tests
         env:
           DNSTESTER_IMAGE: ${{ needs.build-helper-images.outputs.dnstester_image }}
+          GADGET_REPOSITORY: ${{ github.event_name == 'pull_request' && steps.gadget-images.outputs.gadget-repository || steps.set-repo-determine-image-tag.outputs.gadget-repository }}
+          GADGET_TAG: ${{ steps.set-repo-determine-image-tag.outputs.gadget-tag }}
+          GADGET_INSECURE_REGISTRY: ${{ steps.gadget-images.outputs.gadget-insecure-registry }}
+          IG_PUBLIC_KEY: ${{ steps.gadget-images.outputs.gadget-public-key }}
+          IG_VERIFY_IMAGE: ${{ github.event_name == 'pull_request' || needs.check-secrets.outputs.cosign == 'true' }}
         run: |
           set -o pipefail
           make -C integration/ig/non-k8s \

@@ -100,16 +100,15 @@ func TestTraceDnsNested(t *testing.T) {
 		commFilter bool
 		// wantFromChild: an event with the process of the child.
 		wantFromChild bool
-		// wantNoProcess: events without process (no socket record).
+		// wantNoProcess: events without process (no socket record). Only
+		// checked for a packet sent without socket record.
 		wantNoProcess bool
 	}{
 		"same_netns_off": {selectRunner: true, socketRecord: true},
-		// The query goes through the loopback interface and is seen twice.
-		// The copy that is received matches no socket.
-		"same_netns_on": {nested: true, selectRunner: true, socketRecord: true, wantFromChild: true, wantNoProcess: true},
+		"same_netns_on":  {nested: true, selectRunner: true, socketRecord: true, wantFromChild: true},
 		// Another gadget selects the runner, this one does not: the socket
 		// of the child is not below a selected mount namespace.
-		"same_netns_other_tracer": {nested: true, socketRecord: true, wantNoProcess: true},
+		"same_netns_other_tracer": {nested: true, socketRecord: true},
 		"no_socket_record_off":    {selectRunner: true},
 		"no_socket_record_on":     {nested: true, selectRunner: true, wantNoProcess: true},
 		// A packet without socket record has no process to compare.
@@ -183,9 +182,15 @@ func TestTraceDnsNested(t *testing.T) {
 			} else {
 				require.Zero(t, fromChild, "no event with the process of the nested child")
 			}
-			if testCase.wantNoProcess {
+			// A query of the child goes through the loopback interface and
+			// is seen a second time when it is received. That copy has the
+			// socket record of whatever listens on port 53 of the host (a
+			// local resolver), or none: nothing is expected of it.
+			switch {
+			case testCase.socketRecord:
+			case testCase.wantNoProcess:
 				require.NotZero(t, noProcess, "the packet without socket record must be traced")
-			} else {
+			default:
 				require.Zero(t, noProcess, "the packet without socket record must be dropped")
 			}
 		})

@@ -123,17 +123,14 @@ func TestTraceExecNestedGeneration(t *testing.T) {
 		ancestorGen uint64
 		// position of the selected namespace in the ancestors of the child.
 		position int
-		// freed: the entry of the child, or of the selected namespace, is
-		// left from a namespace that was freed.
-		childFreed    bool
-		selectedFreed bool
-		wantEvent     bool
+		// selectedMissing: the selected namespace has no entry (any more).
+		selectedMissing bool
+		wantEvent       bool
 	}{
 		"same_generation":             {ancestorGen: selectedGen, wantEvent: true},
 		"same_generation_far":         {ancestorGen: selectedGen, position: nestedcontainers.MaxDepth - 1, wantEvent: true},
 		"earlier_owner_of_the_id":     {ancestorGen: selectedGen - 1},
-		"stale_entry_of_the_child":    {ancestorGen: selectedGen, childFreed: true},
-		"stale_entry_of_the_selected": {ancestorGen: selectedGen, selectedFreed: true},
+		"no_entry_of_the_selected": {ancestorGen: selectedGen, selectedMissing: true},
 	}
 
 	for name, testCase := range testCases {
@@ -166,15 +163,10 @@ func TestTraceExecNestedGeneration(t *testing.T) {
 					}
 					entry.Ancestors[testCase.position] = selected
 					entry.AncestorGens[testCase.position] = testCase.ancestorGen
-					if testCase.childFreed {
-						entry.Freed = 1
-					}
-					selectedEntry := nestedcontainers.Entry{Gen: selectedGen}
-					if testCase.selectedFreed {
-						selectedEntry.Freed = 1
-					}
 					require.NoError(t, nestedMap.Put(child.MntnsID, entry))
-					require.NoError(t, nestedMap.Put(selected, selectedEntry))
+					if !testCase.selectedMissing {
+						require.NoError(t, nestedMap.Put(selected, nestedcontainers.Entry{Gen: selectedGen}))
+					}
 
 					child.Do(t, utils.NestedChildExec("/bin/echo", marker))
 					return nil

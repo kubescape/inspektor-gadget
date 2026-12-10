@@ -377,12 +377,21 @@ func (cc *ContainerCollection) LookupContainerByNestedMntns(mntnsid uint64) *Con
 		}
 		return nil
 	}
-	ancestor, ok := resolve(mntnsid, func(m uint64) bool { return lookup(m) != nil })
+	// The last namespace resolve asked about and got true for is the one
+	// it returns: the container is kept from that call, so it is not looked
+	// up a second time.
+	var found *Container
+	_, ok := resolve(mntnsid, func(m uint64) bool {
+		c := lookup(m)
+		if c != nil {
+			found = c
+		}
+		return c != nil
+	})
 	if !ok {
 		return nil
 	}
-	// The container can go away between the two lookups: nil then.
-	return lookup(ancestor)
+	return found
 }
 
 // LookupContainersByNetns returns a slice of containers that run in a given
