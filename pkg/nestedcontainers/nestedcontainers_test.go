@@ -67,7 +67,7 @@ func TestResolve(t *testing.T) {
 		"the container itself":           {mntns: 10},
 		// An event read after its namespace ended.
 		"the namespace ended": {mntns: 14, want: 10, found: true},
-		"unknown namespace":      {mntns: 99},
+		"unknown namespace":   {mntns: 99},
 		// The id 20 belongs to another namespace now: 21 is not below it.
 		"the id of the ancestor was reused": {mntns: 21},
 	} {

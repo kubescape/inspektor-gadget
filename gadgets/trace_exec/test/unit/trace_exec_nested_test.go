@@ -127,9 +127,9 @@ func TestTraceExecNestedGeneration(t *testing.T) {
 		selectedMissing bool
 		wantEvent       bool
 	}{
-		"same_generation":             {ancestorGen: selectedGen, wantEvent: true},
-		"same_generation_far":         {ancestorGen: selectedGen, position: nestedcontainers.MaxDepth - 1, wantEvent: true},
-		"earlier_owner_of_the_id":     {ancestorGen: selectedGen - 1},
+		"same_generation":          {ancestorGen: selectedGen, wantEvent: true},
+		"same_generation_far":      {ancestorGen: selectedGen, position: nestedcontainers.MaxDepth - 1, wantEvent: true},
+		"earlier_owner_of_the_id":  {ancestorGen: selectedGen - 1},
 		"no_entry_of_the_selected": {ancestorGen: selectedGen, selectedMissing: true},
 	}
 
