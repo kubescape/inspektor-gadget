@@ -232,6 +232,48 @@ static void plain(void)
 	assert(!st.k3_calls && !st.emits);
 }
 
+/* The fail-closed fault counts the class em_refuse decided: an Audit
+ * UNKNOWN whose last K3 re-check finds the route Strict is denied as a
+ * Strict UNKNOWN and counted once (EM_FAULT_UNKNOWN, read by health); one
+ * that stays Audit, or has no live route, is not. Before, the fault read
+ * the caller's (Audit) class and a K3 Strict UNKNOWN deny counted none. */
+static void k3_unknown_fault(void)
+{
+	/* A verdict pass: unknown provenance. */
+	reset();
+	st.image = -1;
+	st.final_verdict = SE_K3_DENY;
+	st.cover_consistent[0] = 0; /* first pass final */
+	assert(em_judge(&f, 0, 0, EM_HOOK_MMAP) == -EM_EACCES);
+	once(EM_UNKNOWN, EM_DENIED, EM_HOOK_MMAP);
+	assert(st.faults[EM_FAULT_UNKNOWN] == 1 && !st.faults[EM_FAULT_ROUTE]);
+	assert(st.emits == 1 && st.emit_class == STRICT &&
+	       st.emit_reason == EM_UNKNOWN + 0x100);
+	for (int v = SE_K3_AUDIT; v <= SE_K3_UNSELECTED; v += 3) {
+		reset();
+		st.image = -1;
+		st.final_verdict = v;
+		st.cover_consistent[0] = 0;
+		assert(em_judge(&f, 0, 0, EM_HOOK_MMAP) == 0);
+		once(EM_UNKNOWN, EM_WOULD_DENY, EM_HOOK_MMAP);
+		assert(!st.faults[EM_FAULT_UNKNOWN] && st.emit_class == AUDIT);
+	}
+	/* The two-publish tail: Audit turned Strict counts the fault once. */
+	reset();
+	st.still[0] = st.still[1] = 0;
+	st.final_verdict = SE_K3_DENY;
+	assert(em_judge(&f, 0, 0, EM_HOOK_MMAP) == -EM_EACCES);
+	once(EM_UNKNOWN, EM_DENIED, EM_HOOK_MMAP);
+	assert(st.faults[EM_FAULT_UNKNOWN] == 1 && st.emits == 1);
+	/* A Strict UNKNOWN verdict pass: once, never re-checked. */
+	reset();
+	st.cover_class[0] = STRICT;
+	st.image = -1;
+	assert(em_judge(&f, 0, 0, EM_HOOK_MMAP) == -EM_EACCES);
+	once(EM_UNKNOWN, EM_DENIED, EM_HOOK_MMAP);
+	assert(st.faults[EM_FAULT_UNKNOWN] == 1 && !st.k3_calls);
+}
+
 int main(int argc, char **argv)
 {
 	static const struct {
@@ -242,6 +284,7 @@ int main(int argc, char **argv)
 		{ "retried-cover", retried_cover },
 		{ "two-publishes", two_publishes },
 		{ "plain", plain },
+		{ "k3-unknown-fault", k3_unknown_fault },
 	};
 	if (argc != 2)
 		return 2;

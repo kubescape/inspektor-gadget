@@ -13,7 +13,11 @@
 
 /* The verdict of one judged mapping. cell is the reason. Returns 0,
  * -EACCES, or (an Audit would-deny whose route moved, final 0) EM_RETRY.
- * final: the caller's last pass (no EM_RETRY). */
+ * final: the caller's last pass (no EM_RETRY). The fail-closed fault
+ * (EM_FAULT_UNKNOWN: a Strict UNKNOWN) is counted here, against the class
+ * this call decided: an Audit UNKNOWN that the K3 re-check turns into a
+ * Strict deny is a Strict UNKNOWN too. An Audit UNKNOWN denies nothing; it
+ * is counted (EM_UNKNOWN) and reported, never NotReady. */
 static __always_inline int em_refuse(const struct em_cover *c, int class,
 				     __u32 cell, __u32 hook, struct file *file,
 				     struct file *path_file, int final)
@@ -24,6 +28,8 @@ static __always_inline int em_refuse(const struct em_cover *c, int class,
 			return EM_RETRY;
 	}
 	em_emit(c, class, cell | hook << 8, file, path_file);
+	if (class == 2 && cell == EM_UNKNOWN)
+		em_fault(EM_FAULT_UNKNOWN);
 	if (class == 2) {
 		em_count(c->slot, EM_DENIED);
 		return -EM_EACCES;
@@ -88,10 +94,6 @@ static __attribute__((noinline)) int em_verdict(struct em_cover *c, int class,
 	if (hook == EM_HOOK_MPROTECT)
 		em_count(slot, EM_MPROTECT);
 	em_count(slot, cell);
-	/* Fail-closed class: Strict UNKNOWN only. An Audit UNKNOWN denies
-	 * nothing; it is counted (EM_UNKNOWN) and reported, never NotReady. */
-	if (cell == EM_UNKNOWN && class == 2)
-		em_fault(EM_FAULT_UNKNOWN);
 	return r;
 }
 
@@ -149,13 +151,12 @@ static __always_inline int em_judge(struct file *file, int vma_file,
 	}
 	/* Two publishes in one lookup: whether the gate is on, or the image
 	 * fact, is not known. UNKNOWN: Strict denies, Audit reports. Judged
-	 * here once (no pass before counted it). */
+	 * here once (no pass before counted it); em_refuse counts the fault of
+	 * the class it decides. */
 	em_count(c.slot, EM_JUDGED);
 	if (hook == EM_HOOK_MPROTECT)
 		em_count(c.slot, EM_MPROTECT);
 	em_count(c.slot, EM_UNKNOWN);
-	if (class == 2)
-		em_fault(EM_FAULT_UNKNOWN);
 	return em_refuse(&c, class, EM_UNKNOWN, hook, file, vma_file ? 0 : file,
 			 1);
 }

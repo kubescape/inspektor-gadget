@@ -32,7 +32,7 @@ func TestExecMapJudgeContract(t *testing.T) {
 			if out, err := exec.CommandContext(t.Context(), cc, args...).CombinedOutput(); err != nil {
 				t.Fatalf("compile judge fixture: %v\n%s", err, out)
 			}
-			for _, scenario := range []string{"route-moves", "retried-cover", "two-publishes", "plain"} {
+			for _, scenario := range []string{"route-moves", "retried-cover", "two-publishes", "plain", "k3-unknown-fault"} {
 				t.Run(scenario, func(t *testing.T) {
 					out, err := exec.CommandContext(t.Context(), binary, scenario).CombinedOutput()
 					if err != nil {

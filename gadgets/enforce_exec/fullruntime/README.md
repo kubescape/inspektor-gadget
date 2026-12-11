@@ -806,8 +806,10 @@ objects carry a gate for this (`full/shared_exec_map.h`): `em_mmap_file`
   executable mapping there, in Audit too, with or without the gate: the
   class is not known, as for the root barrier. So one route fault breaks
   every dynamic exec, `dlopen` and JIT in that cgroup. `exec_map_faults`
-  counts these faults and Strict UNKNOWN results (an Audit UNKNOWN denies
-  nothing: it is counted and reported, never a fault). It is a fail-closed
+  counts these faults and Strict UNKNOWN results, by the class `em_refuse`
+  decides: an Audit UNKNOWN that the K3 re-check denies because its route
+  turned Strict is a Strict UNKNOWN (an Audit UNKNOWN that stays Audit
+  denies nothing: it is counted and reported, never a fault). It is a fail-closed
   class of its own (`FailClosedExecMap`, `SharedFailClosedHealth.ExecMap`), like the
   barrier: outside Total, Degraded on a fault in the last 60 s, NotReady
   above 0.1 % over 5 min.
