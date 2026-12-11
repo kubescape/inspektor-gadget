@@ -1255,20 +1255,30 @@ User-approved G025 capacity thresholds:
       publication's commit.
     - `taint_sequence` moves at each taint event that leaves a mark the
       census counts: a tainting exec terminal, an ENTRY admission (an
-      owned Audit claim of an untracked task), an Audit admission fault, a
-      birth the target did not construct under a non-Strict mode (except
-      while the route is still adopting: the adoption accounts for every
-      task).
+      owned Audit claim of an untracked task), an Audit admission fault.
+    - `sticky` also moves at a birth the target did not construct under a
+      non-Strict mode (except while the route is still adopting: the
+      adoption accounts for every task). Its child joins the cgroup only at
+      `cgroup_post_fork`, after the bump, so a census in between would not
+      see it. An inherited taint has no such gap: the tainted parent runs
+      the fork, so it is alive and in the cgroup.
     - `sticky` moves at each Audit event that leaves no task mark: a root
       barrier operation it would deny, a mapping-gate would-deny, a frozen
-      Audit exec under a Strict route (addition B), and an Audit fault of
-      a tracked task whose taint word could not be set.
+      Audit exec under a Strict route (addition B), an Audit fault of
+      a tracked task whose taint word could not be set, and a tainting
+      exec terminal that cannot move the sequence (its commit refused,
+      STALE, so no word was set; or no binding after the word was set).
+      A terminal with no route has nothing to switch.
     - An Audit decision taken without a held claim (the mapping gate, an
       unevaluated birth, an admission fault) is re-checked under the route
       lock where its bump happens (`se_k3_audit_recheck`); the class read
       last decides, so a route that turned Strict in between denies. The
       mapping gate retries a moved route (`EM_RETRY`, bounded by
-      `em_judge`); its last pass decides. A gate invariant fault (no
+      `em_judge`); its last pass (`em_verdict` how bit 2) decides with the
+      real reason cell, never UNKNOWN. One mapping counts one judged, one
+      cell and at most one event: a pass judged again counts nothing
+      (`full/shared_exec_map_judge.h`, host contract
+      `testdata/exec_map_judge_contract.c`). A gate invariant fault (no
       cover, an invalid slot, no anchor) never denies an Audit mapping
       (`se_k3_gate_fault`); like a route gone on the last pass, it is
       still emitted and counted as an Audit would-deny, with no bump

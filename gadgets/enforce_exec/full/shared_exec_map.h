@@ -86,29 +86,10 @@
 #define EM_PROT_EXEC 0x4UL
 #define EM_VM_EXEC 0x4UL
 #define EM_MAP_ANONYMOUS 0x20UL
-#define EM_EACCES 13
 #define EM_S_IFCHR 0020000U
 #define EM_DEV_ZERO ((1U << 20) | 5U) /* MKDEV(1, 5), kernel dev_t */
 
-#define EM_HOOK_MMAP 1U
-#define EM_HOOK_MPROTECT 2U
-
-enum em_cell {
-	EM_JUDGED = 0, /* executable mappings judged (file or anonymous) */
-	EM_ALLOW_IMAGE, /* file from the image */
-	EM_ALLOW_EXE, /* the program file of the exec record (EXE_EXEMPT) */
-	EM_NOT_IMAGE, /* file not from the image */
-	EM_UNKNOWN, /* provenance UNKNOWN (read fault, race) */
-	EM_ANON, /* anonymous executable memory (MAP_ANONYMOUS) */
-	EM_MODIFIED, /* private file mapping with an anon_vma made executable */
-	EM_DENIED, /* Strict denials */
-	EM_WOULD_DENY, /* Audit: allowed, Strict would deny */
-	EM_RACE, /* the snapshot record moved during the lookup (retried) */
-	EM_MPROTECT, /* judged in file_mprotect (subset of EM_JUDGED) */
-	EM_SHMEM, /* memfd, shared anonymous, SysV shm, hugetlb (anonymous) */
-	EM_DEV_ZERO_CELL, /* /dev/zero (anonymous) */
-	EM_CELLS,
-};
+#include "shared_exec_map_cells.h"
 struct em_counts {
 	__u64 count[EM_CELLS];
 };
@@ -122,8 +103,6 @@ struct {
 } exec_map_counters SEC(".maps");
 /* Fail-closed class: [0] route invariant faults (denied), [1] UNKNOWN
  * results (a classifier fault, or a race after the retry). */
-#define EM_FAULT_ROUTE 0U
-#define EM_FAULT_UNKNOWN 1U
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__uint(max_entries, 2);
@@ -192,16 +171,6 @@ struct {
 	__type(key, __u32);
 	__type(value, struct em_probe);
 } exec_map_probe SEC(".maps");
-
-/* consistent: the ACTIVE record was read whole (its serial and phase did not
- * change around the reads). Only then are flags, handle and dev the
- * binding's. A record is immutable once PREPARED, so an unchanged serial
- * means unchanged metadata. */
-struct em_cover {
-	__u64 cgroup, serial, handle, generation, scope;
-	__u32 slot, incarnation, record, dev, known, flags, consistent,
-		reserved;
-};
 
 static __always_inline void em_count(__u32 slot, __u32 cell)
 {
@@ -600,8 +569,6 @@ static __attribute__((noinline)) void em_emit(const struct em_cover *c,
 	em_event_count(EM_EVENT_SUBMITTED);
 }
 
-#define EM_RETRY 1
-
 /* Live mode switch K3: an Audit would-deny, re-checked under the route lock
  * before it is allowed (se_k3_audit_recheck). Still the same Audit route:
  * bump the route's sticky history and allow. Moved: EM_RETRY (the caller
@@ -634,27 +601,6 @@ static __attribute__((noinline)) int em_k3_would_deny(const struct em_cover *c,
 	return r;
 }
 
-/* The verdict of one judged mapping. cell is the reason. Returns 0,
- * -EACCES, or (an Audit would-deny whose route moved, final 0) EM_RETRY.
- * final: the caller's last pass (no EM_RETRY). */
-static __always_inline int em_refuse(const struct em_cover *c, int class,
-				     __u32 cell, __u32 hook, struct file *file,
-				     struct file *path_file, int final)
-{
-	if (class != 2) {
-		class = se_k3_refuse_class(em_k3_would_deny(c, final), class);
-		if (class < 0)
-			return EM_RETRY;
-	}
-	em_emit(c, class, cell | hook << 8, file, path_file);
-	if (class == 2) {
-		em_count(c->slot, EM_DENIED);
-		return -EM_EACCES;
-	}
-	em_count(c->slot, EM_WOULD_DENY);
-	return 0;
-}
-
 /* The self-test probe (see the top): the entry names this thread. */
 static __attribute__((noinline)) int em_probe_judge(struct file *file,
 						    __u32 hook)
@@ -677,120 +623,7 @@ static __attribute__((noinline)) int em_probe_judge(struct file *file,
 	return -EM_EACCES;
 }
 
-/* One verdict against the record c that exec_map_cover read whole
- * (c->consistent). how: vma_file (bit 0: file is a vma's file, at
- * file_mprotect), modified (bit 1: the mapping has an anon_vma), hook << 8.
- * Returns 0, -EACCES, or EM_RETRY when a publish moved the record during the
- * image lookup: the caller judges again against the new record. */
-static __attribute__((noinline)) int em_verdict(struct em_cover *c, int class,
-						struct file *file, __u32 how)
-{
-	int vma_file = how & 1, modified = (how >> 1) & 1;
-	__u32 hook = how >> 8;
-	if (!c || !(c->flags & SE_EXEC_MAP_JUDGE))
-		return 0;
-	__u32 slot = c->slot;
-	struct file *path_file = vma_file ? 0 : file;
-	em_count(slot, EM_JUDGED);
-	if (hook == EM_HOOK_MPROTECT)
-		em_count(slot, EM_MPROTECT);
-	int anon = file ? em_anon_file(file) : EM_ANON;
-	if (anon < 0) {
-		em_count(slot, EM_UNKNOWN);
-		if (class == 2)
-			em_fault(EM_FAULT_UNKNOWN);
-		return em_refuse(c, class, EM_UNKNOWN, hook, file, path_file,
-				 0);
-	}
-	if (anon > 0 || modified) {
-		__u32 cell = modified && !anon ? EM_MODIFIED : (__u32)anon;
-		em_count(slot, cell);
-		if (c->flags & SE_EXEC_MAP_DENY_ANON)
-			return em_refuse(c, class, cell, hook, file, path_file,
-					 0);
-		return 0;
-	}
-	if ((c->flags & SE_EXEC_MAP_EXE_EXEMPT) && em_is_exe(file, vma_file)) {
-		em_count(slot, EM_ALLOW_EXE);
-		return 0;
-	}
-	int image = -1;
-	if (c->known)
-		image = vma_file ? em_class_vma(file, c->handle, c->dev) :
-				   em_class_outer(file, c->handle, c->dev);
-	if (!exec_map_still(c))
-		return EM_RETRY;
-	if (image == 1) {
-		em_count(slot, EM_ALLOW_IMAGE);
-		return 0;
-	}
-	__u32 cell = image == 0 ? EM_NOT_IMAGE : EM_UNKNOWN;
-	em_count(slot, cell);
-	/* Fail-closed class: Strict UNKNOWN only. An Audit UNKNOWN denies
-	 * nothing; it is counted (EM_UNKNOWN) and reported, never NotReady. */
-	if (cell == EM_UNKNOWN && class == 2)
-		em_fault(EM_FAULT_UNKNOWN);
-	return em_refuse(c, class, cell, hook, file, path_file, 0);
-}
-
-/* Common body. file is the mapped file (null: MAP_ANONYMOUS); vma_file says
- * that it is a vma's file (file_mprotect); modified that the mapping has an
- * anon_vma. A publish that moves the record during a lookup gets one more
- * full verdict against the new ACTIVE record (all of its flags): a publish
- * must not break a mapping that both records allow. A second move is
- * UNKNOWN. */
-static __always_inline int em_judge(struct file *file, int vma_file,
-				    int modified, __u32 hook)
-{
-	__u32 how = (vma_file ? 1U : 0U) | (modified ? 2U : 0U) | hook << 8;
-	struct em_cover c = {};
-	int class = exec_map_cover(&c);
-	if (!class)
-		return em_probe_judge(file, hook);
-	int retried = 0;
-	if (class != 3 && !c.consistent) {
-		/* A publish moved the record before it was read: read the new
-		 * ACTIVE record once more. */
-		em_count(c.slot, EM_RACE);
-		retried = 1;
-		class = exec_map_cover(&c);
-		if (!class)
-			return 0;
-	}
-	if (class == 3) {
-		/* The class is unknown: fail closed, like the root barrier,
-		 * with or without the gate. */
-		em_fault(EM_FAULT_ROUTE);
-		return -EM_EACCES;
-	}
-	if (c.consistent) {
-		int r = em_verdict(&c, class, file, how);
-		if (r != EM_RETRY)
-			return r;
-		if (!retried) {
-			em_count(c.slot, EM_RACE);
-			class = exec_map_cover(&c);
-			if (!class)
-				return 0;
-			if (class == 3) {
-				em_fault(EM_FAULT_ROUTE);
-				return -EM_EACCES;
-			}
-			if (c.consistent) {
-				r = em_verdict(&c, class, file, how);
-				if (r != EM_RETRY)
-					return r;
-			}
-		}
-	}
-	/* Two publishes in one lookup: whether the gate is on, or the image
-	 * fact, is not known. UNKNOWN: Strict denies, Audit reports. */
-	em_count(c.slot, EM_UNKNOWN);
-	if (class == 2)
-		em_fault(EM_FAULT_UNKNOWN);
-	return em_refuse(&c, class, EM_UNKNOWN, hook, file, vma_file ? 0 : file,
-			 1);
-}
+#include "shared_exec_map_judge.h"
 
 /* A denial of an earlier LSM program stays. The prior verdict is the context
  * word after the hook's arguments (ROOT_BARRIER_PRIOR); the range check keeps

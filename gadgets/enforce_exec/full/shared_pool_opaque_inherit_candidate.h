@@ -172,7 +172,11 @@ se_op_parent_revalidate_held(struct se_ol_payload_handle *owner,
 		return SE_OL_STALE;
 	/* ... copied into the unpublished child before its directory
 	 * publication: the child is not in its cgroup's task list yet, so a
-	 * census never sees it untainted. The child payload is INITIALIZING
+	 * census never sees it untainted. No census gap here (unlike an
+	 * unevaluated birth, which bumps sticky): the tainted parent is the
+	 * task running this fork, alive and in the cgroup, so a census
+	 * before the child is linked counts the parent's mark. The child
+	 * payload is INITIALIZING
 	 * and owned by the caller's constructor alone. Here, not in the
 	 * caller: inline there it grows the task_alloc target's deepest chain
 	 * (real_owner_child_claimed_construct). */

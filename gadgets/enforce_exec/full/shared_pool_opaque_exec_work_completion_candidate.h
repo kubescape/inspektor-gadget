@@ -326,13 +326,24 @@ se_owk_exec_complete_reader(struct se_owk_semantic_handle *handle, __u64 bprm,
 	int committed = !se_owk_exec_complete_scoped_locked(
 		task, history, history->transaction.generation, taint);
 	se_op_task_semantic_end(owner, &task);
-	if (!committed)
-		return SE_OL_STALE;
 	__u32 slot = handle->ticket->account_slot;
 	struct se_route_anchor *route = SE_OC_ROUTE_LOOKUP(slot);
-	struct se_binding_snapshots *binding = SE_OWK_BINDING_LOOKUP(slot);
-	if (!route || !binding)
-		return SE_OL_CORRUPT;
+	struct se_binding_snapshots *binding =
+		committed ? SE_OWK_BINDING_LOOKUP(slot) : 0;
+	if (!committed || !route || !binding) {
+		/* K3: a tainting exec succeeded, but the word was not set
+		 * (STALE: no commit) or the sequence cannot move (no route or
+		 * binding after the word was set: a census taken earlier did
+		 * not see it). Bump sticky under the route lock, so the route
+		 * refuses Audit -> Strict (fails closed). No route: nothing to
+		 * switch. */
+		if (taint && route) {
+			bpf_spin_lock(&route->lock);
+			se_k3_sticky_locked(k3);
+			bpf_spin_unlock(&route->lock);
+		}
+		return committed ? SE_OL_CORRUPT : SE_OL_STALE;
+	}
 	bpf_spin_lock(&route->lock);
 	/* K3 (DESIGN 3.6 addition C): the sequence moves while this reader is
 	 * still held, so a class change is busy until the release, and a

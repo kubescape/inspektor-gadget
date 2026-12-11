@@ -1919,7 +1919,9 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
  * For one route (slot, incarnation, cgroup) it reads the K3 cell under the
  * route lock FIRST, then walks the cgroup's tasks once (as
  * opaque_real_adopt_finish does) and counts:
- *   untracked    no se_opaque_keys entry (ENTRY, an unevaluated birth);
+ *   untracked    no se_opaque_keys entry (ENTRY; an unevaluated birth's
+ *                child too, but that birth bumps sticky, since the child
+ *                joins its cgroup only after the bump);
  *   tainted      the TASK taint word is set (shared_k3.h);
  *   quarantined  the TASK is QUARANTINED;
  *   unreadable   a TASK whose payload could not be read as this locator's

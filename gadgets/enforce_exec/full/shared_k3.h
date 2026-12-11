@@ -16,13 +16,15 @@
  *   taint_sequence  bumped at every taint event that leaves a mark the
  *                   census counts (a tainted TASK, an untracked task): a
  *                   would-deny or uncertain-deny exec terminal, an ENTRY
- *                   or Audit-fault admission, an unevaluated birth. The
+ *                   or Audit-fault admission. The
  *                   class-change request carries the value its census read;
  *                   a moved sequence refuses the commit.
  *   sticky          bumped at every Audit event that leaves no task mark:
  *                   a root barrier operation, a mapping-gate would-deny, a
  *                   frozen Audit exec admitted after its route turned
- *                   Strict. Nonzero refuses Audit -> Strict for the rest of
+ *                   Strict; and an unevaluated birth, whose child joins
+ *                   its cgroup only at cgroup_post_fork, after the bump,
+ *                   so a census in between could not see it. Nonzero refuses Audit -> Strict for the rest of
  *                   the incarnation (the container's life). */
 struct se_k3_route {
 	__u32 incarnation, reserved;

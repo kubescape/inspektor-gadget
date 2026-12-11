@@ -4331,14 +4331,18 @@ real_owner_child_birth_stamp(struct task_struct *child)
 
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 /* Live mode switch K3: a birth the target did not construct (no TASK for
- * the child: an unevaluated child that the census counts untracked) under a
- * non-Strict mode. Only on that failure branch, off the target's 480-byte
- * chain (a sibling of real_owner_child_finish). The class is read last,
- * under the route lock where the taint sequence moves: still the cgroup's
- * Audit route, bump and allow; turned Strict (or unknown), deny as Strict
- * does; no route, or a route still adopting (its first publication races
- * this fork; the adoption accounts for every task), allow without a bump.
- * 1 denies. */
+ * the child: an unevaluated child) under a non-Strict mode. Only on that
+ * failure branch, off the target's 480-byte chain (a sibling of
+ * real_owner_child_finish). The class is read last, under the route lock
+ * where the bump happens: still the cgroup's Audit route, bump STICKY and
+ * allow; turned Strict (or unknown), deny as Strict does; no route, or a
+ * route still adopting (its first publication races this fork; the
+ * adoption accounts for every task), allow without a bump. Sticky, not the
+ * taint sequence: task_alloc runs before cgroup_post_fork links the child
+ * into its cgroup, so a census between the two reads the moved sequence
+ * and walks without the child, and a commit with that sequence would
+ * pass. A rare constructor failure refusing Audit -> Strict for the
+ * route's life fails closed. 1 denies. */
 static __attribute__((noinline)) int real_owner_k3_unevaluated_birth(void)
 {
 	__u64 cgroup = bpf_get_current_cgroup_id();
@@ -4359,7 +4363,7 @@ static __attribute__((noinline)) int real_owner_k3_unevaluated_birth(void)
 		   a->phase == SE_ROUTE_ACTIVE && !a->adopting;
 	int d = se_k3_audit_recheck(live, live, a->execution_class, 1);
 	if (d == SE_K3_AUDIT)
-		se_k3_taint_locked(k3);
+		se_k3_sticky_locked(k3);
 	bpf_spin_unlock(&a->lock);
 	return d == SE_K3_DENY;
 }

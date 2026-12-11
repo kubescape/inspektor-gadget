@@ -180,7 +180,7 @@ static void admission_fault_frozen(void)
 }
 
 /* The unevaluated birth calls the re-check with same == live and final
- * (real_owner_k3_unevaluated_birth): Audit bumps the sequence, Strict
+ * (real_owner_k3_unevaluated_birth): Audit bumps sticky, Strict
  * denies, no live route (or one still adopting) allows with no bump. */
 static void unevaluated_birth(void)
 {

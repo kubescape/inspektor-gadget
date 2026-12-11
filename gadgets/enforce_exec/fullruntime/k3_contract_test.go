@@ -66,6 +66,7 @@ func TestK3SourcePins(t *testing.T) {
 	verdict := read("bpf/opaque_real_owner_child_candidate.bpf.c")
 	product := read("bpf/opaque_real_owner_product_publisher.h")
 	gate := read("../full/shared_exec_map.h")
+	judge := read("../full/shared_exec_map_judge.h")
 	completion := read("../full/shared_pool_opaque_exec_work_completion_candidate.h")
 	inherit := read("../full/shared_pool_opaque_inherit_candidate.h")
 	capsule := read("../full/shared_exec_capsule.h")
@@ -81,7 +82,7 @@ func TestK3SourcePins(t *testing.T) {
 		"unpinned frozen fault records its route":            {capsule, "if (ir == SE_ROUTE_AUDIT_FAULT)\n\t\t\t\tSE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(\n\t\t\t\t\tclaim, &c->owner.token);\n\t\t\tbpf_spin_unlock(&ia->lock);", 1},
 		"pinned frozen fault records its route":              {capsule, "if (r == SE_ROUTE_AUDIT_FAULT)\n\t\t\tSE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim,\n\t\t\t\t\t\t\t    &c->owner.token);\n\t\tbpf_spin_unlock(&a->lock);", 1},
 		"admission runs on a fault and an owned Audit claim": {verdict, "if (r == SE_ROUTE_AUDIT_FAULT ||\n\t    (r == SE_ROUTE_OWNED && claim->execution_class == 1))", 1},
-		"unevaluated birth re-checks and bumps":              {verdict, "int d = se_k3_audit_recheck(live, live, a->execution_class, 1);\n\tif (d == SE_K3_AUDIT)\n\t\tse_k3_taint_locked(k3);\n\tbpf_spin_unlock(&a->lock);\n\treturn d == SE_K3_DENY;", 1},
+		"unevaluated birth re-checks and bumps":              {verdict, "int d = se_k3_audit_recheck(live, live, a->execution_class, 1);\n\tif (d == SE_K3_AUDIT)\n\t\tse_k3_sticky_locked(k3);\n\tbpf_spin_unlock(&a->lock);\n\treturn d == SE_K3_DENY;", 1},
 		"target denies an unevaluated Strict birth":          {verdict, "if (SE_SETTLE_RESULT(result) && real_owner_k3_unevaluated_birth()) {", 1},
 		"root barrier Audit is sticky":                       {verdict, "operation Strict refuses: sticky history (shared_k3.h). */\n\t\tse_k3_sticky_locked(k3);", 1},
 		"frozen Audit under Strict is sticky":                {verdict, "#define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a, k3) \\\n\tse_k3_sticky_locked(k3)", 1},
@@ -89,8 +90,8 @@ func TestK3SourcePins(t *testing.T) {
 		"mapping gate faults never deny":                     {gate, "if (!c)\n\t\treturn se_k3_gate_fault(final);", 1},
 		"mapping gate bad slot never denies":                 {gate, "if (slot >= SE_ROUTE_CAPACITY)\n\t\treturn se_k3_gate_fault(final);", 1},
 		"mapping gate missing anchor never denies":           {gate, "if (!a)\n\t\treturn se_k3_gate_fault(final);", 1},
-		"mapping gate refuse uses the re-check":              {gate, "class = se_k3_refuse_class(em_k3_would_deny(c, final), class);\n\t\tif (class < 0)\n\t\t\treturn EM_RETRY;\n\t}\n\tem_emit(c, class, cell | hook << 8, file, path_file);", 1},
-		"mapping gate reports every would-deny":              {gate, "if (k3 == SE_K3_UNSELECTED)\n\t\t\treturn 0;", 0},
+		"mapping gate refuse uses the re-check":              {judge, "class = se_k3_refuse_class(em_k3_would_deny(c, final), class);\n\t\tif (class < 0)\n\t\t\treturn EM_RETRY;\n\t}\n\tem_emit(c, class, cell | hook << 8, file, path_file);", 1},
+		"mapping gate reports every would-deny":              {judge, "if (k3 == SE_K3_UNSELECTED)\n\t\t\treturn 0;", 0},
 		"terminal taints under the route lock":               {completion, "if (taint)\n\t\tse_k3_taint_locked(k3);", 1},
 		"child inherits the parent's word":                   {inherit, "born->k3_taint = SE_K3_TASK_TAINTED;", 1},
 		"commit checks the cell":                             {product, "return se_k3_tainted_locked(k3, route->incarnation, r->taint_sequence);", 1},

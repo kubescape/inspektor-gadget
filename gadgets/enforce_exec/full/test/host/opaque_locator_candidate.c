@@ -146,19 +146,28 @@ _Static_assert(
 #include "shared_invocation_wire.h"
 #endif
 static struct se_route_anchor routes[SE_OC_ACCOUNTS];
+/* K3 host cases: a lookup fails once the watched TASK's exec committed
+ * (after_commit). */
+static int (*after_commit)(void);
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_READER_CATALOGUE_CANDIDATE
 static struct se_binding_snapshots bindings[SE_OC_ACCOUNTS];
+static int fail_binding_lookup;
 static struct se_binding_snapshots *binding_lookup(__u32 slot)
 {
 	assert(!held);
+	if (fail_binding_lookup && after_commit && after_commit())
+		return NULL;
 	return slot < SE_OC_ACCOUNTS ? &bindings[slot] : NULL;
 }
 #define SE_OWK_BINDING_LOOKUP(slot) binding_lookup(slot)
 #endif
 static int recycle_race;
+static int fail_route_lookup;
 static struct se_route_anchor *route_lookup(__u32 slot)
 {
 	assert(!held);
+	if (fail_route_lookup && after_commit && after_commit())
+		return NULL;
 	return slot < SE_OC_ACCOUNTS ? &routes[slot] : NULL;
 }
 static void after_recycle_account_check(void)
@@ -2602,6 +2611,14 @@ static void opaque_scoped_publisher_matches_canonical(void)
 	}
 }
 
+/* K3 terminal faults: 1 STALE (the commit refused), 2 no binding after
+ * the commit, 3 no route after the commit (nothing to switch). */
+static int k3_terminal_fault;
+static const struct se_task_state *watched_task;
+static int watched_committed(void)
+{
+	return !watched_task->exec.owned;
+}
 static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
 								 int deny)
 {
@@ -2712,6 +2729,32 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
 	assert(task->exec.owned && task->reader.owned &&
 	       task->committed.rows[0].knowledge == ER_ROLE_KNOWN &&
 	       !payloads[0].k3_taint && !k3.taint_sequence);
+	if (k3_terminal_fault) {
+		/* K3: a tainting terminal that cannot move the sequence leaves
+		 * sticky history on its route, if it has one; nothing else. */
+		int stale = k3_terminal_fault == 1;
+		int routed = k3_terminal_fault <= 2;
+		if (stale)
+			task->flags ^= 1; /* the scoped commit refuses */
+		watched_task = task;
+		after_commit = watched_committed;
+		fail_binding_lookup = k3_terminal_fault == 2;
+		fail_route_lookup = k3_terminal_fault == 3;
+		assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation,
+						   success, &k3) ==
+		       (stale ? SE_OL_STALE : SE_OL_CORRUPT));
+		fail_binding_lookup = fail_route_lookup = 0;
+		watched_task = 0;
+		after_commit = 0;
+		if (stale)
+			task->flags ^= 1;
+		assert(payloads[0].k3_taint ==
+			       (tainted && !stale ? SE_K3_TASK_TAINTED : 0) &&
+		       !k3.taint_sequence &&
+		       k3.sticky == (__u64)(tainted && routed) &&
+		       k3.incarnation == 1 && !held && !lock_errors);
+		return;
+	}
 	assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation, success,
 					   &k3) == SE_OL_OK);
 	/* K3: the word is set with the commit, the sequence moved in the
@@ -4810,6 +4853,16 @@ int main(void)
 	opaque_work_prepared_exec_commits_under_exact_reader(1, 2);
 	reset();
 	opaque_work_prepared_exec_commits_under_exact_reader(0, 1);
+	/* K3: a tainting terminal that does not commit, or whose route or
+	 * binding is gone after the commit: sticky on the route, if any. */
+	for (k3_terminal_fault = 1; k3_terminal_fault <= 3; k3_terminal_fault++)
+		for (int success = 0; success < 2; success++) {
+			reset();
+			opaque_work_prepared_exec_commits_under_exact_reader(
+				success, 1);
+		}
+	k3_terminal_fault = 0;
+	reset();
 	opaque_postcommit_reader_retry_is_exact_and_patch_free(1);
 	opaque_postcommit_reader_retry_is_exact_and_patch_free(0);
 #endif
