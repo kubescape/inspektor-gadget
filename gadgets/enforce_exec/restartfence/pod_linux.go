@@ -563,17 +563,27 @@ func (f *Fence) mutatePod(ref PodRef, operation func(*podRow) error) (PodRef, er
 		if err != nil {
 			return err
 		}
-		if !exists || old.ref(ref.ID) != ref {
-			return ErrStalePod
-		}
-		next := old
-		if err := operation(&next); err != nil {
+		next, err := mutatedPodRow(old, exists, ref, operation)
+		if err != nil {
 			return err
 		}
 		result, err = publishPod(p, ref.ID, &old, &next)
 		return err
 	})
 	return result, err
+}
+
+// mutatedPodRow applies operation to a copy of the stored row only when ref
+// names its exact current revision. The stored row is never changed.
+func mutatedPodRow(old podRow, exists bool, ref PodRef, operation func(*podRow) error) (podRow, error) {
+	if !exists || old.ref(ref.ID) != ref {
+		return podRow{}, ErrStalePod
+	}
+	next := old
+	if err := operation(&next); err != nil {
+		return podRow{}, err
+	}
+	return next, nil
 }
 
 func (f *Fence) mutateChild(ref PodRef, id ChildRef, operation func(*podChild) error) (PodRef, error) {
@@ -586,7 +596,8 @@ func (f *Fence) mutateChild(ref PodRef, id ChildRef, operation func(*podChild) e
 	})
 }
 
-// RefenceChild must finish before a product operation can weaken protection.
+// RefenceChild must finish before a product operation can weaken protection,
+// except a class weaken, which CommitClassWeaken binds in the same update.
 func (f *Fence) RefenceChild(pod PodRef, child ChildRef) (PodRef, error) {
 	return f.mutateChild(pod, child, refencePodChild)
 }
@@ -608,6 +619,73 @@ func (f *Fence) MoveChild(pod PodRef, child ChildRef, generation uint64) (PodRef
 // authority. RefenceChild must have preceded removal.
 func (f *Fence) CommitPolicyWithdrawal(pod PodRef, child ChildRef) (PodRef, error) {
 	return f.mutateChild(pod, child, withdrawPodChild)
+}
+
+// StrengthenChild changes a managed Audit child to Strict in place and keeps
+// its handover and accounting. It requires a Strict pod fallback. While the
+// handover's owner is live, its product route still decides; if that owner is
+// gone, the fence already denies. Call it before the native class change
+// commits; then MoveChild to the attested Strict generation, or
+// CommitClassWeaken back to the unchanged Audit generation if the commit was
+// refused. A Strict child is left unchanged; an Off child is refused (Off to
+// Strict is a census classification). PublishCensus keeps its own rule: it
+// strengthens a handed-over Audit child only after RefenceChild.
+func (f *Fence) StrengthenChild(pod PodRef, child ChildRef) (PodRef, error) {
+	return f.mutatePod(pod, func(row *podRow) error {
+		entry, err := row.child(child)
+		if err != nil {
+			return err
+		}
+		return strengthenPodChild(row, entry)
+	})
+}
+
+// CommitClassWeaken sets a managed child Audit and binds it to this
+// incarnation and generation in one row update. The caller must have freshly
+// attested an authoritative, committed Audit product route at generation for
+// this exact child: after a Strict to Audit class change, or when a refused
+// Audit to Strict change left the route Audit (rollback after
+// StrengthenChild). Unlike CommitPolicyWithdrawal it needs no refence, since
+// the child is bound again in the same update. An Audit child is accepted and
+// is then the same as MoveChild, so a retry after an unobserved success holds.
+// The pod fallback is not changed.
+func (f *Fence) CommitClassWeaken(pod PodRef, child ChildRef, generation uint64) (PodRef, error) {
+	if generation == 0 {
+		return PodRef{}, fmt.Errorf("unattested exec generation")
+	}
+	return f.mutateChild(pod, child, func(entry *podChild) error {
+		return weakenPodChild(entry, f.incarnation, generation)
+	})
+}
+
+func strengthenPodChild(row *podRow, entry *podChild) error {
+	if podFallback(row) != Strict {
+		return fmt.Errorf("strengthening cgroup %d to Strict requires Strict fallback", entry.CgroupID)
+	}
+	switch childMode(*entry) {
+	case Strict:
+		return nil
+	case Audit:
+		entry.StrictSections, entry.AuditSections = execSection, 0
+		return nil
+	default:
+		return fmt.Errorf("strengthening cgroup %d requires a managed Audit child", entry.CgroupID)
+	}
+}
+
+func weakenPodChild(entry *podChild, incarnation, generation uint64) error {
+	switch childMode(*entry) {
+	case Strict, Audit:
+	default:
+		return fmt.Errorf("class weaken requires a managed child")
+	}
+	next := *entry
+	next.StrictSections, next.AuditSections, next.OffSections = 0, execSection, 0
+	if err := movePodChild(&next, incarnation, generation); err != nil {
+		return err
+	}
+	*entry = next
+	return nil
 }
 
 func refencePodChild(entry *podChild) error {

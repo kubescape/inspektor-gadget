@@ -36,6 +36,17 @@ by this guard and are counted. No timeout releases the fence.
    CommitPolicyWithdrawal may set a child Off only after authoritative
    policy removal and native route withdrawal. Discovery loss does not
    authorize Off. Serialize attestation with native mutation.
+   A class change of a live route needs no refence. Refused class changes
+   do not replace last-good classification. A committed change replaces
+   it: strengthen before the kernel flip, weaken only after it is attested.
+   StrengthenChild sets a managed Audit child Strict in place, keeping its
+   handover, under a Strict fallback; then MoveChild to the attested Strict
+   generation. CommitClassWeaken sets a child Audit and binds it to the
+   attested, committed Audit generation in one update: after a Strict to
+   Audit commit, or to roll back a refused Audit to Strict change. Between
+   the two, publish the child Strict in the census: the census never
+   weakens a child, and it still strengthens a handed-over child only after
+   RefenceChild. Neither operation changes the pod fallback.
 5. Arm and verify before withdrawing any product route on shutdown. The
    product hook attaches after this guard so it evaluates first on the
    supported kernels. Close is not an uninstall.
