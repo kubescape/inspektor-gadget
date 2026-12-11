@@ -1182,7 +1182,10 @@ User-approved G025 capacity thresholds:
   - Gap 2: a child born under generation g whose first exec is admitted
     under a later generation of the same route (scope, slot, incarnation,
     class) qualifies (`se_birth_receipt_admits`); a receipt newer than its
-    route is a QUALIFY fault. The receipt carries the birth class.
+    route is a QUALIFY fault. The receipt carries the birth class. Live
+    mode switch K2: across generations the class may differ (a
+    class-change commit keeps slot and incarnation); the same generation
+    with another class is never admitted.
   - Witness `opaque_real_birth_park` [0] parked, [1] taken, [2] abandoned,
     [3] stale, [4] put failed, [5] latched, [6] take failed, [7]
     cross-generation qualified. `BirthParkHealth`, `Ready` and `Inspect`:

@@ -129,7 +129,6 @@ static void admits_truth_table(__u32 cls)
 	assert(ADMITS(10, 13, 1, 0, 1, 0, 2, 11, 14, 1, 0, 1, 0, 2) == 0);
 	assert(ADMITS(10, 13, 1, 0, 1, 0, 2, 10, 14, 1, 1, 1, 0, 2) == 0);
 	assert(ADMITS(10, 13, 1, 0, 1, 0, 2, 10, 14, 1, 0, 2, 0, 2) == 0);
-	assert(ADMITS(10, 13, 1, 0, 1, 0, 2, 10, 14, 1, 0, 1, 0, 1) == 0);
 	/* ... including a newer receipt on another route (not an invariant). */
 	assert(ADMITS(10, 14, 1, 0, 1, 0, 2, 10, 13, 1, 0, 2, 0, 2) == 0);
 	/* A receipt class outside 1..2, or an empty receipt, never admits. */
@@ -138,6 +137,36 @@ static void admits_truth_table(__u32 cls)
 	assert(ADMITS(0, 13, 1, 0, 1, 0, 2, 0, 13, 1, 0, 1, 0, 2) == 0);
 	assert(ADMITS(10, 0, 1, 0, 1, 0, 2, 10, 0, 1, 0, 1, 0, 2) == 0);
 #undef ADMITS
+}
+
+/* Live mode switch K2: a class-change commit keeps scope, slot and
+ * incarnation and grows the generation. A child born under the older
+ * generation qualifies under the new class in both directions (2); the
+ * same generation with another class, or a newer receipt with another
+ * class, is never admitted (0, not an invariant); another slot, scope or
+ * incarnation stays refused whatever the class. */
+static void class_change(__u32 cls)
+{
+	__u32 other = cls == 1 ? 2 : 1;
+#define ADMITS(rs, rg, rse, rsl, ri, rr, rc, cs, cg, cse, csl, ci, cr, cc) \
+	se_birth_receipt_admits(rs, rg, rse, rsl, ri, rr, rc, cs, cg, cse, \
+				csl, ci, cr, cc)
+	/* scope gen serial slot inc record class */
+	assert(ADMITS(10, 13, 1, 0, 1, 0, cls, 10, 14, 2, 0, 1, 1, other) == 2);
+	assert(ADMITS(10, 13, 1, 0, 1, 0, cls, 10, 99, 7, 0, 1, 0, other) == 2);
+	/* Same generation, even the exact claim, with another class: 0. */
+	assert(ADMITS(10, 13, 1, 0, 1, 0, cls, 10, 13, 1, 0, 1, 0, other) == 0);
+	/* A newer receipt with another class: 0, not the -1 invariant. */
+	assert(ADMITS(10, 14, 1, 0, 1, 0, cls, 10, 13, 1, 0, 1, 0, other) == 0);
+	/* The route identity still decides across a class change. */
+	assert(ADMITS(10, 13, 1, 0, 1, 0, cls, 11, 14, 1, 0, 1, 0, other) == 0);
+	assert(ADMITS(10, 13, 1, 0, 1, 0, cls, 10, 14, 1, 1, 1, 0, other) == 0);
+	assert(ADMITS(10, 13, 1, 0, 1, 0, cls, 10, 14, 1, 0, 2, 0, other) == 0);
+	/* A current class outside 1..2 never admits. */
+	assert(ADMITS(10, 13, 1, 0, 1, 0, cls, 10, 14, 1, 0, 1, 0, 0) == 0);
+	assert(ADMITS(10, 13, 1, 0, 1, 0, cls, 10, 14, 1, 0, 1, 0, 3) == 0);
+#undef ADMITS
+	quiescent();
 }
 
 /* Put moves the source's claim (and its early claim) into the park; the
@@ -307,6 +336,7 @@ int main(int argc, char **argv)
 		{ "stale", stale },
 		{ "latch", latch },
 		{ "put-fails", put_fails },
+		{ "class-change", class_change },
 	};
 	for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
 		if (strcmp(argv[1], "all") &&

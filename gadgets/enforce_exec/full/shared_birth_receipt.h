@@ -9,9 +9,15 @@
  * host contract testdata/birth_receipt_admits_contract.c drives its truth
  * table).
  *
- * The route identity (scope, slot, incarnation, execution class) must be
- * equal: a withdrawn and republished route, another slot or a class change
- * is never this child's route. Within it:
+ * The route identity (scope, slot, incarnation) must be equal: a withdrawn
+ * and republished route or another slot is never this child's route. The
+ * execution class must be equal too, except across generations (live mode
+ * switch K2): a class-change commit (opaque_real_route_publish with
+ * OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE) keeps slot and incarnation and grows
+ * the generation, and the receipt proves only that the parent was QUALIFIED
+ * when it forked, which no class decides. A receipt of the current
+ * generation with another class cannot be this child's claim: 0. Within the
+ * route:
  *   - the same generation must be the exact claim the child was born under
  *     (serial and record equal): 1;
  *   - an older receipt generation is a revision committed after the birth:
@@ -31,8 +37,15 @@ se_birth_receipt_admits(__u64 r_scope, __u64 r_generation, __u64 r_serial,
 {
 	if (r_class < 1 || r_class > 2 || !r_scope || !r_generation ||
 	    r_scope != c_scope || r_slot != c_slot ||
-	    r_incarnation != c_incarnation || r_class != c_class)
+	    r_incarnation != c_incarnation)
 		return 0;
+	/* K2: another class only across generations (a class-change commit
+	 * after the birth); the same or a newer generation is never admitted
+	 * with another class (no invariant fault either: not this route). */
+	if (r_class != c_class)
+		return c_class >= 1 && c_class <= 2 && r_generation < c_generation ?
+			       2 :
+			       0;
 	if (r_generation > c_generation)
 		return -1;
 	if (r_generation == c_generation)

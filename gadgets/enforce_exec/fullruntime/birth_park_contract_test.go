@@ -20,7 +20,7 @@ func TestBirthParkContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scenarios := []string{"admits-truth-table", "put-take", "take-failures", "take-latch", "abandon", "stale", "latch", "put-fails"}
+	scenarios := []string{"admits-truth-table", "put-take", "take-failures", "take-latch", "abandon", "stale", "latch", "put-fails", "class-change"}
 	for _, optimization := range []string{"-O0", "-O2"} {
 		t.Run(optimization, func(t *testing.T) {
 			binary := filepath.Join(t.TempDir(), "birth-park")
