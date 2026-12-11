@@ -47,9 +47,9 @@ static void recheck(void)
 						want = cls == AUDIT ?
 							       SE_K3_AUDIT :
 							       SE_K3_DENY;
-					assert(se_k3_audit_recheck(same, live,
-								   cls, final) ==
-					       want);
+					assert(se_k3_audit_recheck(
+						       same, live, cls,
+						       final) == want);
 				}
 	/* A class that is not Audit is never allowed on the last pass of a
 	 * live route: Strict, unset and unknown all deny. */
@@ -192,8 +192,7 @@ int main(int argc, char **argv)
 	};
 	if (argc != 2)
 		return 2;
-	for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]);
-	     i++)
+	for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++)
 		if (!strcmp(argv[1], scenarios[i].name)) {
 			scenarios[i].run();
 			printf("%s: PASS\n", argv[1]);

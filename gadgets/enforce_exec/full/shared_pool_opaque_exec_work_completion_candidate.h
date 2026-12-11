@@ -302,7 +302,8 @@ se_owk_exec_complete_scoped_locked(struct se_task_state *task,
  * A failed postcommit reader release requires an exact TASK/invocation retry. */
 static __attribute__((noinline)) int
 se_owk_exec_complete_reader(struct se_owk_semantic_handle *handle, __u64 bprm,
-			    __u64 invocation, int success, struct se_k3_route *k3)
+			    __u64 invocation, int success,
+			    struct se_k3_route *k3)
 {
 	if (!handle || handle->held != 1 || !handle->owner || !handle->ticket ||
 	    !handle->payload || !bprm || !invocation ||

@@ -132,7 +132,8 @@ static __attribute__((noinline)) int
 se_op_parent_revalidate_held(struct se_ol_payload_handle *owner,
 			     const struct se_owk_semantic_handle *semantic,
 			     const struct se_invocation *work,
-			     const struct se_route_claim *claim, __u32 child_slot)
+			     const struct se_route_claim *claim,
+			     __u32 child_slot)
 {
 	if (!owner || !semantic || semantic->held != 1 ||
 	    semantic->owner != owner || !semantic->ticket ||

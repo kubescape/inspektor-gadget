@@ -68,8 +68,7 @@ static void reset(void)
  * cell. 0 committed, -1 refused, 1 busy (a class change with holders), 2
  * tainted (K3); on -1, 1 and 2 nothing changed but the candidate, which is
  * aborted. */
-static int publish_class(__u32 record, __u32 o, __u32 cls,
-			 __u32 class_change)
+static int publish_class(__u32 record, __u32 o, __u32 cls, __u32 class_change)
 {
 	struct se_pin_ticket h = { .object_slot = o,
 				   .object_generation =
@@ -90,15 +89,13 @@ static int publish_class(__u32 record, __u32 o, __u32 cls,
 			     se_route_revision_class(class_change,
 						     a.execution_class, cls) :
 			     0;
-	int refused = change < 0 ||
-		      se_route_commit_preflight_locked(
-			      &a, &b.state, record,
-			      b.state.records[record].serial,
-			      a.admission_serial) ?
+	int refused = change < 0 || se_route_commit_preflight_locked(
+					    &a, &b.state, record,
+					    b.state.records[record].serial,
+					    a.admission_serial) ?
 			      -1 :
-		      change > 0 &&
-				      !se_route_class_change_drained_locked(
-					      &a, &b.state) ?
+		      change > 0 && !se_route_class_change_drained_locked(
+					    &a, &b.state) ?
 			      1 :
 		      change > 0 && cls == 2 &&
 				      se_k3_tainted_locked(&k3, a.incarnation,
@@ -571,14 +568,18 @@ int main(int argc, char **argv)
 		{ "saturation", saturation },
 		{ "class-change-flagless", class_change_flagless },
 		{ "class-change-drained", class_change_drained },
-		{ "class-change-busy-early-claim", class_change_busy_early_claim },
-		{ "class-change-busy-source-pin", class_change_busy_source_pin },
+		{ "class-change-busy-early-claim",
+		  class_change_busy_early_claim },
+		{ "class-change-busy-source-pin",
+		  class_change_busy_source_pin },
 		{ "class-change-busy-reader", class_change_busy_reader },
-		{ "class-change-drain-backstops", class_change_drain_backstops },
+		{ "class-change-drain-backstops",
+		  class_change_drain_backstops },
 		{ "class-change-verdict", class_change_verdict },
 		{ "k3-sequence-moved", k3_sequence_moved },
 		{ "k3-sticky", k3_sticky },
-		{ "k3-strict-to-audit-and-stale", k3_strict_to_audit_and_stale },
+		{ "k3-strict-to-audit-and-stale",
+		  k3_strict_to_audit_and_stale },
 	};
 	for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
 		if (strcmp(argv[1], "all") &&

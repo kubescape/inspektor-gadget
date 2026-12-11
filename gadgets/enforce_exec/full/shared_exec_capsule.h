@@ -747,7 +747,8 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 			    se_cap_frozen_audit_now_strict_locked(
 				    ia, &c->owner.token)) {
 				ir = SE_ROUTE_STRICT_FAULT;
-				SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(ia, ik3);
+				SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(ia,
+									   ik3);
 			}
 			bpf_spin_unlock(&ia->lock);
 			if (ir == SE_ROUTE_OWNED)

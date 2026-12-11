@@ -217,9 +217,8 @@ se_route_class_change_drained_locked(const struct se_route_anchor *a,
 				     const struct se_binding_snapshots *b)
 {
 	return a->phase == SE_ROUTE_ACTIVE && !a->adopting &&
-	       !a->early_claims && !a->source_pins &&
-	       !a->unresolved_sources && !b->records[0].claims &&
-	       !b->records[1].claims &&
+	       !a->early_claims && !a->source_pins && !a->unresolved_sources &&
+	       !b->records[0].claims && !b->records[1].claims &&
 	       b->records[0].phase != SE_SNAPSHOT_RETIRING &&
 	       b->records[1].phase != SE_SNAPSHOT_RETIRING &&
 	       a->rec[0].phase != SE_SNAPSHOT_RETIRING &&

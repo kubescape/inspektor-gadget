@@ -7726,7 +7726,8 @@ SEC("tp_btf/sys_exit")
 int BPF_PROG(real_owner_capsule_terminal, struct pt_regs *regs, long ret)
 {
 	(void)d1_ftrace_witness();
-	if (!real_owner_exec_syscall(REAL_OWNER_SYSCALL_NR(regs)) || D1_SYS_EXIT_SKIPPED())
+	if (!real_owner_exec_syscall(REAL_OWNER_SYSCALL_NR(regs)) ||
+	    D1_SYS_EXIT_SKIPPED())
 		return 0;
 #ifdef S1_HAVE_FAILURE_TERMINAL
 	(void)real_owner_failure_terminal(ret);
@@ -8526,8 +8527,7 @@ real_owner_work_complete_active(struct se_ol_payload_handle *owner, __u64 key)
 			se_owk_catalogue_fill_reader(&semantic) == SE_OL_OK &&
 			se_owk_exec_complete_reader(
 				&semantic, bprm, invocation, success,
-				real_owner_k3_lookup(
-					ticket.account_slot)) ==
+				real_owner_k3_lookup(ticket.account_slot)) ==
 				SE_OL_OK;
 	int closed = se_owk_semantic_done(&semantic, &work) == SE_OL_OK;
 	int ok = completed && closed &&

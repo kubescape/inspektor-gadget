@@ -43,7 +43,8 @@ se_birth_receipt_admits(__u64 r_scope, __u64 r_generation, __u64 r_serial,
 	 * after the birth); the same or a newer generation is never admitted
 	 * with another class (no invariant fault either: not this route). */
 	if (r_class != c_class)
-		return c_class >= 1 && c_class <= 2 && r_generation < c_generation ?
+		return c_class >= 1 && c_class <= 2 &&
+				       r_generation < c_generation ?
 			       2 :
 			       0;
 	if (r_generation > c_generation)

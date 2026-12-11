@@ -2712,8 +2712,8 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
 	assert(task->exec.owned && task->reader.owned &&
 	       task->committed.rows[0].knowledge == ER_ROLE_KNOWN &&
 	       !payloads[0].k3_taint && !k3.taint_sequence);
-	assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation,
-					   success, &k3) == SE_OL_OK);
+	assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation, success,
+					   &k3) == SE_OL_OK);
 	/* K3: the word is set with the commit, the sequence moved in the
 	 * reader's release section; nothing else in the cell. */
 	assert(payloads[0].k3_taint == (tainted ? SE_K3_TASK_TAINTED : 0) &&
@@ -2721,8 +2721,7 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
 	       k3.incarnation == 1);
 	if (deny) {
 		assert(!task->exec.owned && !task->reader.owned &&
-		       !bindings[0].records[0].claims && !held &&
-		       !lock_errors);
+		       !bindings[0].records[0].claims && !held && !lock_errors);
 		assert(se_owk_semantic_done(&handle, &work) == SE_OL_OK);
 		assert(se_ol_payload_close(&owner) == SE_OL_OK);
 		return;
@@ -3817,7 +3816,9 @@ static void opaque_route_recycle_reused_slot_without_charges(void)
 	reset();
 	struct se_binding_snapshots snapshots = { .scope = 10 };
 	routes[0] = (struct se_route_anchor){
-		.incarnation = 1, .scope = 10, .payload_slot = 0,
+		.incarnation = 1,
+		.scope = 10,
+		.payload_slot = 0,
 		.phase = SE_ROUTE_WITHDRAWN,
 	};
 	accounts[0].scope = work_accounts[0].scope = 10;
@@ -3826,7 +3827,9 @@ static void opaque_route_recycle_reused_slot_without_charges(void)
 	       routes[0].phase == SE_ROUTE_FREE);
 	/* The next route on the slot is refused before any charge. */
 	routes[0] = (struct se_route_anchor){
-		.incarnation = 2, .scope = 20, .payload_slot = 0,
+		.incarnation = 2,
+		.scope = 20,
+		.payload_slot = 0,
 		.phase = SE_ROUTE_WITHDRAWN,
 	};
 	snapshots.scope = 20;
@@ -3835,14 +3838,17 @@ static void opaque_route_recycle_reused_slot_without_charges(void)
 	/* Stale stamps of another route (pre-fix state) stay CORRUPT: the
 	 * health check is unchanged. */
 	routes[0] = (struct se_route_anchor){
-		.incarnation = 3, .scope = 30, .payload_slot = 0,
+		.incarnation = 3,
+		.scope = 30,
+		.payload_slot = 0,
 		.phase = SE_ROUTE_WITHDRAWN,
 	};
 	snapshots.scope = 30;
 	accounts[0].scope = 10;
 	accounts[0].incarnation = 1;
 	assert(se_owk_route_recycle(0, &snapshots) == SE_OL_CORRUPT &&
-	       routes[0].phase == SE_ROUTE_WITHDRAWN && accounts[0].scope == 10);
+	       routes[0].phase == SE_ROUTE_WITHDRAWN &&
+	       accounts[0].scope == 10);
 }
 static void opaque_task_open_is_one_exact_lexical_lease(void)
 {

@@ -632,18 +632,18 @@ static __always_inline int real_owner_commit_locked(
 	    s->count != 1 ||
 	    /* A revision keeps the route's class (review M1), unless it
 	     * is a class change (live mode switch K1). */
-	    (!first && se_route_revision_class(class_change,
-					       route->execution_class,
-					       s->execution_class) < 0) ||
+	    (!first &&
+	     se_route_revision_class(class_change, route->execution_class,
+				     s->execution_class) < 0) ||
 	    !se_snapshot_metadata_valid(&s->metadata, 1, b->generation + 1) ||
 	    !real_owner_epoch_cell_ready(cell, route->scope, uid, epoch) ||
 	    se_route_commit_preflight_locked(route, b,
 					     real_owner_record(record), serial,
 					     route->admission_serial))
 		return OPAQUE_REAL_CMD_RETRY;
-	if (!first && se_route_revision_class(class_change,
-					      route->execution_class,
-					      s->execution_class) > 0) {
+	if (!first &&
+	    se_route_revision_class(class_change, route->execution_class,
+				    s->execution_class) > 0) {
 		/* K1 drain-then-flip: no holder may straddle the flip. */
 		if (!se_route_class_change_drained_locked(route, b))
 			return OPAQUE_REAL_CMD_RETRY;
@@ -1062,8 +1062,8 @@ int opaque_real_route_publish(struct opaque_real_route_publish_request *r)
 	    (r->flags && !r->generation_expected) ||
 	    (r->taint_sequence &&
 	     !(r->flags & OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE)) ||
-	    r->slot >= SE_PROFILE_BINDINGS || !r->cgroup ||
-	    !r->scope || r->scope == ~0ULL || r->execution_class < 1 ||
+	    r->slot >= SE_PROFILE_BINDINGS || !r->cgroup || !r->scope ||
+	    r->scope == ~0ULL || r->execution_class < 1 ||
 	    r->execution_class > 2 || !r->object_generation ||
 	    r->object_generation == ~0ULL ||
 	    r->bank >= SE_PROFILE_ACCEPTED_UIDS ||
@@ -1667,7 +1667,8 @@ int opaque_real_adopt_task(struct opaque_real_adopt_request *r)
  * to build or a descriptor of the shadowed mount to enter. */
 #define REAL_OWNER_ROOT_STACK 8
 static __always_inline int
-real_owner_task_ns_root(struct task_struct *task, struct se_binding_root *anchor)
+real_owner_task_ns_root(struct task_struct *task,
+			struct se_binding_root *anchor)
 {
 	struct fs_struct *fs = 0;
 	struct mnt_namespace *ns = 0;
@@ -1683,8 +1684,8 @@ real_owner_task_ns_root(struct task_struct *task, struct se_binding_root *anchor
 	if (BPF_CORE_READ_INTO(&fs, task, fs) || !fs ||
 	    BPF_CORE_READ_INTO(&ns, task, nsproxy, mnt_ns) || !ns ||
 	    BPF_CORE_READ_INTO(&vfs, fs, root.mnt) ||
-	    BPF_CORE_READ_INTO(&dentry, fs, root.dentry) ||
-	    !vfs || !dentry || BPF_CORE_READ_INTO(&mnt_root, vfs, mnt_root) ||
+	    BPF_CORE_READ_INTO(&dentry, fs, root.dentry) || !vfs || !dentry ||
+	    BPF_CORE_READ_INTO(&mnt_root, vfs, mnt_root) ||
 	    BPF_CORE_READ_INTO(&ns_root, ns, root) || !ns_root ||
 	    BPF_CORE_READ_INTO(&inum, ns, ns.inum) || !inum)
 		goto out;
@@ -1844,7 +1845,8 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 	 * changes neither its mount namespace nor its root) is refused, so no
 	 * binding is committed for a task the host's lease cannot attest
 	 * later. This refuses hostUsers: false pods at this level. */
-	int hostns = identity && !nsroot ? real_owner_task_host_userns(init) : 0;
+	int hostns = identity && !nsroot ? real_owner_task_host_userns(init) :
+					   0;
 	int rooted = identity && !nsroot && !hostns &&
 		     anchor.mntns == state->init_mntns;
 	if (init)

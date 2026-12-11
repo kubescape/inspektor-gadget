@@ -189,9 +189,10 @@ se_verdict_event_fill(struct shared_verdict_event *e, const struct fe_facts *f,
 		e->deny = d->deny ? 1 : 0;
 		e->mode = class_mode == 2 && d->mode == 2 ? 2 : 1;
 		e->uncertain = error == FE_AUDIT_UNKNOWN || d->audit_unknown;
-		e->uncertain_deny =
-			e->uncertain &&
-			(d->audit_unknown & FE_AUDIT_GLOBAL_SUPPRESS) ? 1 : 0;
+		e->uncertain_deny = e->uncertain && (d->audit_unknown &
+						     FE_AUDIT_GLOBAL_SUPPRESS) ?
+					    1 :
+					    0;
 		return 0;
 	}
 	e->deny = 1;

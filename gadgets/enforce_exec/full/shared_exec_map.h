@@ -791,8 +791,8 @@ static __always_inline int em_judge(struct file *file, int vma_file,
 	em_count(c.slot, EM_UNKNOWN);
 	if (class == 2)
 		em_fault(EM_FAULT_UNKNOWN);
-	return em_refuse(&c, class, EM_UNKNOWN, hook, file,
-			 vma_file ? 0 : file, 1);
+	return em_refuse(&c, class, EM_UNKNOWN, hook, file, vma_file ? 0 : file,
+			 1);
 }
 
 /* A denial of an earlier LSM program stays. The prior verdict is the context
