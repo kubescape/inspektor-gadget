@@ -42,16 +42,22 @@ func strengthenOp(child ChildRef) func(*podRow) error {
 func TestCommitClassWeaken(t *testing.T) {
 	const incarnation, generation = 4, 9
 	for _, tc := range []struct {
-		name  string
-		setup func(*podRow)
-		child int
+		name      string
+		setup     func(*podRow)
+		child     int
+		unchanged bool
 	}{
 		{"bound strict", func(r *podRow) {
 			if err := movePodChild(&r.Children[0], incarnation, 7); err != nil {
 				t.Fatal(err)
 			}
-		}, 0},
-		{"unbound strict (rollback)", func(*podRow) {}, 0},
+		}, 0, false},
+		{"strict bound to an older incarnation", func(r *podRow) {
+			if err := movePodChild(&r.Children[0], 3, 7); err != nil {
+				t.Fatal(err)
+			}
+		}, 0, false},
+		{"unbound strict (rollback)", func(*podRow) {}, 0, false},
 		{"audit strengthened in place then rolled back", func(r *podRow) {
 			if err := movePodChild(&r.Children[1], incarnation, generation); err != nil {
 				t.Fatal(err)
@@ -59,8 +65,13 @@ func TestCommitClassWeaken(t *testing.T) {
 			if err := strengthenPodChild(r, &r.Children[1]); err != nil {
 				t.Fatal(err)
 			}
-		}, 1},
-		{"audit (same as move)", func(*podRow) {}, 1},
+		}, 1, false},
+		{"audit (same as move)", func(*podRow) {}, 1, false},
+		{"audit already bound (retry)", func(r *podRow) {
+			if err := movePodChild(&r.Children[1], incarnation, generation); err != nil {
+				t.Fatal(err)
+			}
+		}, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old := classChangeRow(t)
@@ -69,6 +80,9 @@ func TestCommitClassWeaken(t *testing.T) {
 			next, err := mutatedPodRow(old, true, old.ref(99), weakenOp(childRef(target), incarnation, generation))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.unchanged && next != old {
+				t.Fatalf("retried weaken changed the row: %+v, was %+v", next.Children[tc.child], target)
 			}
 			got := next.Children[tc.child]
 			if childMode(got) != Audit || got.BoundSections != execSection || got.Owner != incarnation ||
@@ -115,16 +129,21 @@ func TestCommitClassWeakenRefusals(t *testing.T) {
 		{"reused cgroup ID", row.ref(99), true, ChildRef{ID: strict.CgroupID, Identity: strict.Identity + 1}, 4, 9, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			old := row
-			_, err := mutatedPodRow(old, tc.exists, tc.ref, weakenOp(tc.child, tc.incarnation, tc.generation))
+			_, err := mutatedPodRow(row, tc.exists, tc.ref, weakenOp(tc.child, tc.incarnation, tc.generation))
 			if err == nil {
 				t.Fatal("weaken accepted")
 			}
 			if tc.stale != errors.Is(err, ErrStalePod) {
 				t.Fatalf("error %v, stale %v", err, tc.stale)
 			}
-			if old != row {
-				t.Fatal("refused weaken changed the stored row")
+			if tc.stale {
+				return
+			}
+			// A refused weaken leaves the row as it was, also when the
+			// operation runs on the row in place.
+			direct := row
+			if err := weakenOp(tc.child, tc.incarnation, tc.generation)(&direct); err == nil || direct != row {
+				t.Fatalf("refused weaken changed the row in place: %v", err)
 			}
 		})
 	}
@@ -172,6 +191,20 @@ func TestStrengthenChildKeepsHandover(t *testing.T) {
 	if err := verifyStoredPodAccounting(99, &next, 4); err != nil {
 		t.Fatal(err)
 	}
+	// An unbound Audit child becomes Strict and stays unbound.
+	unbound := classChangeRow(t)
+	before := unbound.Children[1]
+	strengthened, err := mutatedPodRow(unbound, true, unbound.ref(99), strengthenOp(childRef(before)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strengthened.Children[1]; childMode(got) != Strict || got.BoundSections != 0 || got.Owner != 0 ||
+		got.Generation != 0 || got.AccountedIncarnation != before.AccountedIncarnation {
+		t.Fatalf("strengthened unbound child %+v, was %+v", got, before)
+	}
+	if err := verifyStoredPodAccounting(99, &strengthened, 4); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestStrengthenChildRefusals(t *testing.T) {
@@ -198,16 +231,19 @@ func TestStrengthenChildRefusals(t *testing.T) {
 		{"child of another pod", row, row.ref(99), ChildRef{ID: 77, Identity: 177}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			old := tc.row
-			_, err := mutatedPodRow(old, true, tc.ref, strengthenOp(tc.child))
+			_, err := mutatedPodRow(tc.row, true, tc.ref, strengthenOp(tc.child))
 			if err == nil {
 				t.Fatal("strengthen accepted")
 			}
 			if tc.stale != errors.Is(err, ErrStalePod) {
 				t.Fatalf("error %v, stale %v", err, tc.stale)
 			}
-			if old != tc.row {
-				t.Fatal("refused strengthen changed the stored row")
+			if tc.stale {
+				return
+			}
+			direct := tc.row
+			if err := strengthenOp(tc.child)(&direct); err == nil || direct != tc.row {
+				t.Fatalf("refused strengthen changed the row in place: %v", err)
 			}
 		})
 	}
