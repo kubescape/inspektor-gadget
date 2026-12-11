@@ -22,9 +22,11 @@ func TestK3Contract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scenarios := []string{"recheck", "admission-entry", "admission-fault-tracked",
+	scenarios := []string{
+		"recheck", "admission-entry", "admission-fault-tracked",
 		"admission-fault-untracked", "admission-fault-fallback", "admission-fault-flip", "admission-fault-frozen",
-		"mapping-gate-publish-between", "mapping-gate-fault", "unevaluated-birth", "commit-check"}
+		"mapping-gate-publish-between", "mapping-gate-fault", "unevaluated-birth", "commit-check",
+	}
 	for _, optimization := range []string{"-O0", "-O2"} {
 		t.Run(optimization, func(t *testing.T) {
 			binary := filepath.Join(t.TempDir(), "k3")

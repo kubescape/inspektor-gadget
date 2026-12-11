@@ -25,10 +25,12 @@ func TestRouteHoldersContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scenarios := []string{"commit-while-held", "drop-and-third-revision", "reader-holds-retiring", "reused-record-refused", "source-pin-on-retiring", "saturation",
+	scenarios := []string{
+		"commit-while-held", "drop-and-third-revision", "reader-holds-retiring", "reused-record-refused", "source-pin-on-retiring", "saturation",
 		"class-change-flagless", "class-change-drained", "class-change-busy-early-claim",
 		"class-change-busy-source-pin", "class-change-busy-reader", "class-change-drain-backstops",
-		"class-change-verdict", "k3-sequence-moved", "k3-sticky", "k3-strict-to-audit-and-stale"}
+		"class-change-verdict", "k3-sequence-moved", "k3-sticky", "k3-strict-to-audit-and-stale",
+	}
 	for _, optimization := range []string{"-O0", "-O2"} {
 		t.Run(optimization, func(t *testing.T) {
 			binary := filepath.Join(t.TempDir(), "route-holders")
