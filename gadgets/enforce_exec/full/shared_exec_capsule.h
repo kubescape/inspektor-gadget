@@ -357,6 +357,12 @@ static __attribute__((always_inline)) inline int se_cap_freeze_uncovered_locked(
 		c->owner.token.record = ident->record & 1;
 #endif
 		c->flags |= SE_CAP_F_IDENT;
+	} else if (ident && !ident->owned) {
+		/* Addition B: a fault first admission records only its route
+		 * (slot, incarnation) for se_cap_frozen_audit_now_strict_locked;
+		 * no IDENT flag, so no re-claim reads it. */
+		c->owner.token.slot = ident->slot;
+		c->owner.token.incarnation = ident->incarnation;
 	}
 	c->execution_class = execution_class;
 	c->phase = SE_CAP_FROZEN;
@@ -421,6 +427,44 @@ se_cap_release_pin_locked(struct se_route_anchor *a, struct se_exec_capsule *c,
 	c->owner.owned = 0;
 	return -1;
 }
+/* Live mode switch addition B. Every freeze that takes no pin (a fault first
+ * admission, a failed pin, an uncovered first admission) records the
+ * original route's slot and incarnation in owner.token while owner.owned
+ * stays 0, as the uncovered IDENT freeze already does: no route-lock reader
+ * consults an unowned owner, and only later admissions of this same exec
+ * (one task, serialized) read the record back. Capsule lock held. A claim
+ * with no identity (incarnation 0) records nothing usable: the check below
+ * never matches it. */
+static __attribute__((always_inline)) inline void
+se_cap_record_route_locked(struct se_exec_capsule *c,
+			   const struct se_route_claim *claim)
+{
+	c->owner.token.slot = claim->slot;
+	c->owner.token.incarnation = claim->incarnation;
+}
+/* Original route lock held. An unpinned frozen Audit exec whose own route
+ * (same slot and incarnation) is now ACTIVE Strict: a class-change commit
+ * (K1) went in after its first admission, which held nothing the commit's
+ * drain check sees. Its later passes must not stay Audit faults (allowed)
+ * on a Strict route: the caller turns the Audit fault into a Strict one.
+ * Strict -> Audit needs nothing: a frozen Strict fault already denies. */
+static __attribute__((always_inline)) inline int
+se_cap_frozen_audit_now_strict_locked(const struct se_route_anchor *a,
+				      const struct se_source_mode_token *t)
+{
+	return t->incarnation && t->incarnation == a->incarnation &&
+	       t->slot == a->payload_slot && a->phase == SE_ROUTE_ACTIVE &&
+	       a->execution_class == 2;
+}
+/* K3 hook (interface only, live mode switch): the route's sticky
+ * uncovered counter is bumped here, inside the same route-lock section
+ * that turned the frozen Audit fault into a Strict one. Plain stores
+ * through the anchor pointer only: no lookup, no helper (route lock). */
+#ifndef SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED
+#define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a) \
+	do {                                          \
+	} while (0)
+#endif
 /* Adapter. The caller supplies infallible preallocated ARRAY lookups:
  *   SE_CAP_LOOKUP(tgid)        -> struct se_exec_capsule *, 0 if out of range
  *   SE_CAP_MARKER_LOOKUP(pid)  -> struct se_exec_marker *, 0 if out of range
@@ -674,9 +718,10 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 			/* Uncovered OWNED freeze (review M2): re-claim the
 			 * ORIGINAL route by its recorded identity, never the
 			 * current route by class (that could mix two
-			 * policies of one class). No identity: fault. */
-			if (!(v.flags & SE_CAP_F_IDENT))
-				return fault;
+			 * policies of one class). No identity: fault.
+			 * Addition B: every unpinned freeze recorded its
+			 * route (slot, incarnation); one lookup serves the
+			 * re-claim and the frozen-Audit-now-Strict check. */
 			__u32 islot = v.slot;
 			struct se_route_anchor *ia =
 				islot < SE_ROUTE_CAPACITY ?
@@ -685,8 +730,17 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 			if (!ia)
 				return fault;
 			bpf_spin_lock(&ia->lock);
-			int ir = se_route_claim_ident_locked(
-				ia, &c->owner.token, cls, claim);
+			int ir = v.flags & SE_CAP_F_IDENT ?
+					 se_route_claim_ident_locked(
+						 ia, &c->owner.token, cls,
+						 claim) :
+					 fault;
+			if (ir == SE_ROUTE_AUDIT_FAULT &&
+			    se_cap_frozen_audit_now_strict_locked(
+				    ia, &c->owner.token)) {
+				ir = SE_ROUTE_STRICT_FAULT;
+				SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(ia);
+			}
 			bpf_spin_unlock(&ia->lock);
 			if (ir == SE_ROUTE_OWNED)
 				SE_CAP_STAT(SE_CAP_STAT_ORIGINAL_CLAIM);
@@ -707,7 +761,7 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 			SE_CAP_STAT(SE_CAP_STAT_ORIGINAL_CLAIM);
 		return r;
 	}
-	int r = se_route_admit(cgroup, claim);
+	int r = se_route_admit_impl(cgroup, claim, 1);
 	__u32 cls = r == SE_ROUTE_OWNED	       ? claim->execution_class :
 		    r == SE_ROUTE_AUDIT_FAULT  ? 1 :
 		    r == SE_ROUTE_STRICT_FAULT ? 2 :
@@ -722,6 +776,9 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 		bpf_spin_lock(&c->lock);
 		freeze_err = se_cap_freeze_locked(c, task, bprm, v.sequence,
 						  cls, r == SE_ROUTE_OWNED);
+		/* Addition B: a fault freeze takes no pin; record its route. */
+		if (!freeze_err && r != SE_ROUTE_OWNED)
+			se_cap_record_route_locked(c, claim);
 		bpf_spin_unlock(&c->lock);
 		if (!freeze_err && r == SE_ROUTE_OWNED) {
 			__u32 slot = claim->slot;
@@ -741,7 +798,10 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 			if (pinned) {
 				SE_CAP_STAT(SE_CAP_STAT_PIN_FAILED);
 				bpf_spin_lock(&c->lock);
-				(void)se_cap_pin_failed_locked(c, v.sequence);
+				/* Addition B: the owned claim names the
+				 * route; owner.owned stays 0 (no pin). */
+				if (!se_cap_pin_failed_locked(c, v.sequence))
+					se_cap_record_route_locked(c, claim);
 				bpf_spin_unlock(&c->lock);
 			} else
 				SE_CAP_STAT(SE_CAP_STAT_PINNED);
@@ -757,8 +817,7 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 		} else {
 			bpf_spin_lock(&c->lock);
 			freeze_err = se_cap_freeze_uncovered_locked(
-				c, task, bprm, sequence, cls,
-				r == SE_ROUTE_OWNED ? claim : 0);
+				c, task, bprm, sequence, cls, claim);
 			bpf_spin_unlock(&c->lock);
 		}
 		if (!freeze_err) {

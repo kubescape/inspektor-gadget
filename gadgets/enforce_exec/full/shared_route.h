@@ -623,7 +623,18 @@ se_route_recycle_locked(struct se_route_anchor *a,
 	do {                          \
 	} while (0)
 #endif
-static inline int se_route_admit(__u64 cgroup, struct se_route_claim *claim)
+/* fault_identity (a constant at every call site): on an AUDIT_FAULT or
+ * STRICT_FAULT (the locator matched the route identity, then the route
+ * faulted: adopting, reserved, saturated) record the faulting route's slot
+ * and incarnation in the caller's claim, which stays NOT owned. Only the
+ * exec capsule's admission asks for it (live mode switch addition B: an
+ * unpinned frozen exec remembers its original route); every reader of a
+ * claim's identity tests owned first (se_route_claim_valid), so such a
+ * claim is never released, transferred or pinned. se_route_admit passes 0
+ * and compiles exactly as before. */
+static __attribute__((always_inline)) inline int
+se_route_admit_impl(__u64 cgroup, struct se_route_claim *claim,
+		    const int fault_identity)
 {
 	const __u64 *entry = SE_ROUTE_INDEX_LOOKUP(&cgroup);
 	if (!entry)
@@ -647,7 +658,17 @@ static inline int se_route_admit(__u64 cgroup, struct se_route_claim *claim)
 	bpf_spin_lock(&anchor->lock);
 	int result = se_route_claim_locked(anchor, locator, cgroup, claim);
 	bpf_spin_unlock(&anchor->lock);
+	if (fault_identity && !claim->owned &&
+	    (result == SE_ROUTE_AUDIT_FAULT ||
+	     result == SE_ROUTE_STRICT_FAULT)) {
+		claim->slot = slot;
+		claim->incarnation = (__u32)(locator >> 32);
+	}
 	return result;
+}
+static inline int se_route_admit(__u64 cgroup, struct se_route_claim *claim)
+{
+	return se_route_admit_impl(cgroup, claim, 0);
 }
 #endif
 #endif

@@ -1191,6 +1191,25 @@ User-approved G025 capacity thresholds:
     cross-generation qualified. `BirthParkHealth`, `Ready` and `Inspect`:
     a latched park is a sticky Degraded fault; a stale park or a failed
     take is Degraded for 60 s (`FailClosedRateDegradedWindow`).
+- **Live mode switch: kernel contract** (K2, addition B;
+  product-publisher objects; host contracts
+  `testdata/birth_park_contract.c` (`class-change`) and
+  `testdata/opaque_exec_capsule_task_storage_contract.c`
+  (`frozen-class-change`, `fault-claim-identity`)). Drain-then-flip: the
+  class stays anchor-level and changes only when nothing holds the route.
+  - K2: see gap 2 above; it covers the fork and the first-exec
+    qualification (`real_owner_birth_qualify`).
+  - Addition B: an exec whose first admission froze its class without a
+    pin (a fault first admission, a failed pin, an uncovered first
+    admission) holds nothing the commit sees. Every such freeze records its
+    route's slot and incarnation in the capsule (`owner.token`, with
+    `owner.owned` 0; a fault admission reports them through
+    `se_route_admit_impl(..., 1)` in a claim that stays not owned). A later
+    pass of that exec whose frozen class is Audit and whose own route (same
+    slot and incarnation) is now ACTIVE Strict is a Strict fault (deny),
+    not an Audit one. Strict to Audit fails closed as before. The hook
+    `SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED` is where K3 bumps the
+    sticky counter.
 - **Per-record route holders** (G019 gap 3, product-publisher objects only;
   host contract `testdata/route_holders_contract.c`):
   - The route anchor keeps its holder totals (`early_claims`,

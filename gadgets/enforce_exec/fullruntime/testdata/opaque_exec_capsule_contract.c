@@ -389,9 +389,11 @@ static void late_attach(void)
 	assert(admit(&A, CG_STRICT) == fault_of(original));
 	routes[0].payload_generation--;
 	/* Review L2: the anchor's class changed behind an unchanged payload
-	 * generation: the ident claim faults with the ORIGINAL class. */
+	 * generation: the ident claim faults, with the ORIGINAL class unless
+	 * that was Audit and its own route is now Strict (live mode switch
+	 * addition B: a Strict fault). */
 	routes[0].execution_class = other;
-	assert(admit(&A, CG_AUDIT) == fault_of(original));
+	assert(admit(&A, CG_AUDIT) == fault_of(2));
 	routes[0].execution_class = original;
 	/* No fexit for this call. Next exec of the new image is covered. */
 	const struct exec next = {
