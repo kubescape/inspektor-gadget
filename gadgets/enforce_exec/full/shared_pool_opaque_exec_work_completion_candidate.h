@@ -262,14 +262,18 @@ se_owk_patch_publish_scoped(struct er_state *state,
 	return 0;
 }
 /* Live mode switch K3: an exec taints its TASK when it succeeded although
- * the policy denies it: a known deny (an Audit would-deny), or an uncertain
- * deny (global_unknown: FE_AUDIT_UNCERTAIN_FALLBACK, and also
- * FE_AUDIT_GLOBAL_SUPPRESS). Over-tainting only refuses more Audit ->
- * Strict changes, which fails closed. */
+ * Strict refuses it: a known deny (an Audit would-deny), an uncertain deny
+ * (global_unknown: FE_AUDIT_UNCERTAIN_FALLBACK, and also
+ * FE_AUDIT_GLOBAL_SUPPRESS), or any transaction fault (hard_fault: a
+ * tracking fault, a malformed or failed decision, an enforced role
+ * conflict, or an unknown Audit match, SE_EXEC_AUDIT_UNKNOWN), each of
+ * which Strict denies. Over-tainting only refuses more Audit -> Strict
+ * changes, which fails closed. */
 static __attribute__((always_inline)) inline int
 se_k3_exec_taints(const struct se_exec_transaction *tx, int success)
 {
-	return success && (tx->known_deny || tx->global_unknown);
+	return success &&
+	       (tx->known_deny || tx->global_unknown || tx->hard_fault);
 }
 /* taint: se_k3_exec_taints of this transaction; the word is set with the
  * commit, under the TASK lock, and never cleared. */

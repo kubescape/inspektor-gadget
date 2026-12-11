@@ -307,7 +307,8 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	// plus ADMISSION; UNSELECTED is not; Audit still allows.
 	for _, pin := range []string{
 		"(void)real_owner_child_release_claim(&claim);\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-			"\t\tSE_RATE_ATTEMPT(1);\n\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n#endif\n\t\treturn frozen_class == 2 ? 1 : 0;\n\t}",
+			"\t\tSE_RATE_ATTEMPT(1);\n\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n#endif\n" +
+			"\t\t/* 128: an Audit pass no policy program decides (K3 trace in\n\t\t * the probe). */\n\t\treturn frozen_class == 2 ? 1 : 128;\n\t}",
 		"if (admission != SE_ROUTE_OWNED) {\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
 			"/* G019 M4: every admission fault is a counted attempt and a\n\t\t * counted ADMISSION; Audit faults too (never silent). */\n" +
 			"if (admission == SE_ROUTE_STRICT_FAULT ||\n\t\t    admission == SE_ROUTE_AUDIT_FAULT ||\n\t\t    admission == SE_ROUTE_INVARIANT_FAULT) {\n" +
@@ -575,9 +576,10 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	for _, pin := range []string{
 		"bpf_tail_call(ctx, &opaque_real_owner_child_targets, 0);\n" +
 			"\t/* Missing target is not a successful child constructor. An audit route\n" +
-			"\t * remains nonblocking; strict enforcement denies. */\n" +
+			"\t * remains nonblocking unless K3 finds it turned Strict; strict\n" +
+			"\t * enforcement denies. */\n" +
 			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n\tse_birth_park_abandon(&mode);\n#endif\n" +
-			"\treal_owner_child_missing_target();\n\tif (mode == 2)\n\t\treturn -1;",
+			"\treal_owner_child_missing_target();\n\tif (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())\n\t\treturn -1;",
 		"SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_MISSING_TARGET);\n\tif (se_ol_task_open(&parent_key, &parent) == SE_OL_OK) {",
 		"#define SE_GRAPH_MISS() SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_MISSING_TARGET)",
 		"bpf_tail_call(ctx, &opaque_real_stage_strict, 0);\n\t\tSE_GRAPH_MISS();\n\t}",

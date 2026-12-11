@@ -455,6 +455,34 @@ static void common_exec_mutations(void)
 	assert(task.exec.hard_fault && !task.exec.grants &&
 	       task.eligibility_version == 8);
 }
+/* Live mode switch K3: a proposal with an unknown Audit match (the
+ * FE_AUDIT_UNKNOWN error, or a per-policy audit_unknown bit) marks
+ * SE_EXEC_AUDIT_UNKNOWN for the exec terminal's taint; a clean proposal
+ * does not. The mark changes no grant, deny or uncertainty, and a tracking
+ * fault keeps its own bit. */
+static void k3_audit_unknown_marks(void)
+{
+	struct se_exec_transaction tx = { .owned = 1, .policy_count = 1 };
+	struct fe_decision clean = { .mode = 1 };
+	clean.proposed_roles[0] = 5;
+	assert(!se_exec_propose_locked(&tx, &clean) && !tx.hard_fault &&
+	       tx.grants == 1);
+	struct se_exec_transaction marked = { .owned = 1, .policy_count = 1 };
+	struct fe_decision unknown = { .mode = 1,
+				       .error = FE_AUDIT_UNKNOWN,
+				       .audit_unknown = 1 };
+	unknown.proposed_roles[0] = 5;
+	assert(!se_exec_propose_locked(&marked, &unknown) &&
+	       marked.hard_fault == SE_EXEC_AUDIT_UNKNOWN &&
+	       marked.grants == 1 && !marked.known_deny &&
+	       !marked.global_unknown && !marked.uncertain);
+	struct se_exec_transaction bit = { .owned = 1, .policy_count = 1 };
+	struct fe_decision policy_bit = { .mode = 1, .audit_unknown = 1 };
+	assert(!se_exec_propose_locked(&bit, &policy_bit) &&
+	       bit.hard_fault == SE_EXEC_AUDIT_UNKNOWN);
+	se_exec_fault_locked(&bit);
+	assert(bit.hard_fault == (SE_EXEC_HARD_FAULT | SE_EXEC_AUDIT_UNKNOWN));
+}
 /* Differential check of the flattened role-fill step against the original
  * nested 8x16 loop (reference copied verbatim from before G005-B). */
 static int reference_fill_roles(struct se_exec_work *work,
@@ -543,6 +571,7 @@ int main(void)
 {
 	flattened_role_fill_differential();
 	common_exec_mutations();
+	k3_audit_unknown_marks();
 #if defined(ENFORCE_EXEC_POOL_SEMANTIC_VIEW_CANDIDATE) || \
 	defined(ENFORCE_EXEC_POOL_OPAQUE_TASK_SEMANTIC_CANDIDATE)
 	typed_task_wire_overlay();

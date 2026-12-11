@@ -77,7 +77,7 @@ func TestK3SourcePins(t *testing.T) {
 		"admission calls the helper under the route lock":    {verdict, "bpf_spin_lock(&a->lock);\n\tint same = a->incarnation == incarnation && incarnation &&\n\t\t   a->phase == SE_ROUTE_ACTIVE;\n\tint deny = se_k3_admission_locked(k3, r == SE_ROUTE_OWNED, tracked,\n\t\t\t\t\t  marked, same, a->execution_class);\n\tbpf_spin_unlock(&a->lock);\n\treturn deny ? SE_ROUTE_STRICT_FAULT : r;", 1},
 		"a frozen fault never falls back to the cgroup":      {verdict, "int route = se_k3_fault_route(incarnation, later);\n\t\tif (route == SE_K3_FAULT_NONE)\n\t\t\treturn r;", 1},
 		"the cgroup fallback is a first admission's":         {verdict, "if (route == SE_K3_FAULT_CGROUP) {\n\t\t\tconst __u64 *entry =\n\t\t\t\tse_opaque_real_route_index(&cgroup);", 1},
-		"admission passes the later bit":                     {verdict, "r = real_owner_k3_admit(claim, r, cgroup,\n\t\t\t\t\t*frozen & SE_CAP_LATER);", 1},
+		"admission passes the later bit":                     {verdict, "r = real_owner_k3_admit(claim->slot, claim->incarnation, r,\n\t\t\t\t\tcgroup, *frozen & SE_CAP_LATER);", 1},
 		"a frozen fault names its frozen route":              {verdict, `#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE /* A frozen pass's Audit fault names its frozen route for K3 * (real_owner_k3_admit), never the current cgroup's. */ #define SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim, token) \ do { \ (claim)->slot = (token)->slot; \ (claim)->incarnation = (token)->incarnation; \ } while (0) #endif`, 1},
 		"unpinned frozen fault records its route":            {capsule, "if (ir == SE_ROUTE_AUDIT_FAULT)\n\t\t\t\tSE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(\n\t\t\t\t\tclaim, &c->owner.token);\n\t\t\tbpf_spin_unlock(&ia->lock);", 1},
 		"pinned frozen fault records its route":              {capsule, "if (r == SE_ROUTE_AUDIT_FAULT)\n\t\t\tSE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim,\n\t\t\t\t\t\t\t    &c->owner.token);\n\t\tbpf_spin_unlock(&a->lock);", 1},
@@ -101,5 +101,133 @@ func TestK3SourcePins(t *testing.T) {
 		if strings.Count(pin.src, squashSpace(pin.text)) != pin.n {
 			t.Errorf("K3 pin %q missing or duplicated", name)
 		}
+	}
+}
+
+// TestK3ExitTable pins, for each row of the fullruntime README's K3 exit
+// table, the code that leaves the row's trace, and checks that the table
+// names every row: each exit where a non-Strict mode allows an exec, a fork
+// or a mapping that Strict refuses leaves a K3 trace before it returns.
+func TestK3ExitTable(t *testing.T) {
+	read := func(path string) string {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return squashSpace(string(raw))
+	}
+	verdict := read("bpf/opaque_real_owner_child_candidate.bpf.c")
+	gate := read("../full/shared_exec_map.h")
+	judge := read("../full/shared_exec_map_judge.h")
+	completion := read("../full/shared_pool_opaque_exec_work_completion_candidate.h")
+	execTx := read("../full/shared_exec.h")
+	readme := read("README.md")
+	type pin struct {
+		src, text string
+		n         int
+	}
+	// The exec fault trace itself: Audit passes only, on the TASK's
+	// account route, through the admission-fault trace.
+	execFault := []pin{
+		{verdict, "#define REAL_OWNER_K3_EXEC_FAULT(mode) \\\n\t((mode) == 1 && real_owner_k3_exec_fault())", 1},
+		{verdict, "slot = meta->account_slot;\n\t\tincarnation = meta->account_incarnation;", 1},
+		{verdict, "return real_owner_k3_admit(slot, incarnation, SE_ROUTE_AUDIT_FAULT,\n\t\t\t\t   bpf_get_current_cgroup_id(),\n\t\t\t\t   0) == SE_ROUTE_STRICT_FAULT;", 1},
+	}
+	probe := pin{verdict, "if (!(result & 1) && (result & (2 | 64 | 128)) &&\n\t    real_owner_k3_exec_fault())\n\t\tresult |= 1;", 1}
+	terminal := []pin{
+		{completion, "return success &&\n\t       (tx->known_deny || tx->global_unknown || tx->hard_fault);", 1},
+		{completion, "if (taint)\n\t\tse_k3_taint_locked(k3);", 1},
+	}
+	birth := pin{verdict, "int d = se_k3_audit_recheck(live, live, a->execution_class, 1);\n\tif (d == SE_K3_AUDIT)\n\t\tse_k3_sticky_locked(k3);", 1}
+	rows := map[string][]pin{
+		"exec: admission fault": {
+			{verdict, "if (r == SE_ROUTE_AUDIT_FAULT ||\n\t    (r == SE_ROUTE_OWNED && claim->execution_class == 1))", 1},
+			{verdict, "int deny = se_k3_admission_locked(k3, r == SE_ROUTE_OWNED, tracked,\n\t\t\t\t\t  marked, same, a->execution_class);", 1},
+		},
+		"exec: ENTRY": {
+			{verdict, "if (r == SE_ROUTE_OWNED) {\n\t\tif (tracked)\n\t\t\treturn r; /* the exec terminal decides */", 1},
+		},
+		"exec: frozen class mismatch": append([]pin{
+			{verdict, "return frozen_class == 2 ? 1 : 128;", 1}, probe,
+		}, execFault...),
+		"exec: no policy program": append([]pin{
+			{verdict, "if ((result & 6) != 6) {\n\t\tresult |= 64;", 1}, probe,
+		}, execFault...),
+		"exec: policy tail call miss": append([]pin{probe}, execFault...),
+		"exec: class program failure": append([]pin{
+			{verdict, "if (REAL_OWNER_K3_EXEC_FAULT(mode))\n\t\tmode = 2;\n\t(void)real_owner_policy_finish_stage_one(physical, bprm);", 1},
+			{verdict, "if (REAL_OWNER_K3_EXEC_FAULT(mode))\n\t\tmode = 2;\n\tlong verdict = fe_lsm_verdict(mode, 0, 1, 0);", 1},
+		}, execFault...),
+		"exec: rule tail call miss": append([]pin{
+			{verdict, "/* K3: an Audit pass no finish program decided. */\n\tif (REAL_OWNER_K3_EXEC_FAULT(mode))\n\t\tmode = 2;", 1},
+		}, execFault...),
+		"exec: continuation refused": append([]pin{
+			{verdict, "long verdict = real_owner_policy_failure_global(ctx, mode);", 1},
+			{verdict, "return REAL_OWNER_POLICY_FAILURE(ctx, (__u64)bpf_get_current_task_btf(),", 1},
+		}, execFault...),
+		"exec: Audit would-deny": terminal,
+		"exec: unknown Audit match": append([]pin{
+			{execTx, "if (d->error == FE_AUDIT_UNKNOWN ||\n\t    (d->audit_unknown & FE_AUDIT_DIAGNOSTIC_MASK))\n\t\ttx->hard_fault |= SE_EXEC_AUDIT_UNKNOWN;", 1},
+		}, terminal...),
+		"exec: transaction fault": append([]pin{
+			{execTx, "tx->hard_fault |= SE_EXEC_HARD_FAULT;", 1},
+		}, terminal...),
+		"exec: terminal commit fault": {
+			{completion, "if (taint && route) {", 1},
+			{completion, "se_k3_sticky_locked(k3);", 1},
+		},
+		"exec: frozen Audit under Strict": {
+			{verdict, "#define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a, k3) \\\n\tse_k3_sticky_locked(k3)", 1},
+		},
+		"fork: source refusal": {
+			{verdict, "#define REAL_OWNER_K3_SOURCE_BIRTH() real_owner_k3_unevaluated_birth()", 1},
+			{verdict, "if (prepared == -2)\n\t\t\treal_owner_child_missing_target();\n\t\tif (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())\n\t\t\treturn -1;", 1},
+			birth,
+		},
+		"fork: missing target": {
+			{verdict, "se_birth_park_abandon(&mode);\n#endif\n\treal_owner_child_missing_target();\n\tif (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())\n\t\treturn -1;", 1},
+			birth,
+		},
+		"fork: target failure": {
+			{verdict, "if (SE_SETTLE_RESULT(result) && real_owner_k3_unevaluated_birth()) {", 1},
+			birth,
+		},
+		"root barrier": {
+			{verdict, "operation Strict refuses: sticky history (shared_k3.h). */\n\t\tse_k3_sticky_locked(k3);", 1},
+		},
+		"mapping gate": {
+			{gate, "if (r == SE_K3_AUDIT)\n\t\tse_k3_sticky_locked(k3);", 1},
+			{judge, "class = se_k3_refuse_class(em_k3_would_deny(c, final), class);", 1},
+		},
+	}
+	for name, pins := range rows {
+		if !strings.Contains(readme, squashSpace("| `"+name+"` |")) {
+			t.Errorf("K3 exit %q is not in the README exit table", name)
+		}
+		for i, p := range pins {
+			if got := strings.Count(p.src, squashSpace(p.text)); got != p.n {
+				t.Errorf("K3 exit %q pin %d: found %d, want %d", name, i, got, p.n)
+			}
+		}
+	}
+	raw, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, ok := strings.Cut(string(raw), "| Exit | Why Strict refuses | K3 action |")
+	if ok {
+		table, _, ok = strings.Cut(table, "\n\n")
+	}
+	if !ok {
+		t.Fatal("README K3 exit table not found")
+	}
+	got := 0
+	for line := range strings.SplitSeq(table, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "| `") {
+			got++
+		}
+	}
+	if got != len(rows) {
+		t.Errorf("README K3 exit table has %d rows, the test pins %d", got, len(rows))
 	}
 }

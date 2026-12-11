@@ -334,11 +334,21 @@ se_exec_abort_locked(struct se_task_state *task, __u64 cookie, __u64 bprm,
 	task->exec.owned = 0;
 	return 0;
 }
+/* hard_fault bits. Never read for a verdict or a grant: only the live mode
+ * switch's exec terminal taint (se_k3_exec_taints) reads them.
+ *   SE_EXEC_HARD_FAULT     a tracking fault (se_exec_fault_locked);
+ *   SE_EXEC_AUDIT_UNKNOWN  an evaluation with an unknown Audit match or an
+ *                          uncertain Audit role (FE_AUDIT_UNKNOWN or a
+ *                          per-policy audit_unknown bit): under Strict the
+ *                          same match is FE_UNKNOWN (or FE_ROLE_CONFLICT)
+ *                          and denies. */
+#define SE_EXEC_HARD_FAULT 1U
+#define SE_EXEC_AUDIT_UNKNOWN 2U
 /* Tracking failures are causal for possible role writers only. The caller
  * returns by immutable class; this state update itself never decides LSM errno. */
 static inline void se_exec_fault_locked(struct se_exec_transaction *tx)
 {
-	tx->hard_fault = 1;
+	tx->hard_fault |= SE_EXEC_HARD_FAULT;
 	tx->uncertain |= tx->potential_writers | tx->writes;
 	tx->grants = 0;
 }
@@ -381,6 +391,9 @@ static inline int se_exec_propose_locked(struct se_exec_transaction *tx,
 		se_exec_fault_locked(tx);
 		return -1;
 	}
+	if (d->error == FE_AUDIT_UNKNOWN ||
+	    (d->audit_unknown & FE_AUDIT_DIAGNOSTIC_MASK))
+		tx->hard_fault |= SE_EXEC_AUDIT_UNKNOWN;
 	if (d->deny && !(d->audit_unknown & FE_AUDIT_UNCERTAIN_FALLBACK)) {
 		tx->known_deny = 1;
 		tx->grants = 0;

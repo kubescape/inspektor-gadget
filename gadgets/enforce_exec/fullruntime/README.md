@@ -1200,7 +1200,7 @@ User-approved G025 capacity thresholds:
   `testdata/opaque_exec_capsule_task_storage_contract.c`
   (`frozen-class-change`, `fault-claim-identity`), `testdata/k3_contract.c`
   and `full/test/host/opaque_locator_candidate.c` (the TASK taint word);
-  source pins `TestK3SourcePins`). Drain-then-flip: the
+  source pins `TestK3SourcePins` and `TestK3ExitTable`). Drain-then-flip: the
   class stays anchor-level and changes only when nothing holds the route.
   - Wire: `opaque_real_route_publish_request` is 528 B. The former
     `reserved` word is `flags`; bit `OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE`
@@ -1243,10 +1243,15 @@ User-approved G025 capacity thresholds:
     - TASK taint word: `se_pool_task_wire.k3_taint` (offset 960, a union
       with `semantic_extension`), zero at birth, set once and never
       cleared for the TASK's life. Set by the exec terminal of a
-      successful exec that the policy would deny or could not decide
-      (`known_deny` or `global_unknown`; a GLOBAL_SUPPRESS route that sets
-      `global_unknown` over-taints, which only refuses more), and by an
-      Audit admission fault of a tracked task. A child inherits it at
+      successful exec that Strict refuses: the policy would deny it or
+      could not decide it (`known_deny` or `global_unknown`; a
+      GLOBAL_SUPPRESS route that sets `global_unknown` over-taints, which
+      only refuses more), it matched an Audit rule it could not evaluate
+      (`hard_fault` bit `SE_EXEC_AUDIT_UNKNOWN`, set by
+      `se_exec_propose_locked`), or its transaction faulted (`hard_fault`
+      bit `SE_EXEC_HARD_FAULT`). Also set by an Audit admission fault of a
+      tracked task and by an Audit exec pass that no policy program
+      decided (`real_owner_k3_exec_fault`). A child inherits it at
       birth, before its directory publication
       (`se_op_parent_revalidate_held`).
     - Route cell: the ARRAY `se_k3_routes` (one 24-byte
@@ -1255,9 +1260,12 @@ User-approved G025 capacity thresholds:
       publication's commit.
     - `taint_sequence` moves at each taint event that leaves a mark the
       census counts: a tainting exec terminal, an ENTRY admission (an
-      owned Audit claim of an untracked task), an Audit admission fault.
-    - `sticky` also moves at a birth the target did not construct under a
-      non-Strict mode (except while the route is still adopting: the
+      owned Audit claim of an untracked task), an Audit admission fault,
+      an Audit exec pass that no policy program decided.
+    - `sticky` also moves at a birth no constructor completed under a
+      non-Strict mode: the target failed, the source refused the fork
+      before its tail call, or the target was missing (except while the
+      route is still adopting: the
       adoption accounts for every task). Its child joins the cgroup only at
       `cgroup_post_fork`, after the bump, so a census in between would not
       see it. An inherited taint has no such gap: the tainted parent runs
@@ -1293,6 +1301,43 @@ User-approved G025 capacity thresholds:
       missing cell, a cell of another incarnation (also a route adopted by
       objects that predate the cell), sticky != 0, or a taint_sequence
       other than the request's token.
+    - Exits. Every exit where a non-Strict mode allows an exec, a fork or
+      a mapping that Strict refuses leaves a trace before it returns; each
+      one that holds no claim re-checks the class under the route lock,
+      and a route turned Strict at the same incarnation denies. "Exec
+      fault" is `real_owner_k3_exec_fault`: the admission-fault trace
+      (`real_owner_k3_admit`) on the route the task's TASK is charged to
+      (else the cgroup's): a tracked task's word and the sequence, an
+      unverified TASK sticky, an untracked task the sequence. "Birth" is
+      `real_owner_k3_unevaluated_birth`: sticky on the cgroup's Audit
+      route. `TestK3ExitTable` pins each row's code and checks that this
+      table names it.
+
+      | Exit | Why Strict refuses | K3 action |
+      |---|---|---|
+      | `exec: admission fault` | adopting, reserved or saturated route, or a frozen route's fault: `STRICT_FAULT` | `real_owner_k3_admit`: re-check; word and sequence, sticky if the word cannot be set; a frozen pass with no route moves nothing |
+      | `exec: ENTRY` | no TASK: no reader can begin | sequence, while the claim is held |
+      | `exec: frozen class mismatch` | an owned claim of another class than the frozen one (begin_core 128) | exec fault |
+      | `exec: no policy program` | failed TASK open, failed reader begin, pending or terminal fault, failed transfer (begin_core 64) | exec fault, before the fault event |
+      | `exec: policy tail call miss` | the probe's policy tail call missed | exec fault |
+      | `exec: class program failure` | a policy, prepare, stage or finish program failed (`real_owner_policy_failure`, `_event`) | exec fault, before the cleanup |
+      | `exec: rule tail call miss` | the rule program's tail call missed | exec fault |
+      | `exec: continuation refused` | an interpreter pass refused (`real_owner_continue_refuse`, through `real_owner_policy_failure_global`) | exec fault |
+      | `exec: Audit would-deny` | the evaluated policy denies (`known_deny`, `global_unknown`) | terminal: word with the commit, sequence under the route lock |
+      | `exec: unknown Audit match` | an Audit rule it could not evaluate (`FE_UNKNOWN` under Strict) | `SE_EXEC_AUDIT_UNKNOWN`, then the terminal |
+      | `exec: transaction fault` | a failed or malformed proposal, an enforced role conflict, a tracking fault or a quarantine during the pass | `SE_EXEC_HARD_FAULT`, then the terminal |
+      | `exec: terminal commit fault` | a tainting exec whose commit is refused, or whose route or binding is gone after it | sticky |
+      | `exec: frozen Audit under Strict` | a later pass of an Audit-frozen exec whose own route is now Strict (addition B; denied) | sticky |
+      | `fork: source refusal` | birth admission fault, terminal fault, ENTRY, failed prepare, failed birth receipt or park | birth |
+      | `fork: missing target` | the source's tail call missed | birth |
+      | `fork: target failure` | the target constructed no TASK | birth |
+      | `root barrier` | chroot, pivot_root, user namespace, namespace clone, unshare or setns, mount operations | sticky where the class is read (`real_owner_root_barrier_coverage`); a Strict route is covered and denies |
+      | `mapping gate` | an executable mapping the gate denies | `em_k3_would_deny`: re-check, sticky; a Strict re-check denies (`se_k3_refuse_class`) |
+
+      A terminal that fails before its commit keeps its receipt: the retry
+      commits the taint, and meanwhile the task's next exec (`exec: no
+      policy program`, pending) or fork (`fork: source refusal`, terminal
+      fault) leaves its own trace. A dead task is not counted.
     - Not yet wired: `se_k3_routes` and `opaque_real_route_census` are not
       in the Go product manifest (`shared_product_manifest.go`) or
       `sharedProductCommands`. Product admission requires the exact name

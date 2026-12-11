@@ -2665,13 +2665,18 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
 	       invocation == 1);
 	struct se_task_state *locked = 0;
 	assert(se_op_task_semantic_begin(&owner, &locked) == SE_OL_OK);
-	se_exec_fault_locked(
-		&locked->exec); /* accepted writer becomes UNKNOWN */
-	/* K3: 1 an Audit would-deny, 2 an uncertain deny. */
+	/* K3: 0 a tracking fault (hard_fault), 1 an Audit would-deny and 2 an
+	 * uncertain deny (each with the fault), 3 a clean exec, 4 an unknown
+	 * Audit match alone (SE_EXEC_AUDIT_UNKNOWN). Strict refuses all but 3. */
+	if (deny != 3 && deny != 4)
+		se_exec_fault_locked(
+			&locked->exec); /* accepted writer becomes UNKNOWN */
 	if (deny == 1)
 		locked->exec.known_deny = 1;
 	if (deny == 2)
 		locked->exec.global_unknown = 1;
+	if (deny == 4)
+		locked->exec.hard_fault |= SE_EXEC_AUDIT_UNKNOWN;
 	se_op_task_semantic_end(&owner, &locked);
 	struct se_exec_terminal_receipt receipt = {
 		.physical = key,
@@ -2722,7 +2727,7 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
 	se_op_task_semantic_end(&owner, &locked);
 	assert(se_owk_catalogue_fill_reader(&handle) == SE_OL_OK);
 	struct se_k3_route k3 = { .incarnation = 1 };
-	int tainted = success && deny;
+	int tainted = success && deny != 3;
 	assert(!payloads[0].k3_taint);
 	assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation + 1,
 					   success, &k3) == SE_OL_CORRUPT);
@@ -4843,10 +4848,18 @@ int main(void)
 	opaque_exec_reader_failed_recovery_quarantines();
 	opaque_work_catalogue_accepts_only_exact_reader();
 	opaque_scoped_publisher_matches_canonical();
+	/* K3: a successful terminal taints unless its transaction is clean:
+	 * a tracking fault, an unknown Audit match, a would-deny and an
+	 * uncertain deny all taint; failed execs never do. */
 	opaque_work_prepared_exec_commits_under_exact_reader(1, 0);
+	reset();
 	opaque_work_prepared_exec_commits_under_exact_reader(0, 0);
-	/* K3: would-deny and uncertain-deny terminals taint; failed execs do
-	 * not. */
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 3);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 4);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(0, 4);
 	reset();
 	opaque_work_prepared_exec_commits_under_exact_reader(1, 1);
 	reset();
