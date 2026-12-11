@@ -197,8 +197,10 @@ func (s *BindingSession) compileLocked(policy SharedBindingPolicy) (SharedCompil
 			return SharedCompiled{}, err
 		}
 	}
-	if last.published && last.policy.Class != policy.Class {
-		// Checked first: the most specific terminal refusal (G019 gap 6).
+	if last.published && last.policy.Class != policy.Class && !(policy.AllowClassChange && s.node.SupportsClassChange()) {
+		// Checked first: the most specific terminal refusal (G019 gap 6),
+		// unless the caller asked for a live class change on a node that
+		// advertises it (SharedBindingPolicy.AllowClassChange).
 		return SharedCompiled{}, sharedClassChangeError(a.native.slot, last.policy.Class, policy.Class)
 	}
 	if policy.Class == sharedClassStrict {

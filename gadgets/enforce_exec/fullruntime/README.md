@@ -646,11 +646,14 @@ Every host must follow these rules; the node enforces them by refusal.
   A withdrawn cgroup is never bound or published again on this node: `Bind`
   and `Publish` return `ErrSharedBindingWithdrawn`. Report it as a terminal
   reason; coverage needs a new container (a new cgroup).
-- **The mode is fixed per binding.** A revision that changes Audit to
-  Strict or back is refused with `ErrSharedClassChange`. Changing the mode
-  needs a new container; never switch a running container's mode. (The
-  product objects carry the kernel side of a live switch, "Live mode
-  switch: kernel contract" below, but the Go API never requests it yet.)
+- **The mode is fixed per binding, unless a live switch is asked for and
+  advertised.** A revision that changes Audit to Strict or back is refused
+  with `ErrSharedClassChange`, unless it sets
+  `SharedBindingPolicy.AllowClassChange` on a node whose image advertises
+  the switch (`NodeEnforcer.SupportsClassChange`; "Live mode switch: Go
+  API" below). The embedded objects predate the switch and do not
+  advertise it, so today the mode stays fixed: changing it needs a new
+  container.
 - **Strict needs the host pid and time namespaces.** Unless the agent runs
   in the initial pid and time namespaces, Strict publication is refused and
   product `Ready` reports NotReady ("strict publication refused").
@@ -1340,12 +1343,77 @@ User-approved G025 capacity thresholds:
       commits the taint, and meanwhile the task's next exec (`exec: no
       policy program`, pending) or fork (`fork: source refusal`, terminal
       fault) leaves its own trace. A dead task is not counted.
-    - Not yet wired: `se_k3_routes` and `opaque_real_route_census` are not
-      in the Go product manifest (`shared_product_manifest.go`) or
-      `sharedProductCommands`. Product admission requires the exact name
-      set of the embedded objects, which predate K3; the names are added
-      with the object rotation. Until then no agent sends the flag (see
-      the class-change refusal below).
+    - Go side: "Live mode switch: Go API" below. The embedded objects
+      predate K3 (no `se_k3_routes`, no `opaque_real_route_census`), so
+      their images do not advertise the switch and no agent sends the flag
+      until the object rotation.
+- **Live mode switch: Go API** (`shared_class_change.go`; tests
+  `shared_class_change_test.go`, the wire in
+  `TestSharedProductWireMatchesBPF`, and the attached
+  `shared_node_class_change_live_attached_test.go`).
+  - Capability: the image annotation `enforce-exec-shared-class-change`
+    (`SharedClassChangeAnnotation`) is `"1"` exactly when the object
+    carries both `se_k3_routes` and `opaque_real_route_census`
+    (`sharedImageMetadata` sets it from the object). Admission
+    (`sharedClassChangeOf`) refuses an image whose annotation and names
+    disagree, or that carries only some of the names. Such an object's
+    map and command are added to the generated product manifest for the
+    name check, so the rotation only adds the objects.
+    `NodeEnforcer.SupportsClassChange` reports it; the embedded objects
+    report false.
+  - Request: `SharedBindingPolicy.AllowClassChange`. `Publish` compiles a
+    class-changing revision only with the flag on a node that advertises
+    the switch (`compileLocked`); otherwise `ErrSharedClassChange`, as
+    before. The flag has no effect on a first publication or a same-class
+    revision. Strict still needs the host pid and time namespaces.
+  - Strict → Audit: the revise sends `OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE`
+    with no token. A busy route (`RETRY`, something holds it) is retried
+    with the drain backoff up to the drain timeout
+    (`SharedNodeConfig.RevisionDrainTimeout`); after that the
+    staged object is discarded, the last-good route stays, and `Publish`
+    returns `ErrSharedRevisionDraining` (retryable). No census.
+  - Audit → Strict: before anything is staged, `Publish` runs the census
+    of the route (`opaque_real_route_census` on the route's slot,
+    incarnation and cgroup) and refuses unless it is eligible
+    (`SharedClassChangeCensus.Eligible`: cell stamped for this
+    incarnation, sticky 0, and no untracked, tainted, quarantined or
+    unreadable task; an unreadable TASK counts as tainted). Then it sends
+    the flag with the census's taint sequence as the token, so the kernel
+    refuses if anything tainted the route after the census. Either
+    refusal is `ErrSharedClassChangeTainted`. `errors.As` with
+    `*SharedClassChangeTaintedError` gives the slot, the census and
+    whether the kernel commit refused (`Kernel`). It is not retryable
+    while the history lasts: sticky for the container's life, a task
+    taint for the task's. Nothing is committed and the last-good Audit
+    route stays. A busy route is handled as for Strict → Audit.
+  - Census errors: a route that is not ACTIVE for this incarnation and
+    cgroup is `ErrSharedRetryableRefusal`; a route slot that is free or
+    another cgroup's is `ErrSharedRouteFree`; an image without the switch
+    is `ErrSharedNativeUnavailable`.
+  - Eligibility: `BindingSession.ClassChangeEligibility` runs the same
+    census on the binding's published route and returns it, its verdict
+    and the route's last class-change refusal (`ErrSharedClassChangeTainted`
+    or `ErrSharedRevisionDraining`, cleared by a committed class change;
+    kept per slot and route scope, so a recycled slot never reports the
+    previous binding's). It is advisory and read-only, for node-agent to
+    read before it prepares a switch. The census that decides is the one
+    `Publish` runs right before the commit and whose token the commit
+    carries: a census must be read before the publish that carries its
+    token, never reused for a later one.
+  - Published route: after a class change the route keeps its slot,
+    scope and incarnation and carries the new class
+    (`checkPublishedRoute`).
+  - Attached tests (`enforce_exec_shared_qualification` tag, M4
+    environment, an object with K1-K3 such as a `g19pkg128` built from this
+    branch in `IG_SHARED_M4_OBJECT`; isolated exact-kernel VM only):
+    `TestSharedNodeClassChangeLiveAttached` (Strict → Audit → Strict on a
+    running container, with a census of the real cgroup),
+    `TestSharedNodeClassChangeTaintedAttached` (a would-deny exec under
+    Audit refuses Audit → Strict, `ErrSharedClassChangeTainted`) and
+    `TestSharedNodeClassChangeDrainAttached` (an exec held in its exec
+    refuses Strict → Audit with `ErrSharedRevisionDraining`, last-good
+    kept; once released, the same publish commits). On an object
+    without the switch they fail: the node does not advertise it.
 - **Per-record route holders** (G019 gap 3, product-publisher objects only;
   host contract `testdata/route_holders_contract.c`):
   - The route anchor keeps its holder totals (`early_claims`,
@@ -2055,7 +2123,8 @@ that means a new container bound with the new class.
 `IG_SHARED_M4_HANDLER_SYMBOL`) asserts the refusal on the isolated VM. It
 checks both the Go path and the kernel path. After each refusal it checks
 last-good, that no policy object leaks, that the witness is unchanged, and
-that a same-class revision commits. The kernel side of a live switch
-exists (a flagged revision, "Live mode switch: kernel contract"), but
-`BindingSession.Publish` and the product publisher never set the flag, so
+that a same-class revision commits. A live switch is the exception: a
+revision with `SharedBindingPolicy.AllowClassChange` on a node that
+advertises it ("Live mode switch: Go API") sends the class-change flag.
+The embedded objects do not advertise it, so until the object rotation
 this refusal is unchanged for every host.

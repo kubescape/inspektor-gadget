@@ -28,6 +28,7 @@ func TestSharedProductWireMatchesBPF(t *testing.T) {
 		"opaque_real_route_publish_request":  sharedProductPublishRequestBytes,
 		"opaque_real_adopt_state":            sharedProductAdoptStateBytes,
 		"opaque_real_route_drop_request":     sharedProductDropRequestBytes,
+		"opaque_real_route_census_request":   sharedProductCensusRequestBytes,
 	} {
 		m := regexp.MustCompile(`_Static_assert\(sizeof\(struct ` + name + `\) == (\d+)`).FindSubmatch(src)
 		if m == nil {
@@ -56,6 +57,27 @@ func TestSharedProductWireMatchesBPF(t *testing.T) {
 	}
 	if !regexp.MustCompile(`__u32 slot, reserved;\s+__u64 scope, generation;\s+\};\s+_Static_assert\(sizeof\(struct opaque_real_route_drop_request\)`).Match(src) {
 		t.Error("opaque_real_route_drop_request layout changed")
+	}
+	// Live class change: the publish request's flags follow bank and its
+	// taint token follows the metadata; the census request is {cgroup;
+	// slot, incarnation} in, the K3 cell and the counts out.
+	for _, layout := range []string{
+		`__u32 slot, execution_class, object_slot, init_tgid, bank, flags;\s+struct se_snapshot_metadata metadata;\s+__u64 taint_sequence;\s+\};`,
+		`#define OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE 1U\n`,
+		`#define OPAQUE_REAL_CMD_TAINTED 10\n`,
+		`struct opaque_real_cmd_header header;\s+__u64 cgroup;\s+__u32 slot, incarnation;\s+/\* Out\. \*/\s+__u64 taint_sequence, sticky;\s+__u32 stamped, iterated, untracked, tainted, quarantined, unreadable;\s+\};`,
+	} {
+		if !regexp.MustCompile(layout).Match(src) {
+			t.Errorf("class-change wire changed: %q", layout)
+		}
+	}
+	if sharedPublishFlagsOffset != 56+5*4 || sharedPublishTokenOffset != 80+sharedSnapshotMetadataBytes || sharedProductPublishFlagClassChange != 1 || sharedProductTainted != 10 {
+		t.Errorf("publish flags at %d, token at %d (metadata %d B)", sharedPublishFlagsOffset, sharedPublishTokenOffset, sharedSnapshotMetadataBytes)
+	}
+	census := sharedProductCensusBody(3, 7, 0x1122334455667788)
+	if len(census)+sharedProductHeaderBytes != sharedProductCensusRequestBytes || binary.LittleEndian.Uint64(census) != 0x1122334455667788 ||
+		binary.LittleEndian.Uint32(census[8:]) != 3 || binary.LittleEndian.Uint32(census[12:]) != 7 {
+		t.Errorf("census body %x", census)
 	}
 	body := sharedProductAdoptBody(0x1122334455667788, 1, 4242)
 	if len(body)+sharedProductHeaderBytes != sharedProductAdoptRequestBytes ||

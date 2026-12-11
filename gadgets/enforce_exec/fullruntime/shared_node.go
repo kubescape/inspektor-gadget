@@ -221,6 +221,15 @@ type SharedBindingPolicy struct {
 	Container                       string
 	// ExecMap is the binding's executable-mapping gate (off by default).
 	ExecMap SharedExecMap
+	// AllowClassChange lets this revision change the live route's
+	// execution class (Audit <-> Strict) when the node advertises it
+	// (NodeEnforcer.SupportsClassChange); otherwise, or without it, a class
+	// change is refused (ErrSharedClassChange). Strict -> Audit commits once
+	// the route drains (ErrSharedRevisionDraining while it does not, within
+	// the drain timeout). Audit -> Strict additionally passes the census
+	// Publish runs before the commit (ErrSharedClassChangeTainted). It has
+	// no effect on a first publication or a same-class revision.
+	AllowClassChange bool
 	// program is the compiled Source (set by BindingSession.Publish), the
 	// source of the root epoch; object is its scope-neutral shared object
 	// (fullpolicy.CompileSharedPolicy: no generation, container or epoch),

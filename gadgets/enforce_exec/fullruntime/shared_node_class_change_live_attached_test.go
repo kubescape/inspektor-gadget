@@ -1,0 +1,211 @@
+// Copyright 2026 The Inspektor Gadget authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build enforce_exec_shared_qualification
+
+package fullruntime
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/inspektor-gadget/inspektor-gadget/gadgets/enforce_exec/fullpolicy"
+)
+
+// The live class change on the kernel (README "Live mode switch: kernel
+// contract"), isolated exact-kernel VM only. They need an object with the
+// K1-K3 kernel side (one carrying se_k3_routes and opaque_real_route_census,
+// for example an amd64 g19pkg128 built from this branch) in the M4
+// environment (IG_SHARED_M4_OBJECT, IG_SHARED_M4_CGROUP_ROOT,
+// IG_SHARED_M4_HANDLER_SYMBOL). On a pinned (pre-K3) object they fail:
+// the node does not advertise the class change.
+
+func sharedClassChangeStart(t *testing.T) *sharedM4Env {
+	t.Helper()
+	e := sharedM4Start(t)
+	if !e.node.SupportsClassChange() {
+		t.Fatal("IG_SHARED_M4_OBJECT does not advertise the class change (no se_k3_routes / opaque_real_route_census)")
+	}
+	return e
+}
+
+func sharedClassChangePolicy(name string, mode fullpolicy.Mode) SharedBindingPolicy {
+	return SharedBindingPolicy{Source: sharedM4Policy(name, "1", mode, fullpolicy.Deny), Container: name, AllowClassChange: true}
+}
+
+// TestSharedNodeClassChangeLiveAttached: a Strict route switches to Audit
+// and back on the running container, without a new binding. The census of
+// the real cgroup counts the adopted init (iterated, tracked, not tainted)
+// and is eligible before the Audit -> Strict commit; the verdicts follow
+// the committed class; slot, scope and incarnation are kept.
+func TestSharedNodeClassChangeLiveAttached(t *testing.T) {
+	e := sharedClassChangeStart(t)
+	init := startSharedPipeInit(t, e.cgroup("live"), "ig15-g019-m4-live-init")
+	s := e.bind(init)
+	if _, err := s.Publish(e.ctx, sharedClassChangePolicy("live", fullpolicy.Enforce)); err != nil {
+		t.Fatalf("publish Strict (adoption): %v", err)
+	}
+	slot := s.Inspect().RouteSlot
+	sharedM4RequireAdopted(t, e.gc, slot)
+	strict := mustRoute(t, e.pub, slot)
+	smoke := func(step, want string) {
+		t.Helper()
+		var verdict string
+		sharedM4RequireCountedE(t, e.gc, step, e.cmd, func() error {
+			var err error
+			verdict, err = init.smokeE(e.ctx)
+			return err
+		})
+		if verdict != want {
+			t.Fatalf("%s verdicts %q, want %q", step, verdict, want)
+		}
+	}
+	smoke("Strict", "r0=0 r1000=126")
+
+	audit, err := s.Publish(e.ctx, sharedClassChangePolicy("live", fullpolicy.Audit))
+	if err != nil {
+		t.Fatalf("Strict -> Audit: %v", err)
+	}
+	if audit.Class != sharedClassAudit || audit.Scope != strict.Scope || audit.Incarnation != strict.Incarnation || audit.Generation != strict.Generation+1 {
+		t.Fatalf("Strict -> Audit route %+v from %+v", audit, strict)
+	}
+	if st := s.Inspect(); st.Fault != nil || st.RouteSlot != slot {
+		t.Fatalf("binding after Strict -> Audit: %+v", st)
+	}
+
+	// No exec under Audit yet: the census sees the adopted init, tracked
+	// and clean.
+	eligibility, err := s.ClassChangeEligibility(e.ctx)
+	if err != nil || !eligibility.Eligible || eligibility.Census.Iterated == 0 || eligibility.Census.Untracked != 0 || eligibility.LastRefusal != nil {
+		t.Fatalf("eligibility of the clean Audit route: %+v %v", eligibility, err)
+	}
+	back, err := s.Publish(e.ctx, sharedClassChangePolicy("live", fullpolicy.Enforce))
+	if err != nil {
+		t.Fatalf("Audit -> Strict: %v", err)
+	}
+	if back.Class != sharedClassStrict || back.Incarnation != strict.Incarnation || back.Generation != audit.Generation+1 {
+		t.Fatalf("Audit -> Strict route %+v", back)
+	}
+	smoke("Strict again", "r0=0 r1000=126")
+}
+
+// TestSharedNodeClassChangeTaintedAttached: under Audit the init runs an
+// exec the policy would deny (the r1000 smoke): its TASK is tainted. The
+// census counts it, ClassChangeEligibility is not eligible, and the
+// Audit -> Strict publish is refused with ErrSharedClassChangeTainted (the
+// counts in a *SharedClassChangeTaintedError), last-good Audit kept; the
+// refusal is the eligibility's LastRefusal.
+func TestSharedNodeClassChangeTaintedAttached(t *testing.T) {
+	e := sharedClassChangeStart(t)
+	init := startSharedPipeInit(t, e.cgroup("taint"), "ig15-g019-m4-taint-init")
+	s := e.bind(init)
+	if _, err := s.Publish(e.ctx, sharedClassChangePolicy("taint", fullpolicy.Audit)); err != nil {
+		t.Fatalf("publish Audit (adoption): %v", err)
+	}
+	slot := s.Inspect().RouteSlot
+	sharedM4RequireAdopted(t, e.gc, slot)
+	if _, err := init.smokeE(e.ctx); err != nil {
+		t.Fatalf("Audit smoke (a would-deny exec): %v", err)
+	}
+	eligibility, err := s.ClassChangeEligibility(e.ctx)
+	if err != nil || eligibility.Eligible || eligibility.Census.Tainted == 0 {
+		t.Fatalf("eligibility after a would-deny exec: %+v %v", eligibility, err)
+	}
+	last := mustRoute(t, e.pub, slot)
+	_, err = s.Publish(e.ctx, sharedClassChangePolicy("taint", fullpolicy.Enforce))
+	var tainted *SharedClassChangeTaintedError
+	if !errors.Is(err, ErrSharedClassChangeTainted) || !errors.As(err, &tainted) || tainted.Census.Tainted == 0 {
+		t.Fatalf("Audit -> Strict after a would-deny exec: %v", err)
+	}
+	if have := mustRoute(t, e.pub, slot); have != last {
+		t.Fatalf("route after the refusal %+v, last-good %+v", have, last)
+	}
+	if st := s.Inspect(); st.Fault != nil {
+		t.Fatalf("binding after the refusal: %+v", st)
+	}
+	again, err := s.ClassChangeEligibility(e.ctx)
+	if err != nil || !errors.Is(again.LastRefusal, ErrSharedClassChangeTainted) {
+		t.Fatalf("eligibility after the refusal: %+v %v", again, err)
+	}
+}
+
+// TestSharedNodeClassChangeDrainAttached: a child of the adopted init is
+// stopped inside its exec (PTRACE_O_TRACEEXEC), holding the route. The
+// Strict -> Audit publish waits up to the drain timeout and is refused
+// retryably (ErrSharedRevisionDraining), last-good Strict kept; after the
+// tracee is detached the same publish commits.
+func TestSharedNodeClassChangeDrainAttached(t *testing.T) {
+	e := sharedM4StartWith(t, func(c *SharedNodeConfig) { c.RevisionDrainTimeout = 2 * time.Second })
+	if !e.node.SupportsClassChange() {
+		t.Fatal("IG_SHARED_M4_OBJECT does not advertise the class change")
+	}
+	init := startSharedPipeInit(t, e.cgroup("drain"), "ig15-g019-m4-ccdrain-init")
+	s := e.bind(init)
+	if _, err := s.Publish(e.ctx, sharedClassChangePolicy("ccdrain", fullpolicy.Enforce)); err != nil {
+		t.Fatalf("publish Strict (adoption): %v", err)
+	}
+	slot := s.Inspect().RouteSlot
+	sharedM4RequireAdopted(t, e.gc, slot)
+
+	fifo := filepath.Join(t.TempDir(), "tracee")
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, code, err := init.run(e.ctx, "(read l < "+fifo+"; exec /bin/true) >/dev/null 2>&1 & echo $!")
+	pid, perr := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || code != 0 || perr != nil {
+		t.Fatalf("start tracee: %q %d %v %v", out, code, err, perr)
+	}
+	tracer := newSharedTracer()
+	defer tracer.close()
+	if err := tracer.run(func() error {
+		_, _, errno := unix.Syscall6(unix.SYS_PTRACE, unix.PTRACE_SEIZE, uintptr(pid), 0, unix.PTRACE_O_TRACEEXEC, 0, 0)
+		if errno != 0 {
+			return errno
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("PTRACE_SEIZE %d: %v", pid, err)
+	}
+	w, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.WriteString("go\n")
+	_ = w.Close()
+	if err := tracer.run(func() error {
+		var status unix.WaitStatus
+		if _, err := unix.Wait4(pid, &status, unix.WALL, nil); err != nil {
+			return err
+		}
+		if !status.Stopped() || status.TrapCause() != unix.PTRACE_EVENT_EXEC {
+			return errors.New("tracee did not stop at its exec event: " + strconv.Itoa(int(status)))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("wait for the exec stop: %v", err)
+	}
+
+	last := mustRoute(t, e.pub, slot)
+	_, err = s.Publish(e.ctx, sharedClassChangePolicy("ccdrain", fullpolicy.Audit))
+	if !errors.Is(err, ErrSharedRevisionDraining) || !errors.Is(err, ErrSharedRetryableRefusal) {
+		t.Fatalf("Strict -> Audit while an exec holds the route: %v", err)
+	}
+	if have := mustRoute(t, e.pub, slot); have != last {
+		t.Fatalf("route after the drain refusal %+v, last-good %+v", have, last)
+	}
+	if err := tracer.run(func() error { return unix.PtraceDetach(pid) }); err != nil {
+		t.Fatalf("PTRACE_DETACH: %v", err)
+	}
+	state, err := s.Publish(e.ctx, sharedClassChangePolicy("ccdrain", fullpolicy.Audit))
+	if err != nil || state.Class != sharedClassAudit {
+		t.Fatalf("Strict -> Audit after the exec completed: %+v %v", state, err)
+	}
+}

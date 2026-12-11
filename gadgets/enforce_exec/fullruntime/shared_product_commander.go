@@ -87,6 +87,12 @@ type productCommander struct {
 	starvedSince         map[uint32]time.Time
 	revisionStatus       map[uint32]*SharedRevisionStatus
 
+	// classChange: the object carries the live class change (K1-K3, the
+	// census command; SharedClassChangeAnnotation). classRefusals keeps each
+	// slot's last class-change refusal (ClassChangeEligibility).
+	classChange   bool
+	classRefusals sharedClassRefusals
+
 	// image is the G020 image index (shared_product_image.go); nil: every
 	// publication carries no image (handle 0).
 	image *productImageIndex
@@ -209,6 +215,10 @@ type sharedPublishFields struct {
 	imageDev    uint32
 	// execMap: se_snapshot_metadata.exec_map_flags (sharedExecMapFlags).
 	execMap uint32
+	// flags: OPAQUE_REAL_PUBLISH_F_* (a class change); token: the K3 taint
+	// sequence of the census an Audit -> Strict class change was decided on.
+	flags uint32
+	token uint64
 }
 
 func sharedProductPublishBody(f sharedPublishFields) ([]byte, error) {
@@ -223,6 +233,11 @@ func sharedProductPublishBody(f sharedPublishFields) ([]byte, error) {
 	for i, v := range []uint32{f.slot, f.class, f.object, f.init.TGID, f.bank} {
 		le.PutUint32(b[56+4*i:], v)
 	}
+	if f.flags&^sharedProductPublishFlagClassChange != 0 || (f.token != 0 && f.flags == 0) {
+		return nil, fmt.Errorf("publish flags %#x with taint token %d", f.flags, f.token)
+	}
+	le.PutUint32(b[sharedPublishFlagsOffset:], f.flags)
+	le.PutUint64(b[sharedPublishTokenOffset:], f.token)
 	if (f.imageHandle == 0) != (f.imageDev == 0) || f.imageDev>>sharedKernelMinorBits != 0 {
 		return nil, fmt.Errorf("image handle %d with overlay dev %#x", f.imageHandle, f.imageDev)
 	}
@@ -581,6 +596,31 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 	if err != nil {
 		return 0, err
 	}
+	// Live class change: only when the caller asked for it (compileLocked
+	// also requires the capability) and the object carries it. Otherwise a
+	// class-changing revision goes out without the flag and the kernel
+	// refuses it as before (ErrSharedClassChange).
+	var flags uint32
+	var token uint64
+	var census SharedClassChangeCensus
+	classChange := c.classChange && policy.AllowClassChange && route.State.Class != compiled.Class &&
+		(route.State.Class == sharedClassAudit || route.State.Class == sharedClassStrict)
+	if classChange {
+		flags = sharedProductPublishFlagClassChange
+		if compiled.Class == sharedClassStrict {
+			// Audit -> Strict: the authoritative census, before anything is
+			// staged; its taint sequence is the commit's token.
+			if census, err = c.census(ctx, slot, cgroup); err != nil {
+				return 0, fmt.Errorf("revise slot %d: class-change census: %w", slot, err)
+			}
+			if !census.Eligible() {
+				refusal := &SharedClassChangeTaintedError{Slot: slot, Census: census}
+				c.classRefusals.set(slot, record.scope, refusal)
+				return 0, refusal
+			}
+			token = census.TaintSequence
+		}
+	}
 	// G020: a revision keeps the binding's image set (no refresh: the
 	// container's rootfs is immutable for its lifetime); both records
 	// reference it during the grace period. The mapping gate's flags are
@@ -609,7 +649,7 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 	body, err := sharedProductPublishBody(sharedPublishFields{
 		cgroup: cgroup, scope: record.scope, generationExpected: route.State.Generation, objectGeneration: generation,
 		initRole: compiled.RootRole, slot: slot, class: compiled.Class, object: object, bank: slot, policy: compiled, container: policy.Container,
-		imageHandle: imageHandle, imageDev: imageDev, execMap: execMap,
+		imageHandle: imageHandle, imageDev: imageDev, execMap: execMap, flags: flags, token: token,
 	})
 	if err != nil {
 		c.discard(context.WithoutCancel(ctx), object)
@@ -620,10 +660,19 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 	// soon as they are gone), bounded by the drain timeout; on timeout the
 	// staged object is discarded and the slot reported Degraded.
 	deadline := c.clock().Add(c.drainTimeout())
+	backoff := sharedDrainBackoffMin
 	for {
 		code, err := c.control.run(ctx, "opaque_real_route_publish", body)
 		if err == nil && code == sharedProductOK {
 			break
+		}
+		if err == nil && code == sharedProductTainted && classChange && compiled.Class == sharedClassStrict {
+			// The commit's K3 check: the taint sequence moved after the
+			// census, or the cell is stale. Nothing was committed.
+			c.discard(context.WithoutCancel(ctx), object)
+			refusal := &SharedClassChangeTaintedError{Slot: slot, Census: census, Kernel: true}
+			c.classRefusals.set(slot, record.scope, refusal)
+			return code, refusal
 		}
 		if err == nil && code == sharedProductRetry {
 			if _, _, _, held, rerr := c.retiring(slot); rerr == nil && held {
@@ -638,11 +687,35 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 				if drained {
 					c.reportRevision(SharedRevisionStatus{Reason: RevisionDrainTimeout, Slot: slot})
 				}
+				if classChange {
+					c.classRefusals.set(slot, record.scope, ErrSharedRevisionDraining)
+				}
 				return code, ErrSharedRevisionDraining
+			}
+			if classChange {
+				// K1 drain-then-flip: the route still has holders (an
+				// exec or fork in flight). Retried with the drain backoff
+				// up to the drain timeout; then refused retryably, with
+				// the last-good route kept.
+				if c.clock().Before(deadline) {
+					if werr := c.wait(ctx, backoff); werr != nil {
+						c.discard(context.WithoutCancel(ctx), object)
+						return code, werr
+					}
+					backoff = min(2*backoff, sharedDrainBackoffMax)
+					continue
+				}
+				c.discard(context.WithoutCancel(ctx), object)
+				refusal := fmt.Errorf("class change of route slot %d: the route did not drain within %s: %w", slot, c.drainTimeout(), ErrSharedRevisionDraining)
+				c.classRefusals.set(slot, record.scope, refusal)
+				return code, refusal
 			}
 		}
 		c.discard(context.WithoutCancel(ctx), object)
 		return code, err
+	}
+	if classChange {
+		c.classRefusals.set(slot, record.scope, nil)
 	}
 	c.clearRevision(slot, true)
 	code := uint32(sharedProductOK)

@@ -65,9 +65,20 @@ func sharedImageMetadata(elf []byte, profile SharedProfile, overlays ...[]byte) 
 			return nil, fmt.Errorf("candidate metadata %d: %w", k, err)
 		}
 	}
-	merged, err = sharedPackagingForObject(merged, sharedObjectShapeOf(spec))
+	shape := sharedObjectShapeOf(spec)
+	merged, err = sharedPackagingForObject(merged, shape)
 	if err != nil {
 		return nil, err
+	}
+	// The live class change (K1-K3): advertised exactly when the object
+	// carries its map and census command. Objects without them get the
+	// same metadata as before.
+	classChange, err := sharedClassChangeShape(shape)
+	if err != nil {
+		return nil, err
+	}
+	if classChange != "" {
+		merged.Set("annotations."+SharedClassChangeAnnotation, classChange)
 	}
 	for key, value := range sharedGeometryAnnotations(profile) {
 		merged.Set(key, value)

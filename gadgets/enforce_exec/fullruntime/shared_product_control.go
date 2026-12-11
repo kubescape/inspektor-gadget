@@ -433,6 +433,32 @@ func (c *sharedProductControl) run(ctx context.Context, name string, body []byte
 	return code, err
 }
 
+// runOut is run for a command that writes its reply into its request
+// context (the census): it returns the context as the program left it.
+func (c *sharedProductControl) runOut(ctx context.Context, name string, body []byte) (uint32, []byte, error) {
+	if c == nil || c.thread == nil {
+		return 0, nil, ErrSharedNativeUnavailable
+	}
+	program := c.programs[name]
+	if program == nil {
+		return 0, nil, fmt.Errorf("shared product command %s unavailable", name)
+	}
+	var code uint32
+	var out []byte
+	err := c.thread.do(ctx, func() error {
+		if c.sequence >= ^uint64(0)-1 {
+			return fmt.Errorf("shared product command sequence exhausted")
+		}
+		c.sequence++
+		request := sharedProductRequest(c.config, c.sequence, body)
+		out = make([]byte, len(request))
+		var err error
+		code, err = program.Run(&ebpf.RunOptions{Context: request, ContextOut: out})
+		return err
+	})
+	return code, out, err
+}
+
 // sharedProductRequest encodes struct opaque_real_cmd_header followed by the
 // command body (little-endian, the BPF layout).
 func sharedProductRequest(config sharedNodeWire, sequence uint64, body []byte) []byte {
