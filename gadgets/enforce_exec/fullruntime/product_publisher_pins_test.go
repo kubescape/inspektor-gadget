@@ -57,7 +57,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"\t\t    !b->records[0].phase && !b->records[1].phase &&"},
 		{"revision keeps the root epoch", product, "__u64 active_epoch = b->records[b->active_record & 1]\n\t\t\t\t\t     .metadata.root_epochs[0];\n" +
 			"\t\tif (active_uid != request_uid ||\n\t\t    active_epoch != request_epoch ||\n" +
-			"\t\t    route->execution_class != r->execution_class) {"},
+			"\t\t    se_route_revision_class(class_change,\n\t\t\t\t\t    route->execution_class,\n\t\t\t\t\t    r->execution_class) < 0) {"},
 		// pub-load: a load through ctx+offsetof(metadata) is refused
 		// ("dereference of modified ctx ptr"): every metadata copy and the
 		// revision's identity reads are fixed-offset loads on a fresh copy
@@ -411,7 +411,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"\tif (!real_owner_root_role_matches(r->object_slot, r->object_generation,\n" +
 			"\t\t\t\t\t  request_uid, r->init_role,\n\t\t\t\t\t  r->execution_class)) {\n" +
 			"\t\tcode = OPAQUE_REAL_CMD_REFUSED;\n\t\tgoto undo;\n\t}",
-		"(!first && s->execution_class != route->execution_class) ||",
+		"(!first && se_route_revision_class(class_change,\n\t\t\t\t\t       route->execution_class,\n\t\t\t\t\t       s->execution_class) < 0) ||",
 		"static __always_inline __u32 real_owner_record(__u32 record)\n{\n" +
 			"\tasm volatile(\"\" : \"+r\"(record));\n\treturn record & 1;\n}",
 	} {
@@ -424,13 +424,36 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	}
 	for _, pin := range []string{
 		"if (record >= 2)\n\t\treturn OPAQUE_REAL_CMD_INVARIANT;\n\trecord = real_owner_record(record);",
-		"route->execution_class != r->execution_class) {",
+		"route->execution_class,\n\t\t\t\t\t    r->execution_class) < 0) {",
 		"bpf_spin_lock(&state->lock);\n\tint role_kept = state->init_role == r->init_role;\n" +
 			"\tbpf_spin_unlock(&state->lock);\n\tif (!role_kept)\n\t\treturn OPAQUE_REAL_CMD_REFUSED;",
 		"if (a->phase == SE_ROUTE_ACTIVE && a->adopting == 1 &&\n\t    a->active_record < 2 &&",
 	} {
 		if !strings.Contains(product, squashSpace(pin)) {
 			t.Errorf("M1 follow-up pin missing: %q", pin)
+		}
+	}
+	// Live mode switch K1: only a flagged revision may change the class;
+	// its commit drains first (no holder at all, under the route lock),
+	// then the K3 taint hook (a stub until K3); the first publication
+	// never passes the flag; the request is 528 bytes with flags and the
+	// K3 token checked at the entry.
+	for _, pin := range []string{
+		"__u32 class_change = r->flags & OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE;",
+		"if (!first && se_route_revision_class(class_change,\n\t\t\t\t\t      route->execution_class,\n\t\t\t\t\t      s->execution_class) > 0) {\n" +
+			"\t\t/* K1 drain-then-flip: no holder may straddle the flip. */\n" +
+			"\t\tif (!se_route_class_change_drained_locked(route, b))\n\t\t\treturn OPAQUE_REAL_CMD_RETRY;\n" +
+			"\t\t/* K3 hook: Audit -> Strict refuses a tainted route. */\n" +
+			"\t\tif (s->execution_class == 2 &&\n\t\t    real_owner_class_change_tainted_locked(route, r))\n" +
+			"\t\t\treturn OPAQUE_REAL_CMD_TAINTED;\n\t}\n\tcell->scope = route->scope;",
+		"real_owner_commit_locked(route, b, record, serial, cell,\n\t\t\t\t\t\tr, 1, 0) :",
+		"real_owner_commit_locked(route, b, record, serial, cell,\n\t\t\t\t\t\tr, 0, class_change) :",
+		"if ((r->flags & ~OPAQUE_REAL_PUBLISH_F_KNOWN) ||\n\t    (r->flags && !r->generation_expected) ||\n" +
+			"\t    (r->taint_sequence &&\n\t     !(r->flags & OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE)) ||",
+		"#define OPAQUE_REAL_CMD_TAINTED 10",
+	} {
+		if strings.Count(product, squashSpace(pin)) != 1 {
+			t.Errorf("K1 class-change pin missing or duplicated: %q", pin)
 		}
 	}
 	// The verifier refused route_publish when a spilled u32 record index came

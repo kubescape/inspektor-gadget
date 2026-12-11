@@ -24,8 +24,12 @@ const (
 	sharedStageRetire   = 5
 	sharedStageReclaim  = 6
 
-	sharedProductStageRequestBytes   = 352 // struct opaque_real_policy_stage_request
-	sharedProductPublishRequestBytes = 520 // struct opaque_real_route_publish_request
+	sharedProductStageRequestBytes = 352 // struct opaque_real_policy_stage_request
+	// struct opaque_real_route_publish_request: 528 since the live mode
+	// switch's taint_sequence (K3) was appended; flags (the former reserved
+	// word) and the token stay zero here. Objects of the 520-byte wire accept
+	// the longer context; a 520-byte request is refused by the new objects.
+	sharedProductPublishRequestBytes = 528
 	sharedProductObjectBytes         = 80  // struct se_shared_object (lock, se_object)
 	sharedSnapshotMetadataBytes      = 416 // struct se_snapshot_metadata
 )

@@ -188,6 +188,44 @@ se_route_commit_preflight_locked(struct se_route_anchor *a,
 	return se_binding_commit_preflight_locked(
 		b, record, serial, b->generation, b->admission_serial);
 }
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* Live mode switch K1: a revision's class against the route's. 0 the same
+ * class (an ordinary revision, with or without the request's class-change
+ * flag: a retry after a committed flip is not an error); 1 another class
+ * with the flag (the commit must also drain: se_route_class_change_drained_
+ * locked); -1 another class without the flag (refused exactly as before
+ * the flag existed). Pure. */
+static __attribute__((always_inline)) inline int
+se_route_revision_class(__u32 class_change, __u32 route_class,
+			__u32 request_class)
+{
+	if (route_class == request_class)
+		return 0;
+	return class_change ? 1 : -1;
+}
+/* Live mode switch K1 (drain-then-flip): a commit that changes the route's
+ * execution class must find the route with no holder at all, not only the
+ * candidate record free (se_route_commit_preflight_locked): every claim,
+ * pin and reader validates against the anchor-level class, so none may
+ * straddle the flip. Under the route lock, in addition to that preflight:
+ * the route ACTIVE and not adopting; no early claim and no source pin on
+ * the route (the totals cover both records); no reader of either record;
+ * no RETIRING record in the binding or in the anchor's per-record mirrors;
+ * no unresolved source. 1 drained, 0 busy (the caller's retryable code). */
+static __attribute__((always_inline)) inline int
+se_route_class_change_drained_locked(const struct se_route_anchor *a,
+				     const struct se_binding_snapshots *b)
+{
+	return a->phase == SE_ROUTE_ACTIVE && !a->adopting &&
+	       !a->early_claims && !a->source_pins &&
+	       !a->unresolved_sources && !b->records[0].claims &&
+	       !b->records[1].claims &&
+	       b->records[0].phase != SE_SNAPSHOT_RETIRING &&
+	       b->records[1].phase != SE_SNAPSHOT_RETIRING &&
+	       a->rec[0].phase != SE_SNAPSHOT_RETIRING &&
+	       a->rec[1].phase != SE_SNAPSHOT_RETIRING;
+}
+#endif
 /* Infallible SAME-lock continuation of the above preflight, after all
  * prevalidated accepted-epoch stores. No reference-count transfer. */
 static __attribute__((always_inline)) inline void

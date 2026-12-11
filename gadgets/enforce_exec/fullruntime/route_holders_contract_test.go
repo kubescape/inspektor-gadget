@@ -17,13 +17,18 @@ import (
 // refused while it is held, the ticket RELEASE refused while a reader of
 // the RETIRING record reads, a reused record's copied claim refused, a
 // source pin on the RETIRING record (pinned re-claim allowed, identity
-// re-claim refused) and saturation, at -O0 and -O2.
+// re-claim refused), saturation, and the live mode switch's class-change
+// commit (K1: the flagless refusal, the drain per holder kind and its
+// backstops), at -O0 and -O2.
 func TestRouteHoldersContract(t *testing.T) {
 	cc, err := exec.LookPath("cc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	scenarios := []string{"commit-while-held", "drop-and-third-revision", "reader-holds-retiring", "reused-record-refused", "source-pin-on-retiring", "saturation"}
+	scenarios := []string{"commit-while-held", "drop-and-third-revision", "reader-holds-retiring", "reused-record-refused", "source-pin-on-retiring", "saturation",
+		"class-change-flagless", "class-change-drained", "class-change-busy-early-claim",
+		"class-change-busy-source-pin", "class-change-busy-reader", "class-change-drain-backstops",
+		"class-change-verdict"}
 	for _, optimization := range []string{"-O0", "-O2"} {
 		t.Run(optimization, func(t *testing.T) {
 			binary := filepath.Join(t.TempDir(), "route-holders")

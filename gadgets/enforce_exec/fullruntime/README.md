@@ -648,7 +648,9 @@ Every host must follow these rules; the node enforces them by refusal.
   reason; coverage needs a new container (a new cgroup).
 - **The mode is fixed per binding.** A revision that changes Audit to
   Strict or back is refused with `ErrSharedClassChange`. Changing the mode
-  needs a new container; never switch a running container's mode.
+  needs a new container; never switch a running container's mode. (The
+  product objects carry the kernel side of a live switch, "Live mode
+  switch: kernel contract" below, but the Go API never requests it yet.)
 - **Strict needs the host pid and time namespaces.** Unless the agent runs
   in the initial pid and time namespaces, Strict publication is refused and
   product `Ready` reports NotReady ("strict publication refused").
@@ -1191,12 +1193,37 @@ User-approved G025 capacity thresholds:
     cross-generation qualified. `BirthParkHealth`, `Ready` and `Inspect`:
     a latched park is a sticky Degraded fault; a stale park or a failed
     take is Degraded for 60 s (`FailClosedRateDegradedWindow`).
-- **Live mode switch: kernel contract** (K2, addition B;
-  product-publisher objects; host contracts
+- **Live mode switch: kernel contract** (K1, K2, addition B; K3 interface
+  only; product-publisher objects; host contracts
+  `testdata/route_holders_contract.c` (`class-change-*`),
   `testdata/birth_park_contract.c` (`class-change`) and
   `testdata/opaque_exec_capsule_task_storage_contract.c`
   (`frozen-class-change`, `fault-claim-identity`)). Drain-then-flip: the
   class stays anchor-level and changes only when nothing holds the route.
+  - Wire: `opaque_real_route_publish_request` is 528 B. The former
+    `reserved` word is `flags`; bit `OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE`
+    asks for a class change. The appended `taint_sequence` is K3's census
+    token, zero unless the flag is set and not read yet. The entry refuses
+    (1) an unknown flag bit, the flag on a first publication, and a token
+    without the flag. A syscall program refuses a context shorter than the
+    highest offset it reads, so a 520-byte sender fails every publish on
+    these objects (fail closed); the Go encoder sends 528 bytes, which the
+    520-byte objects still accept. Go and the objects ship together.
+  - K1: without the flag a revision to the other class is refused (2)
+    exactly as before. With the flag and the same class the request is an
+    ordinary revision (no drain), so a retry after a committed flip is not
+    an error. With the flag and the other class the revision skips only the
+    class refusal (the UID, root role and root epoch refusals stay), and
+    its commit additionally requires, under the route lock
+    (`se_route_class_change_drained_locked`): the route ACTIVE and not
+    adopting, no early claim and no source pin on the route, no reader of
+    either record, no RETIRING record, no unresolved source. A busy route
+    is 1 (retryable: the agent's `RevisionDrainTimeout` loop and
+    `ErrSharedRevisionDraining`). The commit copies the new class into the
+    anchor; the old record has no holder and is dropped at once. Toward
+    Strict the K3 taint check runs next (`real_owner_class_change_tainted_
+    locked`, a stub that never refuses yet; its code is
+    `OPAQUE_REAL_CMD_TAINTED`, 10, not retryable).
   - K2: see gap 2 above; it covers the fork and the first-exec
     qualification (`real_owner_birth_qualify`).
   - Addition B: an exec whose first admission froze its class without a
@@ -1919,4 +1946,7 @@ that means a new container bound with the new class.
 `IG_SHARED_M4_HANDLER_SYMBOL`) asserts the refusal on the isolated VM. It
 checks both the Go path and the kernel path. After each refusal it checks
 last-good, that no policy object leaks, that the witness is unchanged, and
-that a same-class revision commits.
+that a same-class revision commits. The kernel side of a live switch
+exists (a flagged revision, "Live mode switch: kernel contract"), but
+`BindingSession.Publish` and the product publisher never set the flag, so
+this refusal is unchanged for every host.

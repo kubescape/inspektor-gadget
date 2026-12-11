@@ -53,15 +53,20 @@ static void reset(void)
 	assert(!se_route_open_locked(&a, CGROUP, SCOPE, 0));
 	bpf_spin_unlock(&a.lock);
 }
-/* Stage object o into record and commit it (first publication or
- * revision). 0 committed, -1 refused (nothing changed but the candidate,
- * which is aborted). */
-static int publish(__u32 record, __u32 o)
+/* Stage object o into record with class cls and commit it (first
+ * publication or revision), as real_owner_commit_locked does: a revision's
+ * class verdict (se_route_revision_class: a flagless class change is
+ * refused), the preflight, then for a class change the drain
+ * (se_route_class_change_drained_locked). 0 committed, -1 refused, 1 busy
+ * (a class change with holders); on -1 and 1 nothing changed but the
+ * candidate, which is aborted. */
+static int publish_class(__u32 record, __u32 o, __u32 cls,
+			 __u32 class_change)
 {
 	struct se_pin_ticket h = { .object_slot = o,
 				   .object_generation =
 					   objects[o].state.generation };
-	if (se_snapshot_prepare_locked(&b.state, record, &h, 1, 2))
+	if (se_snapshot_prepare_locked(&b.state, record, &h, 1, cls))
 		return -1;
 	struct se_ticket_request r = { .scope = SCOPE,
 				       .serial = b.state.records[record].serial,
@@ -72,9 +77,21 @@ static int publish(__u32 record, __u32 o)
 				  &receipt));
 	assert(!se_snapshot_prepared_locked(&b.state.records[record]));
 	bpf_spin_lock(&a.lock);
-	int refused = se_route_commit_preflight_locked(
-		&a, &b.state, record, b.state.records[record].serial,
-		a.admission_serial);
+	int change = a.phase == SE_ROUTE_ACTIVE ?
+			     se_route_revision_class(class_change,
+						     a.execution_class, cls) :
+			     0;
+	int refused = change < 0 ||
+		      se_route_commit_preflight_locked(
+			      &a, &b.state, record,
+			      b.state.records[record].serial,
+			      a.admission_serial) ?
+			      -1 :
+		      change > 0 &&
+				      !se_route_class_change_drained_locked(
+					      &a, &b.state) ?
+			      1 :
+			      0;
 	if (!refused)
 		se_route_commit_publish_locked(&a, &b.state, record);
 	bpf_spin_unlock(&a.lock);
@@ -86,7 +103,11 @@ static int publish(__u32 record, __u32 o)
 					  &r, &receipt));
 		assert(!se_snapshot_reclaim_locked(s));
 	}
-	return refused ? -1 : 0;
+	return refused;
+}
+static int publish(__u32 record, __u32 o)
+{
+	return publish_class(record, o, 2, 0) ? -1 : 0;
 }
 /* real_owner_snapshot_drop: 0 dropped (or FREE), 1 holders remain, -1. */
 static int drop(__u32 record)
@@ -306,6 +327,154 @@ static void saturation(void)
 	quiescent();
 }
 
+/* Live mode switch K1. Without the class-change flag a revision to the
+ * other class is refused, with or without holders, and nothing changes
+ * (today's behaviour). With the flag and the same class it is an ordinary
+ * revision: no drain, it commits past a held claim. */
+static void class_change_flagless(void)
+{
+	first();
+	assert(publish_class(1, 1, 1, 0) == -1);
+	assert(a.execution_class == 2 && a.payload_generation == 1 &&
+	       a.active_record == 0 && !b.state.records[1].phase);
+	struct se_route_claim c;
+	assert(claim(&c) == SE_ROUTE_OWNED);
+	assert(publish_class(1, 1, 1, 0) == -1);
+	assert(!publish_class(1, 1, 2, 1)); /* flag, same class */
+	assert(a.execution_class == 2 && a.payload_generation == 2 &&
+	       a.rec[0].phase == SE_SNAPSHOT_RETIRING);
+	assert(!release(&c) && !drop(0));
+	quiescent();
+}
+
+/* With the flag and no holder the flip commits: the anchor takes the new
+ * class, the old record is RETIRING with no holder and drops at once, a
+ * fresh claim stamps the new class. And back. */
+static void class_change_drained(void)
+{
+	first();
+	assert(!publish_class(1, 1, 1, 1));
+	assert(a.execution_class == 1 && a.payload_generation == 2 &&
+	       a.rec[0].phase == SE_SNAPSHOT_RETIRING);
+	assert(!drop(0));
+	struct se_route_claim c;
+	assert(claim(&c) == SE_ROUTE_OWNED && c.execution_class == 1 &&
+	       c.record == 1);
+	assert(!release(&c));
+	assert(!publish_class(0, 2, 2, 1) && a.execution_class == 2);
+	assert(!drop(1));
+	quiescent();
+}
+
+/* Addition A, one refusal per holder kind: an early claim on the ACTIVE
+ * record (the candidate preflight alone would commit past it, as
+ * class_change_flagless shows), a source pin, a reader. Busy is 1
+ * (retryable) and changes nothing; once the holder is gone the same
+ * request commits. */
+static void class_change_busy_early_claim(void)
+{
+	first();
+	struct se_route_claim c;
+	assert(claim(&c) == SE_ROUTE_OWNED && c.record == 0);
+	bpf_spin_lock(&a.lock);
+	assert(!se_route_rec_held(&a, 1)); /* the candidate is free */
+	bpf_spin_unlock(&a.lock);
+	assert(publish_class(1, 1, 1, 1) == 1);
+	assert(a.execution_class == 2 && a.payload_generation == 1);
+	assert(!release(&c));
+	assert(!publish_class(1, 1, 1, 1) && a.execution_class == 1);
+	assert(!drop(0));
+	quiescent();
+}
+static void class_change_busy_source_pin(void)
+{
+	first();
+	struct se_route_claim c;
+	assert(claim(&c) == SE_ROUTE_OWNED);
+	struct se_source_mode_owner owner = {};
+	struct se_source_mode_token token = {};
+	bpf_spin_lock(&a.lock);
+	assert(!se_route_source_pin_acquire_locked(&a, &c, 0xa0, 5, &owner,
+						   &token));
+	bpf_spin_unlock(&a.lock);
+	assert(!release(&c) && !a.early_claims && a.source_pins == 1);
+	assert(publish_class(1, 1, 1, 1) == 1);
+	assert(a.execution_class == 2 && a.payload_generation == 1);
+	bpf_spin_lock(&a.lock);
+	assert(!se_route_source_pin_release_locked(&a, &owner, &token, 0xa0,
+						   5));
+	bpf_spin_unlock(&a.lock);
+	assert(!publish_class(1, 1, 1, 1) && a.execution_class == 1);
+	assert(!drop(0));
+	quiescent();
+}
+static void class_change_busy_reader(void)
+{
+	first();
+	struct se_route_claim c;
+	assert(claim(&c) == SE_ROUTE_OWNED);
+	struct se_reader_owner owner = {};
+	struct se_reader_token token = {};
+	bpf_spin_lock(&a.lock);
+	assert(!se_route_transfer_locked(&a, &b.state, &c, 0xc0, &owner,
+					 &token));
+	bpf_spin_unlock(&a.lock);
+	assert(!a.early_claims && !a.source_pins &&
+	       b.state.records[0].claims == 1);
+	assert(publish_class(1, 1, 1, 1) == 1);
+	assert(a.execution_class == 2 && a.payload_generation == 1);
+	bpf_spin_lock(&a.lock);
+	assert(!se_reader_release_locked(&b.state, &owner, &token));
+	bpf_spin_unlock(&a.lock);
+	assert(!publish_class(1, 1, 1, 1) && a.execution_class == 1);
+	assert(!drop(0));
+	quiescent();
+}
+
+/* The drain check's own refusals: a RETIRING record (binding or anchor
+ * mirror; the publisher drops record ^ 1 first, so this is the locked
+ * backstop), an unresolved source, an adopting or non-ACTIVE route. */
+static void class_change_drain_backstops(void)
+{
+	first();
+	struct se_route_claim c;
+	assert(claim(&c) == SE_ROUTE_OWNED);
+	assert(!publish(1, 1)); /* same class, record 0 RETIRING and held */
+	assert(!release(&c));
+	bpf_spin_lock(&a.lock);
+	assert(!se_route_class_change_drained_locked(&a, &b.state));
+	b.state.records[0].phase = SE_SNAPSHOT_FREE; /* mirror alone */
+	assert(!se_route_class_change_drained_locked(&a, &b.state));
+	b.state.records[0].phase = SE_SNAPSHOT_RETIRING;
+	bpf_spin_unlock(&a.lock);
+	assert(!drop(0));
+	bpf_spin_lock(&a.lock);
+	assert(se_route_class_change_drained_locked(&a, &b.state));
+	a.unresolved_sources = 1;
+	assert(!se_route_class_change_drained_locked(&a, &b.state));
+	a.unresolved_sources = 0;
+	a.adopting = 1;
+	assert(!se_route_class_change_drained_locked(&a, &b.state));
+	a.adopting = 0;
+	a.phase = SE_ROUTE_WITHDRAWN;
+	assert(!se_route_class_change_drained_locked(&a, &b.state));
+	a.phase = SE_ROUTE_ACTIVE;
+	assert(se_route_class_change_drained_locked(&a, &b.state));
+	bpf_spin_unlock(&a.lock);
+	quiescent();
+}
+
+/* se_route_revision_class truth table. */
+static void class_change_verdict(void)
+{
+	assert(se_route_revision_class(0, 1, 1) == 0);
+	assert(se_route_revision_class(1, 2, 2) == 0);
+	assert(se_route_revision_class(0, 1, 2) == -1);
+	assert(se_route_revision_class(0, 2, 1) == -1);
+	assert(se_route_revision_class(1, 1, 2) == 1);
+	assert(se_route_revision_class(1, 2, 1) == 1);
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
@@ -319,6 +488,13 @@ int main(int argc, char **argv)
 		{ "reused-record-refused", reused_record_refused },
 		{ "source-pin-on-retiring", source_pin_on_retiring },
 		{ "saturation", saturation },
+		{ "class-change-flagless", class_change_flagless },
+		{ "class-change-drained", class_change_drained },
+		{ "class-change-busy-early-claim", class_change_busy_early_claim },
+		{ "class-change-busy-source-pin", class_change_busy_source_pin },
+		{ "class-change-busy-reader", class_change_busy_reader },
+		{ "class-change-drain-backstops", class_change_drain_backstops },
+		{ "class-change-verdict", class_change_verdict },
 	};
 	for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
 		if (strcmp(argv[1], "all") &&

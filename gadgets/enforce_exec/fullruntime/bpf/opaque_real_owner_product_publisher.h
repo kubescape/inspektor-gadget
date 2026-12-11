@@ -51,6 +51,12 @@ _Static_assert(sizeof(struct se_route_anchor) == 176,
  * route must never be published or adopted onto hooks that would not
  * enforce it. */
 #define OPAQUE_REAL_CMD_UNARMED 7
+/* Live mode switch K3 (interface only): a class-change commit toward Strict
+ * refused because the route's history is tainted (a taint sequence moved
+ * since the request's census, or a sticky uncovered event). Not retryable
+ * now; a restart is required. No path returns it yet (8 and 9 are the
+ * image codes, opaque_real_owner_product_image.h). */
+#define OPAQUE_REAL_CMD_TAINTED 10
 #define OPAQUE_REAL_CMD_INVARIANT -1
 
 struct opaque_real_cmd_header {
@@ -307,15 +313,38 @@ static __always_inline int real_owner_publish_fault(__u32 point)
  * object and one policy UID per binding, multi-policy is M8), 3 not
  * retryable (route reserved, unresolved
  * sources), 4 cgroup published before, 5 authentication, -1 invariant (an
- * undo failed: the slot needs the reaper/recycle path). */
+ * undo failed: the slot needs the reaper/recycle path).
+ *
+ * Live mode switch K1 (class change). flags (the former reserved word) bit
+ * OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE lets a revision change the route's
+ * execution class; without it a class change stays refused (2) exactly as
+ * before. The flag never changes a UID, root role or root epoch refusal.
+ * With the flag and the same class the request is an ordinary revision (no
+ * drain): a retry after a committed flip is not an error. With the flag
+ * and another class the commit also requires, under the route lock, a
+ * route with no holder at all (se_route_class_change_drained_locked): busy
+ * is 1 (retryable; userspace maps it to ErrSharedRevisionDraining). Toward
+ * Strict the K3 taint check (stub, never refuses yet) returns 10.
+ * taint_sequence carries the K3 census token: zero unless the flag is set
+ * (not read yet). The flag on a first publication, an unknown flag bit or
+ * a token without the flag is 1, as any malformed request.
+ * The request grew from 520 to 528 bytes for that token. A syscall
+ * program refuses a context shorter than its highest read offset
+ * (max_ctx_offset), so a 520-byte sender fails EVERY command on this
+ * object, not only a class change (fail closed). The Go encoder and the
+ * objects ship together; Go sends 528 bytes, which objects of the 520-byte
+ * wire still accept (a longer context is allowed). */
+#define OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE 1U
+#define OPAQUE_REAL_PUBLISH_F_KNOWN OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE
 struct opaque_real_route_publish_request {
 	struct opaque_real_cmd_header header;
 	__u64 cgroup, scope, generation_expected, object_generation,
 		init_start_ticks, init_mntns, init_role;
-	__u32 slot, execution_class, object_slot, init_tgid, bank, reserved;
+	__u32 slot, execution_class, object_slot, init_tgid, bank, flags;
 	struct se_snapshot_metadata metadata;
+	__u64 taint_sequence;
 };
-_Static_assert(sizeof(struct opaque_real_route_publish_request) == 520,
+_Static_assert(sizeof(struct opaque_real_route_publish_request) == 528,
 	       "product publish request wire");
 
 /* Request fields read from the syscall ctx with a fixed offset on the
@@ -562,13 +591,32 @@ real_owner_epoch_bind(__u64 scope, __u64 uid, __u32 bank)
 	return 1;
 }
 
+/* Live mode switch K3 (interface only). Route lock held. A class change
+ * toward Strict will be refused here (OPAQUE_REAL_CMD_TAINTED) when the
+ * route's taint sequence differs from the request's taint_sequence or its
+ * sticky uncovered counter is nonzero; both live in a per-slot map stamped
+ * with the incarnation, looked up by the caller BEFORE this lock section
+ * (never a lookup under the lock). Until K3 nothing is tainted. */
+static __always_inline int real_owner_class_change_tainted_locked(
+	const struct se_route_anchor *route,
+	const struct opaque_real_route_publish_request *r)
+{
+	(void)route;
+	(void)r;
+	return 0;
+}
+
 /* Under the route lock: the complete commit preflight, the epoch store and
  * the commit pair, with the adoption marker for a first publication.
- * 0 committed, 1 preflight refused (retryable), 3 latched. */
+ * 0 committed, 1 preflight refused (retryable; for a class change also a
+ * route with holders), 3 latched, 10 tainted (K3, not yet returned).
+ * class_change: the request's OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE (a
+ * revision only). */
 static __always_inline int real_owner_commit_locked(
 	struct se_route_anchor *route, struct se_binding_snapshots *b,
 	__u32 record, __u64 serial, struct se_epoch_cell *cell,
-	const struct opaque_real_route_publish_request *r, __u32 first)
+	const struct opaque_real_route_publish_request *r, __u32 first,
+	__u32 class_change)
 {
 	if (record >= 2)
 		return OPAQUE_REAL_CMD_INVARIANT;
@@ -583,14 +631,28 @@ static __always_inline int real_owner_commit_locked(
 	    (first ? route->phase != SE_ROUTE_PREPARING :
 		     route->phase != SE_ROUTE_ACTIVE) ||
 	    s->count != 1 ||
-	    /* A revision keeps the route's class (review M1). */
-	    (!first && s->execution_class != route->execution_class) ||
+	    /* A revision keeps the route's class (review M1), unless it
+	     * is a class change (live mode switch K1). */
+	    (!first && se_route_revision_class(class_change,
+					       route->execution_class,
+					       s->execution_class) < 0) ||
 	    !se_snapshot_metadata_valid(&s->metadata, 1, b->generation + 1) ||
 	    !real_owner_epoch_cell_ready(cell, route->scope, uid, epoch) ||
 	    se_route_commit_preflight_locked(route, b,
 					     real_owner_record(record), serial,
 					     route->admission_serial))
 		return OPAQUE_REAL_CMD_RETRY;
+	if (!first && se_route_revision_class(class_change,
+					      route->execution_class,
+					      s->execution_class) > 0) {
+		/* K1 drain-then-flip: no holder may straddle the flip. */
+		if (!se_route_class_change_drained_locked(route, b))
+			return OPAQUE_REAL_CMD_RETRY;
+		/* K3 hook: Audit -> Strict refuses a tainted route. */
+		if (s->execution_class == 2 &&
+		    real_owner_class_change_tainted_locked(route, r))
+			return OPAQUE_REAL_CMD_TAINTED;
+	}
 	cell->scope = route->scope;
 	cell->uid = uid;
 	cell->epoch = epoch;
@@ -719,7 +781,7 @@ real_owner_publish_first(const struct opaque_real_route_publish_request *r)
 	bpf_spin_lock(&route->lock);
 	code = route->incarnation == incarnation ?
 		       real_owner_commit_locked(route, b, record, serial, cell,
-						r, 1) :
+						r, 1, 0) :
 		       OPAQUE_REAL_CMD_RETRY;
 	bpf_spin_unlock(&route->lock);
 	if (code != OPAQUE_REAL_CMD_OK)
@@ -798,6 +860,8 @@ real_owner_publish_revision(const struct opaque_real_route_publish_request *r)
 		return OPAQUE_REAL_CMD_INVARIANT;
 	struct se_binding_snapshots *b = &binding->state;
 	__u32 record = 0, incarnation = 0;
+	/* Live mode switch K1: the class may change only on request. */
+	__u32 class_change = r->flags & OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE;
 	int code = OPAQUE_REAL_CMD_RETRY;
 	/* Review M1 follow-up: a revision keeps the published init role (the
 	 * adopted tasks' root role); a change is refused, not retried. The
@@ -830,9 +894,12 @@ real_owner_publish_revision(const struct opaque_real_route_publish_request *r)
 			b->records[b->active_record & 1].metadata.root_epochs[0];
 		if (active_uid != request_uid ||
 		    active_epoch != request_epoch ||
-		    route->execution_class != r->execution_class) {
-			/* ... nor its class (refused here; the commit
-			 * check stays as the locked backstop). */
+		    se_route_revision_class(class_change,
+					    route->execution_class,
+					    r->execution_class) < 0) {
+			/* ... nor its class, unless the request is a class
+			 * change (live mode switch K1; refused here, the
+			 * commit check stays as the locked backstop). */
 			code = OPAQUE_REAL_CMD_REFUSED;
 		} else {
 			record = (b->active_record & 1) ^ 1;
@@ -897,7 +964,7 @@ real_owner_publish_revision(const struct opaque_real_route_publish_request *r)
 	bpf_spin_lock(&route->lock);
 	code = route->incarnation == incarnation ?
 		       real_owner_commit_locked(route, b, record, serial, cell,
-						r, 0) :
+						r, 0, class_change) :
 		       OPAQUE_REAL_CMD_RETRY;
 	__u64 generation = b->generation;
 	bpf_spin_unlock(&route->lock);
@@ -986,7 +1053,11 @@ int opaque_real_route_publish(struct opaque_real_route_publish_request *r)
 		return OPAQUE_REAL_CMD_AUTH;
 	if (!real_owner_image_configured())
 		return OPAQUE_REAL_CMD_UNARMED;
-	if (r->reserved || r->slot >= SE_PROFILE_BINDINGS || !r->cgroup ||
+	if ((r->flags & ~OPAQUE_REAL_PUBLISH_F_KNOWN) ||
+	    (r->flags && !r->generation_expected) ||
+	    (r->taint_sequence &&
+	     !(r->flags & OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE)) ||
+	    r->slot >= SE_PROFILE_BINDINGS || !r->cgroup ||
 	    !r->scope || r->scope == ~0ULL || r->execution_class < 1 ||
 	    r->execution_class > 2 || !r->object_generation ||
 	    r->object_generation == ~0ULL ||
