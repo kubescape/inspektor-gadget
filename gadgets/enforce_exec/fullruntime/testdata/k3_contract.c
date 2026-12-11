@@ -139,6 +139,15 @@ static void mapping_gate_publish_between(void)
 	assert(k.sticky == 1);
 }
 
+/* The mapping gate's invariant faults (an invalid slot, a missing anchor,
+ * no cover): the last pass allows as an Audit would-deny (UNSELECTED, so
+ * em_refuse keeps the class), earlier passes retry; never DENY. */
+static void mapping_gate_fault(void)
+{
+	assert(se_k3_gate_fault(1) == SE_K3_UNSELECTED);
+	assert(se_k3_gate_fault(0) == SE_K3_RETRY);
+}
+
 /* The unevaluated birth calls the re-check with same == live and final
  * (real_owner_k3_unevaluated_birth): Audit bumps the sequence, Strict
  * denies, no live route (or one still adopting) allows with no bump. */
@@ -187,6 +196,7 @@ int main(int argc, char **argv)
 		{ "admission-fault-flip", admission_fault_flip },
 		{ "mapping-gate-publish-between",
 		  mapping_gate_publish_between },
+		{ "mapping-gate-fault", mapping_gate_fault },
 		{ "unevaluated-birth", unevaluated_birth },
 		{ "commit-check", commit_check },
 	};

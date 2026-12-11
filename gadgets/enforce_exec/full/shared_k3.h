@@ -99,6 +99,15 @@ se_k3_audit_recheck(int same, int live, __u32 cls, int final)
 	return cls == 1 ? SE_K3_AUDIT : SE_K3_DENY;
 }
 
+/* The mapping gate's invariant faults (no cover, a slot outside the route
+ * array, no anchor): no route can switch class through them, so they never
+ * deny. A pass with retries left judges again; the last pass allows (the
+ * caller keeps the Audit would-deny, as before K3), with no bump. */
+static __attribute__((always_inline)) inline int se_k3_gate_fault(int final)
+{
+	return final ? SE_K3_UNSELECTED : SE_K3_RETRY;
+}
+
 /* The admission's taint events, route lock held (the cell and the route
  * read by the caller under that lock). owned: an owned Audit claim (the
  * caller passes only ENTRY candidates: tracked owned admissions are left

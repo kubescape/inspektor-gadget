@@ -606,20 +606,21 @@ static __attribute__((noinline)) void em_emit(const struct em_cover *c,
  * before it is allowed (se_k3_audit_recheck). Still the same Audit route:
  * bump the route's sticky history and allow. Moved: EM_RETRY (the caller
  * judges again, bounded by em_judge); on the last pass the class read here
- * decides, so a route turned Strict denies. Called with no spin lock held
+ * decides, so a route turned Strict denies. An invariant fault (no cover,
+ * slot or anchor) never denies (se_k3_gate_fault). Called with no spin lock held
  * (em_verdict and em_judge hold none). noinline: off the hook's frame. */
 static __attribute__((noinline)) int em_k3_would_deny(const struct em_cover *c,
 						      int final)
 {
 	if (!c)
-		return SE_K3_DENY;
+		return se_k3_gate_fault(final);
 	__u32 slot = c->slot;
 	if (slot >= SE_ROUTE_CAPACITY)
-		return final ? SE_K3_DENY : SE_K3_RETRY;
+		return se_k3_gate_fault(final);
 	struct se_route_anchor *a = se_opaque_real_route_anchor(&slot);
 	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
 	if (!a)
-		return final ? SE_K3_DENY : SE_K3_RETRY;
+		return se_k3_gate_fault(final);
 	__u64 cgroup = c->cgroup;
 	__u32 incarnation = c->incarnation;
 	bpf_spin_lock(&a->lock);

@@ -1268,7 +1268,9 @@ User-approved G025 capacity thresholds:
       lock where its bump happens (`se_k3_audit_recheck`); the class read
       last decides, so a route that turned Strict in between denies. The
       mapping gate retries a moved route (`EM_RETRY`, bounded by
-      `em_judge`); its last pass decides.
+      `em_judge`); its last pass decides. A gate invariant fault (no
+      cover, an invalid slot, no anchor) never denies an Audit mapping
+      (`se_k3_gate_fault`).
     - Census: `opaque_real_route_census` (syscall.s, read-only) {slot,
       incarnation, cgroup} reads the cell under the route lock first, then
       walks the cgroup's tasks and counts iterated, untracked (no

@@ -24,7 +24,7 @@ func TestK3Contract(t *testing.T) {
 	}
 	scenarios := []string{"recheck", "admission-entry", "admission-fault-tracked",
 		"admission-fault-untracked", "admission-fault-fallback", "admission-fault-flip",
-		"mapping-gate-publish-between", "unevaluated-birth", "commit-check"}
+		"mapping-gate-publish-between", "mapping-gate-fault", "unevaluated-birth", "commit-check"}
 	for _, optimization := range []string{"-O0", "-O2"} {
 		t.Run(optimization, func(t *testing.T) {
 			binary := filepath.Join(t.TempDir(), "k3")
@@ -77,6 +77,9 @@ func TestK3SourcePins(t *testing.T) {
 		"root barrier Audit is sticky":                       {verdict, "operation Strict refuses: sticky history (shared_k3.h). */\n\t\tse_k3_sticky_locked(k3);", 1},
 		"frozen Audit under Strict is sticky":                {verdict, "#define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a, k3) \\\n\tse_k3_sticky_locked(k3)", 1},
 		"mapping gate re-checks and bumps":                   {gate, "int r = se_k3_audit_recheck(live && a->incarnation == incarnation, live,\n\t\t\t\t    a->execution_class, final);\n\tif (r == SE_K3_AUDIT)\n\t\tse_k3_sticky_locked(k3);", 1},
+		"mapping gate faults never deny":                     {gate, "if (!c)\n\t\treturn se_k3_gate_fault(final);", 1},
+		"mapping gate bad slot never denies":                 {gate, "if (slot >= SE_ROUTE_CAPACITY)\n\t\treturn se_k3_gate_fault(final);", 1},
+		"mapping gate missing anchor never denies":           {gate, "if (!a)\n\t\treturn se_k3_gate_fault(final);", 1},
 		"mapping gate refuse uses the re-check":              {gate, "int k3 = em_k3_would_deny(c, final);", 1},
 		"terminal taints under the route lock":               {completion, "if (taint)\n\t\tse_k3_taint_locked(k3);", 1},
 		"child inherits the parent's word":                   {inherit, "born->k3_taint = SE_K3_TASK_TAINTED;", 1},
