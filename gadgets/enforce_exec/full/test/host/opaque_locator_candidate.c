@@ -2667,8 +2667,9 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
 	assert(se_op_task_semantic_begin(&owner, &locked) == SE_OL_OK);
 	/* K3: 0 a tracking fault (hard_fault), 1 an Audit would-deny and 2 an
 	 * uncertain deny (each with the fault), 3 a clean exec, 4 an unknown
-	 * Audit match alone (SE_EXEC_AUDIT_UNKNOWN). Strict refuses all but 3. */
-	if (deny != 3 && deny != 4)
+	 * Audit match alone (SE_EXEC_AUDIT_UNKNOWN), 5 a cross-pass role
+	 * conflict alone (conflicts). Strict refuses all but 3. */
+	if (deny != 3 && deny != 4 && deny != 5)
 		se_exec_fault_locked(
 			&locked->exec); /* accepted writer becomes UNKNOWN */
 	if (deny == 1)
@@ -2677,6 +2678,11 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
 		locked->exec.global_unknown = 1;
 	if (deny == 4)
 		locked->exec.hard_fault |= SE_EXEC_AUDIT_UNKNOWN;
+	if (deny == 5) {
+		locked->exec.conflicts = 1;
+		locked->exec.uncertain |= 1;
+		locked->exec.grants = 0;
+	}
 	se_op_task_semantic_end(&owner, &locked);
 	struct se_exec_terminal_receipt receipt = {
 		.physical = key,
@@ -4860,6 +4866,10 @@ int main(void)
 	opaque_work_prepared_exec_commits_under_exact_reader(1, 4);
 	reset();
 	opaque_work_prepared_exec_commits_under_exact_reader(0, 4);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 5);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(0, 5);
 	reset();
 	opaque_work_prepared_exec_commits_under_exact_reader(1, 1);
 	reset();

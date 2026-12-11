@@ -97,6 +97,7 @@ func TestK3SourcePins(t *testing.T) {
 		"commit checks the cell":                             {product, "return se_k3_tainted_locked(k3, route->incarnation, r->taint_sequence);", 1},
 		"first publication resets the cell":                  {product, "se_k3_reset_locked(k3, route->incarnation);", 1},
 		"census command":                                     {product, "SEC(\"syscall.s\")\nint opaque_real_route_census(struct opaque_real_route_census_request *r)", 1},
+		"census counts a foreign charge unreadable":          {product, "if (!meta || !payload || meta->locator != locator ||\n\t\t    meta->account_slot != slot ||\n\t\t    meta->account_incarnation != incarnation) {\n\t\t\tunreadable++;", 1},
 	} {
 		if strings.Count(pin.src, squashSpace(pin.text)) != pin.n {
 			t.Errorf("K3 pin %q missing or duplicated", name)
@@ -126,16 +127,18 @@ func TestK3ExitTable(t *testing.T) {
 		src, text string
 		n         int
 	}
-	// The exec fault trace itself: Audit passes only, on the TASK's
-	// account route, through the admission-fault trace.
+	// The exec fault trace itself: Audit passes only, on the cgroup's
+	// route (the slot and incarnation 0 select it), through the
+	// admission-fault trace.
 	execFault := []pin{
 		{verdict, "#define REAL_OWNER_K3_EXEC_FAULT(mode) \\\n\t((mode) == 1 && real_owner_k3_exec_fault())", 1},
-		{verdict, "slot = meta->account_slot;\n\t\tincarnation = meta->account_incarnation;", 1},
-		{verdict, "return real_owner_k3_admit(slot, incarnation, SE_ROUTE_AUDIT_FAULT,\n\t\t\t\t   bpf_get_current_cgroup_id(),\n\t\t\t\t   0) == SE_ROUTE_STRICT_FAULT;", 1},
+		{verdict, "return real_owner_k3_admit(0, 0, SE_ROUTE_AUDIT_FAULT,\n\t\t\t\t   bpf_get_current_cgroup_id(),\n\t\t\t\t   0) == SE_ROUTE_STRICT_FAULT;", 1},
 	}
-	probe := pin{verdict, "if (!(result & 1) && (result & (2 | 64 | 128)) &&\n\t    real_owner_k3_exec_fault())\n\t\tresult |= 1;", 1}
+	probe := pin{verdict, "if (!(result & 1) && (result & (64 | 128)) &&\n\t    real_owner_k3_exec_fault())\n\t\tresult |= 1;", 1}
+	// The missed policy tail call traces before its fault event.
+	graphMiss := pin{verdict, "SE_GRAPH_MISS();\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n\t\t\t/* K3: an Audit pass the policy tail call missed,\n\t\t\t * before its fault event (which then reports Strict)\n\t\t\t * and the abort. */\n\t\t\tif (!(result & 1) && real_owner_k3_exec_fault())\n\t\t\t\tresult |= 1;\n#endif\n#ifdef SE_VERDICT_EVENTS", 1}
 	terminal := []pin{
-		{completion, "return success &&\n\t       (tx->known_deny || tx->global_unknown || tx->hard_fault);", 1},
+		{completion, "return success && (tx->known_deny || tx->global_unknown ||\n\t\t\t   tx->hard_fault || tx->conflicts);", 1},
 		{completion, "if (taint)\n\t\tse_k3_taint_locked(k3);", 1},
 	}
 	birth := pin{verdict, "int d = se_k3_audit_recheck(live, live, a->execution_class, 1);\n\tif (d == SE_K3_AUDIT)\n\t\tse_k3_sticky_locked(k3);", 1}
@@ -153,7 +156,7 @@ func TestK3ExitTable(t *testing.T) {
 		"exec: no policy program": append([]pin{
 			{verdict, "if ((result & 6) != 6) {\n\t\tresult |= 64;", 1}, probe,
 		}, execFault...),
-		"exec: policy tail call miss": append([]pin{probe}, execFault...),
+		"exec: policy tail call miss": append([]pin{graphMiss}, execFault...),
 		"exec: class program failure": append([]pin{
 			{verdict, "if (REAL_OWNER_K3_EXEC_FAULT(mode))\n\t\tmode = 2;\n\t(void)real_owner_policy_finish_stage_one(physical, bprm);", 1},
 			{verdict, "if (REAL_OWNER_K3_EXEC_FAULT(mode))\n\t\tmode = 2;\n\tlong verdict = fe_lsm_verdict(mode, 0, 1, 0);", 1},
@@ -171,6 +174,9 @@ func TestK3ExitTable(t *testing.T) {
 		}, terminal...),
 		"exec: transaction fault": append([]pin{
 			{execTx, "tx->hard_fault |= SE_EXEC_HARD_FAULT;", 1},
+		}, terminal...),
+		"exec: role conflict": append([]pin{
+			{execTx, "tx->conflicts |= 1U << i;\n\t\t\ttx->uncertain |= 1U << i;", 1},
 		}, terminal...),
 		"exec: terminal commit fault": {
 			{completion, "if (taint && route) {", 1},

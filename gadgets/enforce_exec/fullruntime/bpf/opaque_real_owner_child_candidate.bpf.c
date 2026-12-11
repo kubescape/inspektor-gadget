@@ -7971,28 +7971,15 @@ static __attribute__((noinline)) int real_owner_k3_admit(__u32 slot,
  * (no reader, a pending or terminal fault, a failed transfer, a graph
  * miss, a failed class program, a refused continuation, a frozen class
  * mismatch): Strict refuses each of them. The same trace as an Audit-fault
- * admission (real_owner_k3_admit), on the route the current task's TASK is
- * charged to (its account slot and incarnation, read lock-free as
- * real_owner_k3_taint_current reads the payload: set once, before the
- * TASK is published), else the current cgroup's route. A tracked task's
- * word is set and the sequence moves; an unverified TASK moves sticky; an
- * untracked task moves the sequence. 1: the route turned Strict at the
- * same incarnation, deny as Strict does. */
+ * admission (real_owner_k3_admit) on the current cgroup's route, the route
+ * that admitted the pass, never the route the task's TASK is charged to (a
+ * task moved in from another bound cgroup keeps its old charge): a tracked
+ * task's word is set and the sequence moves; an unverified TASK moves
+ * sticky; an untracked task moves the sequence. 1: that route is Strict
+ * now, deny as Strict does. */
 static __attribute__((noinline)) int real_owner_k3_exec_fault(void)
 {
-	__u64 key = (__u64)bpf_get_current_task_btf();
-	const __u64 *have = bpf_map_lookup_elem(&se_opaque_keys, &key);
-	__u32 slot = 0, incarnation = 0, at = 0;
-	__u64 locator = have ? se_ol_load_scalar(have) : 0;
-	const struct se_ol_meta *meta = have && se_ol_decode(locator, &at) ==
-								SE_OL_OK ?
-						SE_OL_META_LOOKUP(at) :
-						0;
-	if (meta && meta->locator == locator && meta->cookie) {
-		slot = meta->account_slot;
-		incarnation = meta->account_incarnation;
-	}
-	return real_owner_k3_admit(slot, incarnation, SE_ROUTE_AUDIT_FAULT,
+	return real_owner_k3_admit(0, 0, SE_ROUTE_AUDIT_FAULT,
 				   bpf_get_current_cgroup_id(),
 				   0) == SE_ROUTE_STRICT_FAULT;
 }
@@ -8390,6 +8377,13 @@ long BPF_PROG(opaque_real_owner_reader_begin_probe, struct linux_binprm *bprm,
 				bpf_tail_call(ctx, &opaque_real_policy_audit,
 					      0);
 			SE_GRAPH_MISS();
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+			/* K3: an Audit pass the policy tail call missed,
+			 * before its fault event (which then reports Strict)
+			 * and the abort. */
+			if (!(result & 1) && real_owner_k3_exec_fault())
+				result |= 1;
+#endif
 #ifdef SE_VERDICT_EVENTS
 			/* The pass's one fault event (D1): no policy program
 			 * ran for it. */
@@ -8411,13 +8405,12 @@ long BPF_PROG(opaque_real_owner_reader_begin_probe, struct linux_binprm *bprm,
 	}
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
-	/* K3: an Audit pass that no policy program decided: no policy will
-	 * run (64: ENTRY, a failed open or reader begin, a pending or
-	 * terminal fault, a failed transfer; 128: a frozen class mismatch),
-	 * or the policy tail call missed (2 with 4, still here). A route
-	 * turned Strict at the same incarnation denies (before the fault
-	 * event, which then reports Strict). */
-	if (!(result & 1) && (result & (2 | 64 | 128)) &&
+	/* K3: an Audit pass that no policy program will decide (64: ENTRY, a
+	 * failed open or reader begin, a pending or terminal fault, a failed
+	 * transfer; 128: a frozen class mismatch). A missed policy tail call
+	 * traced itself above. A route turned Strict denies (before the
+	 * fault event, which then reports Strict). */
+	if (!(result & 1) && (result & (64 | 128)) &&
 	    real_owner_k3_exec_fault())
 		result |= 1;
 #endif

@@ -1207,7 +1207,8 @@ User-approved G025 capacity thresholds:
   - Wire: `opaque_real_route_publish_request` is 528 B. The former
     `reserved` word is `flags`; bit `OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE`
     asks for a class change. The appended `taint_sequence` is K3's census
-    token, zero unless the flag is set and not read yet. The entry refuses
+    token, zero unless the flag is set; K3's commit check compares it with
+    the cell's sequence (see K3 below). The entry refuses
     (1) an unknown flag bit, the flag on a first publication, and a token
     without the flag. A syscall program refuses a context shorter than the
     highest offset it reads, so a 520-byte sender fails every publish on
@@ -1250,8 +1251,9 @@ User-approved G025 capacity thresholds:
       GLOBAL_SUPPRESS route that sets `global_unknown` over-taints, which
       only refuses more), it matched an Audit rule it could not evaluate
       (`hard_fault` bit `SE_EXEC_AUDIT_UNKNOWN`, set by
-      `se_exec_propose_locked`), or its transaction faulted (`hard_fault`
-      bit `SE_EXEC_HARD_FAULT`). Also set by an Audit admission fault of a
+      `se_exec_propose_locked`), its transaction faulted (`hard_fault`
+      bit `SE_EXEC_HARD_FAULT`), or its passes proposed conflicting roles
+      (`conflicts`). Also set by an Audit admission fault of a
       tracked task and by an Audit exec pass that no policy program
       decided (`real_owner_k3_exec_fault`). A child inherits it at
       birth, before its directory publication
@@ -1296,7 +1298,9 @@ User-approved G025 capacity thresholds:
     - Census: `opaque_real_route_census` (syscall.s, read-only) {slot,
       incarnation, cgroup} reads the cell under the route lock first, then
       walks the cgroup's tasks and counts iterated, untracked (no
-      `se_opaque_keys` entry), tainted, quarantined and unreadable TASKs,
+      `se_opaque_keys` entry), tainted, quarantined and unreadable TASKs
+      (unreadable also counts a TASK charged to another route or
+      incarnation, a task moved in from another bound cgroup),
       with taint_sequence, sticky and whether the cell is stamped for this
       incarnation (0 ok, 2 no such ACTIVE route, 5 auth, -1 invariant).
     - Commit (`se_k3_tainted_locked`, Audit → Strict only): refuses (10) a
@@ -1308,8 +1312,9 @@ User-approved G025 capacity thresholds:
       one that holds no claim re-checks the class under the route lock,
       and a route turned Strict at the same incarnation denies. "Exec
       fault" is `real_owner_k3_exec_fault`: the admission-fault trace
-      (`real_owner_k3_admit`) on the route the task's TASK is charged to
-      (else the cgroup's): a tracked task's word and the sequence, an
+      (`real_owner_k3_admit`) on the current cgroup's route, the route that
+      admitted the pass (never the route a moved task's TASK is still
+      charged to): a tracked task's word and the sequence, an
       unverified TASK sticky, an untracked task the sequence. "Birth" is
       `real_owner_k3_unevaluated_birth`: sticky on the cgroup's Audit
       route. `TestK3ExitTable` pins each row's code and checks that this
@@ -1321,13 +1326,14 @@ User-approved G025 capacity thresholds:
       | `exec: ENTRY` | no TASK: no reader can begin | sequence, while the claim is held |
       | `exec: frozen class mismatch` | an owned claim of another class than the frozen one (begin_core 128) | exec fault |
       | `exec: no policy program` | failed TASK open, failed reader begin, pending or terminal fault, failed transfer (begin_core 64) | exec fault, before the fault event |
-      | `exec: policy tail call miss` | the probe's policy tail call missed | exec fault |
+      | `exec: policy tail call miss` | the probe's policy tail call missed | exec fault, before the fault event and the abort |
       | `exec: class program failure` | a policy, prepare, stage or finish program failed (`real_owner_policy_failure`, `_event`) | exec fault, before the cleanup |
       | `exec: rule tail call miss` | the rule program's tail call missed | exec fault |
       | `exec: continuation refused` | an interpreter pass refused (`real_owner_continue_refuse`, through `real_owner_policy_failure_global`) | exec fault |
       | `exec: Audit would-deny` | the evaluated policy denies (`known_deny`, `global_unknown`) | terminal: word with the commit, sequence under the route lock |
       | `exec: unknown Audit match` | an Audit rule it could not evaluate (`FE_UNKNOWN` under Strict) | `SE_EXEC_AUDIT_UNKNOWN`, then the terminal |
       | `exec: transaction fault` | a failed or malformed proposal, an enforced role conflict, a tracking fault or a quarantine during the pass | `SE_EXEC_HARD_FAULT`, then the terminal |
+      | `exec: role conflict` | two passes of an interpreted exec (or two rules) propose different roles for one policy: under Strict the writes are enforced and the conflict faults | `conflicts`, then the terminal |
       | `exec: terminal commit fault` | a tainting exec whose commit is refused, or whose route or binding is gone after it | sticky |
       | `exec: frozen Audit under Strict` | a later pass of an Audit-frozen exec whose own route is now Strict (addition B; denied) | sticky |
       | `fork: source refusal` | birth admission fault, terminal fault, ENTRY, failed prepare, failed birth receipt or park | birth |
