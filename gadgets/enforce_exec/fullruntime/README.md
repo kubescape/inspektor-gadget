@@ -1408,8 +1408,11 @@ User-approved G025 capacity thresholds:
     branch in `IG_SHARED_M4_OBJECT`; isolated exact-kernel VM only):
     `TestSharedNodeClassChangeLiveAttached` (Strict → Audit → Strict on a
     running container, with a census of the real cgroup),
-    `TestSharedNodeClassChangeTaintedAttached` (a would-deny exec under
-    Audit refuses Audit → Strict, `ErrSharedClassChangeTainted`) and
+    `TestSharedNodeClassChangeTaintedAttached` (a live process that ran a
+    would-deny exec under Audit refuses Audit → Strict,
+    `ErrSharedClassChangeTainted`; once it is killed and reaped the route
+    is eligible again and the switch commits: K3 counts live tasks only)
+    and
     `TestSharedNodeClassChangeDrainAttached` (an exec held in its exec
     refuses Strict → Audit with `ErrSharedRevisionDraining`, last-good
     kept; once released, the same publish commits). On an object

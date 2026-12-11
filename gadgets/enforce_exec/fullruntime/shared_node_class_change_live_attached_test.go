@@ -96,12 +96,17 @@ func TestSharedNodeClassChangeLiveAttached(t *testing.T) {
 	smoke("Strict again", "r0=0 r1000=126")
 }
 
-// TestSharedNodeClassChangeTaintedAttached: under Audit the init runs an
-// exec the policy would deny (the r1000 smoke): its TASK is tainted. The
-// census counts it, ClassChangeEligibility is not eligible, and the
+// TestSharedNodeClassChangeTaintedAttached: under Audit a process of the
+// cgroup runs an exec the policy would deny (euid 1000; the policy allows
+// root only) and stays alive (sleep): its TASK is tainted. While it lives,
+// the census counts it, ClassChangeEligibility is not eligible, and the
 // Audit -> Strict publish is refused with ErrSharedClassChangeTainted (the
 // counts in a *SharedClassChangeTaintedError), last-good Audit kept; the
-// refusal is the eligibility's LastRefusal.
+// refusal is the eligibility's LastRefusal. Once the process is killed and
+// reaped, the taint is gone (K3 counts live tasks only: SUB-10616, live
+// sources clear when the process exits): the route is eligible again and
+// the switch commits. A short-lived would-deny exec could not test this:
+// it exits before the census.
 func TestSharedNodeClassChangeTaintedAttached(t *testing.T) {
 	e := sharedClassChangeStart(t)
 	init := startSharedPipeInit(t, e.cgroup("taint"), "ig15-g019-m4-taint-init")
@@ -111,18 +116,43 @@ func TestSharedNodeClassChangeTaintedAttached(t *testing.T) {
 	}
 	slot := s.Inspect().RouteSlot
 	sharedM4RequireAdopted(t, e.gc, slot)
-	if _, err := init.smokeE(e.ctx); err != nil {
-		t.Fatalf("Audit smoke (a would-deny exec): %v", err)
+	before, err := s.ClassChangeEligibility(e.ctx)
+	if err != nil || !before.Eligible || before.Census.Tainted != 0 {
+		t.Fatalf("eligibility before any would-deny exec: %+v %v", before, err)
 	}
-	eligibility, err := s.ClassChangeEligibility(e.ctx)
-	if err != nil || eligibility.Eligible || eligibility.Census.Tainted == 0 {
-		t.Fatalf("eligibility after a would-deny exec: %+v %v", eligibility, err)
+	out, code, err := init.run(e.ctx, "setpriv --reuid=1000 --regid=1000 --clear-groups /bin/sleep 600 >/dev/null 2>&1 & echo $!")
+	pid, perr := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || code != 0 || perr != nil {
+		t.Fatalf("start the would-deny process: %q %d %v %v", out, code, err, perr)
+	}
+	killed := false
+	defer func() {
+		if !killed {
+			_ = unix.Kill(pid, unix.SIGKILL)
+		}
+	}()
+	// The census must see the tainted task: wait until its exec completed
+	// (the terminal sets the word), bounded.
+	var eligibility SharedClassChangeEligibility
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		eligibility, err = s.ClassChangeEligibility(e.ctx)
+		if err != nil {
+			t.Fatalf("eligibility with the would-deny process alive: %v", err)
+		}
+		if eligibility.Census.Tainted > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if eligibility.Eligible || eligibility.Census.Tainted == 0 {
+		t.Fatalf("eligibility with the would-deny process alive: %+v", eligibility)
 	}
 	last := mustRoute(t, e.pub, slot)
 	_, err = s.Publish(e.ctx, sharedClassChangePolicy("taint", fullpolicy.Enforce))
 	var tainted *SharedClassChangeTaintedError
 	if !errors.Is(err, ErrSharedClassChangeTainted) || !errors.As(err, &tainted) || tainted.Census.Tainted == 0 {
-		t.Fatalf("Audit -> Strict after a would-deny exec: %v", err)
+		t.Fatalf("Audit -> Strict with the would-deny process alive: %v", err)
 	}
 	if have := mustRoute(t, e.pub, slot); have != last {
 		t.Fatalf("route after the refusal %+v, last-good %+v", have, last)
@@ -131,8 +161,41 @@ func TestSharedNodeClassChangeTaintedAttached(t *testing.T) {
 		t.Fatalf("binding after the refusal: %+v", st)
 	}
 	again, err := s.ClassChangeEligibility(e.ctx)
-	if err != nil || !errors.Is(again.LastRefusal, ErrSharedClassChangeTainted) {
+	if err != nil || again.Eligible || !errors.Is(again.LastRefusal, ErrSharedClassChangeTainted) {
 		t.Fatalf("eligibility after the refusal: %+v %v", again, err)
+	}
+
+	// The process exits: kill it and let the init reap it.
+	killed = true
+	if _, code, err := init.run(e.ctx, "kill -9 "+strconv.Itoa(pid)+"; wait "+strconv.Itoa(pid)+"; true"); err != nil || code != 0 {
+		t.Fatalf("kill and reap %d: %d %v", pid, code, err)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		eligibility, err = s.ClassChangeEligibility(e.ctx)
+		if err == nil && eligibility.Eligible {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("eligibility after the would-deny process exited: %+v %v", eligibility, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if eligibility.Census.Tainted != 0 || eligibility.Census.Sticky != 0 {
+		t.Fatalf("census after the would-deny process exited: %+v", eligibility.Census)
+	}
+	state, err := s.Publish(e.ctx, sharedClassChangePolicy("taint", fullpolicy.Enforce))
+	if err != nil || state.Class != sharedClassStrict {
+		t.Fatalf("Audit -> Strict after the would-deny process exited: %+v %v", state, err)
+	}
+	if have := mustRoute(t, e.pub, slot); have.Incarnation != last.Incarnation || have.Scope != last.Scope || have.Class != sharedClassStrict {
+		t.Fatalf("route after the switch %+v, before %+v", have, last)
+	}
+	if st := s.Inspect(); st.Fault != nil {
+		t.Fatalf("binding after the switch: %+v", st)
+	}
+	if got := init.smoke(t, e.ctx); got != "r0=0 r1000=126" {
+		t.Fatalf("Strict verdicts after the switch: %q", got)
 	}
 }
 
