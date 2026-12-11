@@ -1270,7 +1270,9 @@ User-approved G025 capacity thresholds:
       mapping gate retries a moved route (`EM_RETRY`, bounded by
       `em_judge`); its last pass decides. A gate invariant fault (no
       cover, an invalid slot, no anchor) never denies an Audit mapping
-      (`se_k3_gate_fault`).
+      (`se_k3_gate_fault`); like a route gone on the last pass, it is
+      still emitted and counted as an Audit would-deny, with no bump
+      (`se_k3_refuse_class`).
     - Census: `opaque_real_route_census` (syscall.s, read-only) {slot,
       incarnation, cgroup} reads the cell under the route lock first, then
       walks the cgroup's tasks and counts iterated, untracked (no

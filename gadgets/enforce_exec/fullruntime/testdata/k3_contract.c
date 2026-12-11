@@ -146,6 +146,37 @@ static void mapping_gate_fault(void)
 {
 	assert(se_k3_gate_fault(1) == SE_K3_UNSELECTED);
 	assert(se_k3_gate_fault(0) == SE_K3_RETRY);
+	/* em_refuse's class: a final gate fault, like any UNSELECTED, stays
+	 * an Audit would-deny (emitted, counted), never a silent allow. */
+	assert(se_k3_refuse_class(se_k3_gate_fault(1), AUDIT) == AUDIT);
+	assert(se_k3_refuse_class(se_k3_gate_fault(0), AUDIT) == -1);
+	assert(se_k3_refuse_class(se_k3_audit_recheck(0, 0, STRICT, 1),
+				  AUDIT) == AUDIT);
+	assert(se_k3_refuse_class(SE_K3_AUDIT, AUDIT) == AUDIT);
+	assert(se_k3_refuse_class(SE_K3_DENY, AUDIT) == STRICT);
+}
+
+/* An Audit fault's route (real_owner_k3_admit): the claim's route, else
+ * the cgroup's on a first admission only. A frozen pass with no route moves
+ * nothing; one whose frozen route was republished (another incarnation,
+ * now Strict) is allowed and that route's cell does not move. */
+static void admission_fault_frozen(void)
+{
+	assert(se_k3_fault_route(0, 0) == SE_K3_FAULT_CGROUP);
+	assert(se_k3_fault_route(0, 1) == SE_K3_FAULT_NONE);
+	assert(se_k3_fault_route(INC, 0) == SE_K3_FAULT_CLAIM);
+	assert(se_k3_fault_route(INC, 1) == SE_K3_FAULT_CLAIM);
+	for (int tracked = 0; tracked < 2; tracked++)
+		for (int marked = 0; marked <= tracked; marked++) {
+			reset();
+			/* The token's incarnation INC, the route's now INC + 1:
+			 * same is 0. */
+			assert(!se_k3_admission_locked(&k, 0, tracked, marked,
+						       0, STRICT));
+			assert(!se_k3_admission_locked(&k, 0, tracked, marked,
+						       0, AUDIT));
+			assert(!k.taint_sequence && !k.sticky);
+		}
 }
 
 /* The unevaluated birth calls the re-check with same == live and final
@@ -196,6 +227,7 @@ int main(int argc, char **argv)
 		{ "admission-fault-flip", admission_fault_flip },
 		{ "mapping-gate-publish-between",
 		  mapping_gate_publish_between },
+		{ "admission-fault-frozen", admission_fault_frozen },
 		{ "mapping-gate-fault", mapping_gate_fault },
 		{ "unevaluated-birth", unevaluated_birth },
 		{ "commit-check", commit_check },

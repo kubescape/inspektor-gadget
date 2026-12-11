@@ -467,6 +467,16 @@ se_cap_frozen_audit_now_strict_locked(const struct se_route_anchor *a,
 		(void)(k3);                               \
 	} while (0)
 #endif
+/* Live mode switch K3 hook: a frozen pass's Audit fault names, in its
+ * (not owned) claim, the route this exec froze on (owner.token, read under
+ * that route's lock) for the admission's K3 events, never the current
+ * cgroup's route. A token with no route (incarnation 0) names nothing. */
+#ifndef SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED
+#define SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim, token) \
+	do {                                              \
+		(void)(claim);                            \
+	} while (0)
+#endif
 /* The route slot's K3 cell (shared_k3.h), looked up before the route lock
  * for the hook above; 0 when the includer tracks no K3 state. */
 #ifndef SE_CAP_K3_LOOKUP
@@ -750,6 +760,9 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 				SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(ia,
 									   ik3);
 			}
+			if (ir == SE_ROUTE_AUDIT_FAULT)
+				SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(
+					claim, &c->owner.token);
 			bpf_spin_unlock(&ia->lock);
 			if (ir == SE_ROUTE_OWNED)
 				SE_CAP_STAT(SE_CAP_STAT_ORIGINAL_CLAIM);
@@ -765,6 +778,9 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 		bpf_spin_lock(&a->lock);
 		int r = se_route_claim_source_locked(a, &c->owner, task,
 						     v.sequence, cls, claim);
+		if (r == SE_ROUTE_AUDIT_FAULT)
+			SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim,
+							    &c->owner.token);
 		bpf_spin_unlock(&a->lock);
 		if (r == SE_ROUTE_OWNED)
 			SE_CAP_STAT(SE_CAP_STAT_ORIGINAL_CLAIM);

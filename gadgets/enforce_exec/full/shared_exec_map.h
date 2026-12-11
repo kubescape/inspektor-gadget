@@ -642,13 +642,9 @@ static __always_inline int em_refuse(const struct em_cover *c, int class,
 				     struct file *path_file, int final)
 {
 	if (class != 2) {
-		int k3 = em_k3_would_deny(c, final);
-		if (k3 == SE_K3_RETRY)
+		class = se_k3_refuse_class(em_k3_would_deny(c, final), class);
+		if (class < 0)
 			return EM_RETRY;
-		if (k3 == SE_K3_UNSELECTED)
-			return 0;
-		if (k3 == SE_K3_DENY)
-			class = 2;
 	}
 	em_emit(c, class, cell | hook << 8, file, path_file);
 	if (class == 2) {

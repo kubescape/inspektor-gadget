@@ -67,6 +67,12 @@ static struct se_k3_route k3cells[SE_ROUTE_CAPACITY];
 	((slot) < SE_ROUTE_CAPACITY ? &k3cells[(slot)] : 0)
 #define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a, k3) \
 	se_k3_sticky_locked(k3)
+/* The product's frozen-fault route hook (real_owner_k3_admit reads it). */
+#define SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim, token)    \
+	do {                                                 \
+		(claim)->slot = (token)->slot;               \
+		(claim)->incarnation = (token)->incarnation; \
+	} while (0)
 #include "shared_exec_capsule.h"
 #define ERESTARTNOINTR 513 /* kernel-internal errno */
 
@@ -208,10 +214,13 @@ static int begin(const struct exec *e, __u64 cgroup)
 #endif
 static int last_later;
 /* 1 Audit, 2 Strict, 0 unselected, 3 audit-fault, 4 strict-fault, 5 other. */
+/* The last admission's (not owned) fault claim. */
+static struct se_route_claim last_claim;
 static int admit(const struct exec *e, __u64 cgroup)
 {
 	struct se_route_claim claim = {};
 	__u32 frozen = 0;
+	last_claim = claim;
 	current_task = e->task;
 	current_cgroup = cgroup;
 	int r = se_cap_admit(e->tgid, e->pid, e->task, e->bprm, cgroup, &claim,
@@ -230,6 +239,7 @@ static int admit(const struct exec *e, __u64 cgroup)
 		return cls;
 	}
 	assert(!claim.owned);
+	last_claim = claim;
 	return r == SE_ROUTE_UNSELECTED	  ? 0 :
 	       r == SE_ROUTE_AUDIT_FAULT  ? 3 :
 	       r == SE_ROUTE_STRICT_FAULT ? 4 :
@@ -417,6 +427,14 @@ static void frozen_class_change(void)
 	       !(c->flags & (SE_CAP_F_PINNED | SE_CAP_F_IDENT)) &&
 	       c->owner.token.slot == 0 && c->owner.token.incarnation == 1);
 	assert(admit(&A, CG_AUDIT) == fault_of(original)); /* no flip yet */
+	/* K3: a frozen Audit fault names its frozen route (slot 0), also
+	 * after a move to the Strict cgroup (slot 1), never the current
+	 * cgroup's route; a frozen Strict fault names none. */
+	assert(admit(&A, CG_STRICT) == fault_of(original));
+	assert(original == 1 ? last_claim.slot == 0 &&
+				       last_claim.incarnation == 1 :
+			       !last_claim.incarnation);
+	assert(!k3cells[0].sticky && !k3cells[1].sticky);
 	flip(0, other);
 	assert(admit(&A, CG_AUDIT) == 4);
 	assert(admit(&A, CG_UNSELECTED) == 4); /* migrated: same route */
@@ -425,6 +443,12 @@ static void frozen_class_change(void)
 	       !k3cells[0].taint_sequence && !k3cells[1].sticky);
 	routes[0].incarnation++; /* withdrawn and republished */
 	assert(admit(&A, CG_AUDIT) == fault_of(original));
+	/* K3 gets the frozen incarnation, not the republished one: the
+	 * route's new Strict class neither denies nor taints this exec's
+	 * history (se_k3_admission_locked with same 0). */
+	assert(original == 1 ? last_claim.slot == 0 &&
+				       last_claim.incarnation == 1 :
+			       !last_claim.incarnation);
 	routes[0].incarnation--;
 	assert(k3cells[0].sticky == (original == 1 ? 2 : 0));
 	assert(terminal(&A, 0) == 1);

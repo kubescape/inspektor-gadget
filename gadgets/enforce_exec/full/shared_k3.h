@@ -108,6 +108,37 @@ static __attribute__((always_inline)) inline int se_k3_gate_fault(int final)
 	return final ? SE_K3_UNSELECTED : SE_K3_RETRY;
 }
 
+/* The route an Audit-fault admission's K3 events go to (no claim held).
+ * A claim that names a route (a first admission's addition B identity, or
+ * a frozen pass's recorded route) is that route. With none, a first
+ * admission falls back to the current cgroup's route; a later (frozen)
+ * pass never does: the cgroup's route now may be another route, or the
+ * same one republished (another incarnation), whose class is not this
+ * exec's, so nothing moves and the frozen Audit fault is allowed. */
+#define SE_K3_FAULT_NONE 0
+#define SE_K3_FAULT_CLAIM 1
+#define SE_K3_FAULT_CGROUP 2
+static __attribute__((always_inline)) inline int
+se_k3_fault_route(__u32 incarnation, int later)
+{
+	if (incarnation)
+		return SE_K3_FAULT_CLAIM;
+	return later ? SE_K3_FAULT_NONE : SE_K3_FAULT_CGROUP;
+}
+
+/* The class a mapping-gate verdict is reported with (em_refuse), or -1 to
+ * judge again. Only a Strict re-check turns the would-deny into a deny;
+ * Audit and UNSELECTED (no live route, a gate invariant fault) keep it an
+ * Audit would-deny, emitted and counted as before K3 (UNSELECTED only
+ * skipped the bump). */
+static __attribute__((always_inline)) inline int se_k3_refuse_class(int k3,
+								    int cls)
+{
+	if (k3 == SE_K3_RETRY)
+		return -1;
+	return k3 == SE_K3_DENY ? 2 : cls;
+}
+
 /* The admission's taint events, route lock held (the cell and the route
  * read by the caller under that lock). owned: an owned Audit claim (the
  * caller passes only ENTRY candidates: tracked owned admissions are left

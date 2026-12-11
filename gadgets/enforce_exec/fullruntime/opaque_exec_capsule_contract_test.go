@@ -250,7 +250,8 @@ func TestOpaqueExecCapsuleTaskStorageSourcePins(t *testing.T) {
 		// unpinned freeze records its route (slot, incarnation).
 		"int ir = v.flags & SE_CAP_F_IDENT ?\n\t\t\t\t\t se_route_claim_ident_locked(\n\t\t\t\t\t\t ia, &c->owner.token, cls,\n\t\t\t\t\t\t claim) :\n\t\t\t\t\t fault;",
 		"if (ir == SE_ROUTE_AUDIT_FAULT &&\n\t\t\t    se_cap_frozen_audit_now_strict_locked(\n\t\t\t\t    ia, &c->owner.token)) {\n" +
-			"\t\t\t\tir = SE_ROUTE_STRICT_FAULT;\n\t\t\t\tSE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(ia, ik3);\n\t\t\t}\n\t\t\tbpf_spin_unlock(&ia->lock);",
+			"\t\t\t\tir = SE_ROUTE_STRICT_FAULT;\n\t\t\t\tSE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(ia, ik3);\n\t\t\t}\n" +
+			"\t\t\tif (ir == SE_ROUTE_AUDIT_FAULT)\n\t\t\t\tSE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim, &c->owner.token);\n\t\t\tbpf_spin_unlock(&ia->lock);",
 		"int r = se_route_admit_impl(cgroup, claim, 1);",
 		"if (!freeze_err && r != SE_ROUTE_OWNED)\n\t\t\tse_cap_record_route_locked(c, claim);",
 		"if (!se_cap_pin_failed_locked(c, v.sequence))\n\t\t\t\t\tse_cap_record_route_locked(c, claim);",

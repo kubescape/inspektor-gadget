@@ -7533,6 +7533,15 @@ static __always_inline void real_owner_capsule_stat(__u32 index);
 #define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a, k3) \
 	se_k3_sticky_locked(k3)
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* A frozen pass's Audit fault names its frozen route for K3
+ * (real_owner_k3_admit), never the current cgroup's. */
+#define SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim, token)    \
+	do {                                                 \
+		(claim)->slot = (token)->slot;               \
+		(claim)->incarnation = (token)->incarnation; \
+	} while (0)
+#endif
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 #define SE_CAP_ENTRY_MARKS_LIVE_CAPSULE 1
 #endif
 /* G019 gap 4: a frozen re-admission of the same exec reports SE_CAP_LATER
@@ -7868,11 +7877,15 @@ real_owner_k3_taint_current(const __u64 *have)
  *     the exec is then denied, which only refuses more); if the TASK cannot
  *     be verified, the route's sticky counter moves instead. An
  *     untracked task is counted by the census as it is.
- * The fault's route is the claim's recorded identity (addition B), else the
- * current cgroup's route. Never an extra lookup on an owned Strict or a
- * tracked owned Audit admission beyond the se_opaque_keys probe. */
+ * The fault's route (se_k3_fault_route) is the claim's recorded identity
+ * (addition B; on a later pass, the frozen route,
+ * SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED), else on a first admission only the
+ * current cgroup's route. A later pass with no route moves nothing. Never
+ * an extra lookup on an owned Strict or a tracked owned Audit admission
+ * beyond the se_opaque_keys probe. */
 static __attribute__((noinline)) int
-real_owner_k3_admit(const struct se_route_claim *claim, int r, __u64 cgroup)
+real_owner_k3_admit(const struct se_route_claim *claim, int r, __u64 cgroup,
+		    __u32 later)
 {
 	__u64 key = (__u64)bpf_get_current_task_btf();
 	const __u64 *have = bpf_map_lookup_elem(&se_opaque_keys, &key);
@@ -7881,15 +7894,21 @@ real_owner_k3_admit(const struct se_route_claim *claim, int r, __u64 cgroup)
 	if (r == SE_ROUTE_OWNED) {
 		if (tracked)
 			return r; /* the exec terminal decides */
-	} else if (!incarnation) {
-		const __u64 *entry = se_opaque_real_route_index(&cgroup);
-		__u64 loc = entry ? __sync_val_compare_and_swap((__u64 *)entry,
-								0, 0) :
-				    0;
-		if (!loc)
-			return r; /* no route left to taint */
-		slot = (__u32)loc;
-		incarnation = (__u32)(loc >> 32);
+	} else {
+		int route = se_k3_fault_route(incarnation, later);
+		if (route == SE_K3_FAULT_NONE)
+			return r; /* a frozen pass with no route: nothing moves */
+		if (route == SE_K3_FAULT_CGROUP) {
+			const __u64 *entry =
+				se_opaque_real_route_index(&cgroup);
+			__u64 loc = entry ? __sync_val_compare_and_swap(
+						    (__u64 *)entry, 0, 0) :
+					    0;
+			if (!loc)
+				return r; /* no route left to taint */
+			slot = (__u32)loc;
+			incarnation = (__u32)(loc >> 32);
+		}
 	}
 	int marked = r != SE_ROUTE_OWNED && have &&
 		     !real_owner_k3_taint_current(have);
@@ -7923,9 +7942,13 @@ real_owner_cap_admit(struct linux_binprm *bprm, struct se_route_claim *claim,
 			     cgroup, claim, frozen);
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 	/* Live mode switch K3: ENTRY and Audit-fault admissions. */
+#ifndef SE_CAP_REPORT_LATER
+#error "K3 needs SE_CAP_LATER: a frozen pass never falls back to the cgroup"
+#endif
 	if (r == SE_ROUTE_AUDIT_FAULT ||
 	    (r == SE_ROUTE_OWNED && claim->execution_class == 1))
-		r = real_owner_k3_admit(claim, r, cgroup);
+		r = real_owner_k3_admit(claim, r, cgroup,
+					*frozen & SE_CAP_LATER);
 #endif
 	return r;
 }
