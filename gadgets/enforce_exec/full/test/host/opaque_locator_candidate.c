@@ -2602,7 +2602,8 @@ static void opaque_scoped_publisher_matches_canonical(void)
 	}
 }
 
-static void opaque_work_prepared_exec_commits_under_exact_reader(int success)
+static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
+								 int deny)
 {
 	__u64 key = seed_live_opaque_task_for_open();
 	struct se_ol_payload_handle owner = {};
@@ -2649,6 +2650,11 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success)
 	assert(se_op_task_semantic_begin(&owner, &locked) == SE_OL_OK);
 	se_exec_fault_locked(
 		&locked->exec); /* accepted writer becomes UNKNOWN */
+	/* K3: 1 an Audit would-deny, 2 an uncertain deny. */
+	if (deny == 1)
+		locked->exec.known_deny = 1;
+	if (deny == 2)
+		locked->exec.global_unknown = 1;
 	se_op_task_semantic_end(&owner, &locked);
 	struct se_exec_terminal_receipt receipt = {
 		.physical = key,
@@ -2698,12 +2704,29 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success)
 	se_exec_snapshot_locked(locked, 13, &work->history);
 	se_op_task_semantic_end(&owner, &locked);
 	assert(se_owk_catalogue_fill_reader(&handle) == SE_OL_OK);
+	struct se_k3_route k3 = { .incarnation = 1 };
+	int tainted = success && deny;
+	assert(!payloads[0].k3_taint);
 	assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation + 1,
-					   success) == SE_OL_CORRUPT);
+					   success, &k3) == SE_OL_CORRUPT);
 	assert(task->exec.owned && task->reader.owned &&
-	       task->committed.rows[0].knowledge == ER_ROLE_KNOWN);
+	       task->committed.rows[0].knowledge == ER_ROLE_KNOWN &&
+	       !payloads[0].k3_taint && !k3.taint_sequence);
 	assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation,
-					   success) == SE_OL_OK);
+					   success, &k3) == SE_OL_OK);
+	/* K3: the word is set with the commit, the sequence moved in the
+	 * reader's release section; nothing else in the cell. */
+	assert(payloads[0].k3_taint == (tainted ? SE_K3_TASK_TAINTED : 0) &&
+	       k3.taint_sequence == (__u64)tainted && !k3.sticky &&
+	       k3.incarnation == 1);
+	if (deny) {
+		assert(!task->exec.owned && !task->reader.owned &&
+		       !bindings[0].records[0].claims && !held &&
+		       !lock_errors);
+		assert(se_owk_semantic_done(&handle, &work) == SE_OL_OK);
+		assert(se_ol_payload_close(&owner) == SE_OL_OK);
+		return;
+	}
 	assert(!task->exec.owned && !task->reader.owned &&
 	       !task->reader_invocation && !bindings[0].records[0].claims &&
 	       task->committed.rows[0].knowledge ==
@@ -2943,16 +2966,30 @@ static void opaque_parent_snapshot_requires_exact_task_and_work(void)
 	       claim.generation == 1 && claim.serial == snapshot.serial);
 #endif
 	__u64 child_key = 0xb2;
+	/* K3: the forking thread's taint word reaches the child before its
+	 * publication. */
+	payloads[0].k3_taint = SE_K3_TASK_TAINTED;
 	assert(se_op_construct_child_from_parent_work(
 		       &semantic, &claim, &snapshot, &child_key) == SE_OL_OK);
+	assert(payloads[1].k3_taint == SE_K3_TASK_TAINTED);
 	assert(cells[1].present && cells[1].key == child_key &&
 	       payloads[1].semantic.committed.version == 1 &&
 	       payloads[1].semantic.committed.rows[0].uid == 1 &&
 	       payloads[1].semantic.committed.rows[0].role == 7 && !held &&
 	       !lock_errors);
+	payloads[0].k3_taint = 0;
 	struct se_oc_reservation stale_child = {};
 	__u64 stale_key = 0xc3;
+	/* K3: a new TASK's taint word is zero at birth, whatever its slot
+	 * held before (the whole payload is zeroed at initialization). */
+	for (__u32 i = 2; i < SE_OL_TASKS; i++)
+		payloads[i].k3_taint = 0xdeadU;
 	assert(se_op_prepare_charged_child(&claim, &stale_child) == SE_OL_OK);
+	assert(stale_child.task_slot >= 2 &&
+	       !payloads[stale_child.task_slot].k3_taint);
+	for (__u32 i = 2; i < SE_OL_TASKS; i++)
+		if (i != stale_child.task_slot)
+			payloads[i].k3_taint = 0;
 	payloads[0].semantic.committed.version++;
 	assert(se_op_publish_child_from_parent_work(
 		       &semantic, &claim, &snapshot, &stale_key,
@@ -4757,8 +4794,16 @@ int main(void)
 	opaque_exec_reader_failed_recovery_quarantines();
 	opaque_work_catalogue_accepts_only_exact_reader();
 	opaque_scoped_publisher_matches_canonical();
-	opaque_work_prepared_exec_commits_under_exact_reader(1);
-	opaque_work_prepared_exec_commits_under_exact_reader(0);
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 0);
+	opaque_work_prepared_exec_commits_under_exact_reader(0, 0);
+	/* K3: would-deny and uncertain-deny terminals taint; failed execs do
+	 * not. */
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 1);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 2);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(0, 1);
 	opaque_postcommit_reader_retry_is_exact_and_patch_free(1);
 	opaque_postcommit_reader_retry_is_exact_and_patch_free(0);
 #endif

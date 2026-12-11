@@ -1,0 +1,203 @@
+/* Copyright 2026 The Inspektor Gadget authors
+ * SPDX-License-Identifier: Apache-2.0 */
+/* Host contract for the live mode switch K3 (full/shared_k3.h): the ACTUAL
+ * helpers the product calls under the route lock. The admission's taint
+ * events (ENTRY, an Audit fault of a tracked task, of an untracked task,
+ * the sticky fallback when the TASK word cannot be set, a class flip
+ * between the fault decision and the bump), the class re-check of the
+ * mapping gate and the unevaluated birth (a publish landing between the
+ * early refuse and the re-check), and the Audit -> Strict commit check.
+ * TestK3SourcePins pins the product call sites to these helpers. */
+#include <linux/bpf.h>
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "shared_k3.h"
+
+#define INC 9
+#define AUDIT 1
+#define STRICT 2
+
+static struct se_k3_route k;
+
+static void reset(void)
+{
+	memset(&k, 0xa5, sizeof(k));
+	se_k3_reset_locked(&k, INC);
+	assert(k.incarnation == INC && !k.reserved && !k.taint_sequence &&
+	       !k.sticky);
+}
+
+/* Every input of se_k3_audit_recheck. */
+static void recheck(void)
+{
+	for (int same = 0; same < 2; same++)
+		for (int live = 0; live < 2; live++)
+			for (__u32 cls = 0; cls < 4; cls++)
+				for (int final = 0; final < 2; final++) {
+					int want;
+					if (same && cls == AUDIT)
+						want = SE_K3_AUDIT;
+					else if (!final)
+						want = SE_K3_RETRY;
+					else if (!live)
+						want = SE_K3_UNSELECTED;
+					else
+						want = cls == AUDIT ?
+							       SE_K3_AUDIT :
+							       SE_K3_DENY;
+					assert(se_k3_audit_recheck(same, live,
+								   cls, final) ==
+					       want);
+				}
+	/* A class that is not Audit is never allowed on the last pass of a
+	 * live route: Strict, unset and unknown all deny. */
+	assert(se_k3_audit_recheck(1, 1, 0, 1) == SE_K3_DENY);
+	assert(se_k3_audit_recheck(1, 1, 3, 1) == SE_K3_DENY);
+}
+
+/* ENTRY: an owned Audit claim of an untracked task moves the sequence; a
+ * tracked owned admission moves nothing (the exec terminal decides). */
+static void admission_entry(void)
+{
+	reset();
+	assert(!se_k3_admission_locked(&k, 1, 0, 0, 1, AUDIT));
+	assert(k.taint_sequence == 1 && !k.sticky);
+	assert(!se_k3_admission_locked(&k, 1, 1, 0, 1, AUDIT));
+	assert(k.taint_sequence == 1 && !k.sticky);
+	/* An owned claim holds the route: its class is not re-read. */
+	assert(!se_k3_admission_locked(&k, 1, 0, 0, 1, STRICT));
+	assert(k.taint_sequence == 2);
+}
+
+/* An Audit fault of a tracked task whose TASK word was set: the census
+ * counts the word, the sequence moves. */
+static void admission_fault_tracked(void)
+{
+	reset();
+	assert(!se_k3_admission_locked(&k, 0, 1, 1, 1, AUDIT));
+	assert(k.taint_sequence == 1 && !k.sticky);
+}
+
+/* An Audit fault of an untracked task: the census counts it untracked, the
+ * sequence moves. */
+static void admission_fault_untracked(void)
+{
+	reset();
+	assert(!se_k3_admission_locked(&k, 0, 0, 0, 1, AUDIT));
+	assert(k.taint_sequence == 1 && !k.sticky);
+}
+
+/* A tracked task whose TASK word could not be set leaves no mark the
+ * census counts: the sticky counter moves, which refuses Audit -> Strict
+ * for the incarnation. */
+static void admission_fault_fallback(void)
+{
+	reset();
+	assert(!se_k3_admission_locked(&k, 0, 1, 0, 1, AUDIT));
+	assert(!k.taint_sequence && k.sticky == 1);
+	assert(se_k3_tainted_locked(&k, INC, 0));
+}
+
+/* The route turned Strict between the fault decision (no claim held) and
+ * the bump: the admission denies and nothing moves. A route gone or of
+ * another incarnation moves nothing and keeps the Audit verdict. */
+static void admission_fault_flip(void)
+{
+	reset();
+	assert(se_k3_admission_locked(&k, 0, 1, 1, 1, STRICT) == 1);
+	assert(se_k3_admission_locked(&k, 0, 0, 0, 1, STRICT) == 1);
+	assert(se_k3_admission_locked(&k, 0, 1, 0, 1, 0) == 1);
+	assert(!k.taint_sequence && !k.sticky);
+	assert(!se_k3_admission_locked(&k, 0, 1, 1, 0, STRICT));
+	assert(!se_k3_admission_locked(&k, 0, 0, 0, 0, AUDIT));
+	assert(!k.taint_sequence && !k.sticky);
+	/* A missing cell moves nothing and still decides the verdict. */
+	assert(se_k3_admission_locked(0, 0, 1, 1, 1, STRICT) == 1);
+	assert(!se_k3_admission_locked(0, 0, 0, 0, 1, AUDIT));
+}
+
+/* The mapping gate: the early refuse judged Audit, a publish lands before
+ * the re-check (em_k3_would_deny). A flip to Strict at the same
+ * incarnation retries while passes are left and denies on the last; a new
+ * incarnation (same 0) retries, and on the last pass its class decides;
+ * an unselected cgroup allows without a bump. Only an AUDIT result bumps
+ * sticky. */
+static void mapping_gate_publish_between(void)
+{
+	reset();
+	int r = se_k3_audit_recheck(1, 1, AUDIT, 0);
+	assert(r == SE_K3_AUDIT);
+	se_k3_sticky_locked(&k);
+	assert(se_k3_audit_recheck(1, 1, STRICT, 0) == SE_K3_RETRY);
+	assert(se_k3_audit_recheck(1, 1, STRICT, 1) == SE_K3_DENY);
+	assert(se_k3_audit_recheck(0, 1, AUDIT, 0) == SE_K3_RETRY);
+	assert(se_k3_audit_recheck(0, 1, AUDIT, 1) == SE_K3_AUDIT);
+	assert(se_k3_audit_recheck(0, 1, STRICT, 1) == SE_K3_DENY);
+	assert(se_k3_audit_recheck(0, 0, STRICT, 1) == SE_K3_UNSELECTED);
+	assert(k.sticky == 1);
+}
+
+/* The unevaluated birth calls the re-check with same == live and final
+ * (real_owner_k3_unevaluated_birth): Audit bumps the sequence, Strict
+ * denies, no live route (or one still adopting) allows with no bump. */
+static void unevaluated_birth(void)
+{
+	assert(se_k3_audit_recheck(1, 1, AUDIT, 1) == SE_K3_AUDIT);
+	assert(se_k3_audit_recheck(1, 1, STRICT, 1) == SE_K3_DENY);
+	assert(se_k3_audit_recheck(0, 0, STRICT, 1) == SE_K3_UNSELECTED);
+	assert(se_k3_audit_recheck(0, 0, AUDIT, 1) == SE_K3_UNSELECTED);
+}
+
+/* The Audit -> Strict commit check. */
+static void commit_check(void)
+{
+	reset();
+	assert(!se_k3_tainted_locked(&k, INC, 0));
+	assert(se_k3_tainted_locked(0, INC, 0));
+	assert(se_k3_tainted_locked(&k, 0, 0));
+	assert(se_k3_tainted_locked(&k, INC + 1, 0));
+	se_k3_taint_locked(&k);
+	assert(se_k3_tainted_locked(&k, INC, 0));
+	assert(!se_k3_tainted_locked(&k, INC, 1));
+	se_k3_sticky_locked(&k);
+	assert(se_k3_tainted_locked(&k, INC, 1));
+	/* Only a first publication clears the history. */
+	se_k3_reset_locked(&k, INC + 1);
+	assert(!se_k3_tainted_locked(&k, INC + 1, 0));
+	assert(se_k3_tainted_locked(&k, INC, 0));
+	/* Null cells are safe. */
+	se_k3_taint_locked(0);
+	se_k3_sticky_locked(0);
+	se_k3_reset_locked(0, INC);
+}
+
+int main(int argc, char **argv)
+{
+	static const struct {
+		const char *name;
+		void (*run)(void);
+	} scenarios[] = {
+		{ "recheck", recheck },
+		{ "admission-entry", admission_entry },
+		{ "admission-fault-tracked", admission_fault_tracked },
+		{ "admission-fault-untracked", admission_fault_untracked },
+		{ "admission-fault-fallback", admission_fault_fallback },
+		{ "admission-fault-flip", admission_fault_flip },
+		{ "mapping-gate-publish-between",
+		  mapping_gate_publish_between },
+		{ "unevaluated-birth", unevaluated_birth },
+		{ "commit-check", commit_check },
+	};
+	if (argc != 2)
+		return 2;
+	for (unsigned i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]);
+	     i++)
+		if (!strcmp(argv[1], scenarios[i].name)) {
+			scenarios[i].run();
+			printf("%s: PASS\n", argv[1]);
+			return 0;
+		}
+	return 2;
+}

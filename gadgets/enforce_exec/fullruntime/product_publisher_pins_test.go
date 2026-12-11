@@ -148,7 +148,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		{"stage size class from the profile", "if (!config || r->reserved || slot >= config->objects ||\n" +
 			"\t    se_object_range(config, slot, &size_class, &base))"},
 		{"first publication sets the marker in the commit block", "se_route_commit_publish_locked(route, b, real_owner_record(record));\n" +
-			"\tif (first) {\n\t\troute->adopting = 1;\n\t\troute->adopting_faults = 0;\n\t}"},
+			"\tif (first) {\n\t\troute->adopting = 1;\n\t\troute->adopting_faults = 0;\n\t\t/* K3: a new incarnation starts with no taint history. */\n\t\tse_k3_reset_locked(k3, route->incarnation);\n\t}"},
 		{"revision only when not adopting", "route->payload_slot != r->slot || route->adopting != 0 ||"},
 		{"recycle through the WORK-aware adapter", "int result = se_owk_route_recycle(slot, &binding->state);"},
 		{"recycle clears the marker on the FREE route", "int clear = route->phase == SE_ROUTE_FREE && !route->early_claims &&\n" +
@@ -444,10 +444,10 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"\t\t/* K1 drain-then-flip: no holder may straddle the flip. */\n" +
 			"\t\tif (!se_route_class_change_drained_locked(route, b))\n\t\t\treturn OPAQUE_REAL_CMD_RETRY;\n" +
 			"\t\t/* K3 hook: Audit -> Strict refuses a tainted route. */\n" +
-			"\t\tif (s->execution_class == 2 &&\n\t\t    real_owner_class_change_tainted_locked(route, r))\n" +
+			"\t\tif (s->execution_class == 2 &&\n\t\t    real_owner_class_change_tainted_locked(route, k3, r))\n" +
 			"\t\t\treturn OPAQUE_REAL_CMD_TAINTED;\n\t}\n\tcell->scope = route->scope;",
-		"real_owner_commit_locked(route, b, record, serial, cell,\n\t\t\t\t\t\tr, 1, 0) :",
-		"real_owner_commit_locked(route, b, record, serial, cell,\n\t\t\t\t\t\tr, 0, class_change) :",
+		"real_owner_commit_locked(route, b, record, serial, cell,\n\t\t\t\t\t\tr, 1, 0, k3) :",
+		"real_owner_commit_locked(route, b, record, serial, cell,\n\t\t\t\t\t\tr, 0, class_change, k3) :",
 		"if ((r->flags & ~OPAQUE_REAL_PUBLISH_F_KNOWN) ||\n\t    (r->flags && !r->generation_expected) ||\n" +
 			"\t    (r->taint_sequence &&\n\t     !(r->flags & OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE)) ||",
 		"#define OPAQUE_REAL_CMD_TAINTED 10",

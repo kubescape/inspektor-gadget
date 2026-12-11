@@ -456,14 +456,21 @@ se_cap_frozen_audit_now_strict_locked(const struct se_route_anchor *a,
 	       t->slot == a->payload_slot && a->phase == SE_ROUTE_ACTIVE &&
 	       a->execution_class == 2;
 }
-/* K3 hook (interface only, live mode switch): the route's sticky
- * uncovered counter is bumped here, inside the same route-lock section
- * that turned the frozen Audit fault into a Strict one. Plain stores
- * through the anchor pointer only: no lookup, no helper (route lock). */
+/* Live mode switch K3 hook: the route's sticky counter is bumped here,
+ * inside the same route-lock section that turned the frozen Audit fault
+ * into a Strict one (an Audit exec's history the census cannot count).
+ * Plain stores through k3, the cell SE_CAP_K3_LOOKUP returned before the
+ * lock: no lookup, no helper under the route lock. */
 #ifndef SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED
-#define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a) \
-	do {                                          \
+#define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a, k3) \
+	do {                                              \
+		(void)(k3);                               \
 	} while (0)
+#endif
+/* The route slot's K3 cell (shared_k3.h), looked up before the route lock
+ * for the hook above; 0 when the includer tracks no K3 state. */
+#ifndef SE_CAP_K3_LOOKUP
+#define SE_CAP_K3_LOOKUP(slot) ((struct se_k3_route *)0)
 #endif
 /* Adapter. The caller supplies infallible preallocated ARRAY lookups:
  *   SE_CAP_LOOKUP(tgid)        -> struct se_exec_capsule *, 0 if out of range
@@ -729,6 +736,7 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 					0;
 			if (!ia)
 				return fault;
+			struct se_k3_route *ik3 = SE_CAP_K3_LOOKUP(islot);
 			bpf_spin_lock(&ia->lock);
 			int ir = v.flags & SE_CAP_F_IDENT ?
 					 se_route_claim_ident_locked(
@@ -739,7 +747,7 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 			    se_cap_frozen_audit_now_strict_locked(
 				    ia, &c->owner.token)) {
 				ir = SE_ROUTE_STRICT_FAULT;
-				SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(ia);
+				SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(ia, ik3);
 			}
 			bpf_spin_unlock(&ia->lock);
 			if (ir == SE_ROUTE_OWNED)

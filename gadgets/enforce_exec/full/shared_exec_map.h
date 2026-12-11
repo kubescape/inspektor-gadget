@@ -600,12 +600,55 @@ static __attribute__((noinline)) void em_emit(const struct em_cover *c,
 	em_event_count(EM_EVENT_SUBMITTED);
 }
 
-/* The verdict of one judged mapping. cell is the reason. Returns 0 or
- * -EACCES. */
+#define EM_RETRY 1
+
+/* Live mode switch K3: an Audit would-deny, re-checked under the route lock
+ * before it is allowed (se_k3_audit_recheck). Still the same Audit route:
+ * bump the route's sticky history and allow. Moved: EM_RETRY (the caller
+ * judges again, bounded by em_judge); on the last pass the class read here
+ * decides, so a route turned Strict denies. Called with no spin lock held
+ * (em_verdict and em_judge hold none). noinline: off the hook's frame. */
+static __attribute__((noinline)) int em_k3_would_deny(const struct em_cover *c,
+						      int final)
+{
+	if (!c)
+		return SE_K3_DENY;
+	__u32 slot = c->slot;
+	if (slot >= SE_ROUTE_CAPACITY)
+		return final ? SE_K3_DENY : SE_K3_RETRY;
+	struct se_route_anchor *a = se_opaque_real_route_anchor(&slot);
+	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
+	if (!a)
+		return final ? SE_K3_DENY : SE_K3_RETRY;
+	__u64 cgroup = c->cgroup;
+	__u32 incarnation = c->incarnation;
+	bpf_spin_lock(&a->lock);
+	int live = a->incarnation && a->cgroup_identity == cgroup &&
+		   a->phase == SE_ROUTE_ACTIVE;
+	int r = se_k3_audit_recheck(live && a->incarnation == incarnation, live,
+				    a->execution_class, final);
+	if (r == SE_K3_AUDIT)
+		se_k3_sticky_locked(k3);
+	bpf_spin_unlock(&a->lock);
+	return r;
+}
+
+/* The verdict of one judged mapping. cell is the reason. Returns 0,
+ * -EACCES, or (an Audit would-deny whose route moved, final 0) EM_RETRY.
+ * final: the caller's last pass (no EM_RETRY). */
 static __always_inline int em_refuse(const struct em_cover *c, int class,
 				     __u32 cell, __u32 hook, struct file *file,
-				     struct file *path_file)
+				     struct file *path_file, int final)
 {
+	if (class != 2) {
+		int k3 = em_k3_would_deny(c, final);
+		if (k3 == SE_K3_RETRY)
+			return EM_RETRY;
+		if (k3 == SE_K3_UNSELECTED)
+			return 0;
+		if (k3 == SE_K3_DENY)
+			class = 2;
+	}
 	em_emit(c, class, cell | hook << 8, file, path_file);
 	if (class == 2) {
 		em_count(c->slot, EM_DENIED);
@@ -637,8 +680,6 @@ static __attribute__((noinline)) int em_probe_judge(struct file *file,
 	return -EM_EACCES;
 }
 
-#define EM_RETRY 1
-
 /* One verdict against the record c that exec_map_cover read whole
  * (c->consistent). how: vma_file (bit 0: file is a vma's file, at
  * file_mprotect), modified (bit 1: the mapping has an anon_vma), hook << 8.
@@ -661,13 +702,15 @@ static __attribute__((noinline)) int em_verdict(struct em_cover *c, int class,
 		em_count(slot, EM_UNKNOWN);
 		if (class == 2)
 			em_fault(EM_FAULT_UNKNOWN);
-		return em_refuse(c, class, EM_UNKNOWN, hook, file, path_file);
+		return em_refuse(c, class, EM_UNKNOWN, hook, file, path_file,
+				 0);
 	}
 	if (anon > 0 || modified) {
 		__u32 cell = modified && !anon ? EM_MODIFIED : (__u32)anon;
 		em_count(slot, cell);
 		if (c->flags & SE_EXEC_MAP_DENY_ANON)
-			return em_refuse(c, class, cell, hook, file, path_file);
+			return em_refuse(c, class, cell, hook, file, path_file,
+					 0);
 		return 0;
 	}
 	if ((c->flags & SE_EXEC_MAP_EXE_EXEMPT) && em_is_exe(file, vma_file)) {
@@ -690,7 +733,7 @@ static __attribute__((noinline)) int em_verdict(struct em_cover *c, int class,
 	 * nothing; it is counted (EM_UNKNOWN) and reported, never NotReady. */
 	if (cell == EM_UNKNOWN && class == 2)
 		em_fault(EM_FAULT_UNKNOWN);
-	return em_refuse(c, class, cell, hook, file, path_file);
+	return em_refuse(c, class, cell, hook, file, path_file, 0);
 }
 
 /* Common body. file is the mapped file (null: MAP_ANONYMOUS); vma_file says
@@ -749,7 +792,7 @@ static __always_inline int em_judge(struct file *file, int vma_file,
 	if (class == 2)
 		em_fault(EM_FAULT_UNKNOWN);
 	return em_refuse(&c, class, EM_UNKNOWN, hook, file,
-			 vma_file ? 0 : file);
+			 vma_file ? 0 : file, 1);
 }
 
 /* A denial of an earlier LSM program stays. The prior verdict is the context

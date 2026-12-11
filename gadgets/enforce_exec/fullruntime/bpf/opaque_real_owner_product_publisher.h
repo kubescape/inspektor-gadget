@@ -591,32 +591,31 @@ real_owner_epoch_bind(__u64 scope, __u64 uid, __u32 bank)
 	return 1;
 }
 
-/* Live mode switch K3 (interface only). Route lock held. A class change
- * toward Strict will be refused here (OPAQUE_REAL_CMD_TAINTED) when the
- * route's taint sequence differs from the request's taint_sequence or its
- * sticky uncovered counter is nonzero; both live in a per-slot map stamped
- * with the incarnation, looked up by the caller BEFORE this lock section
- * (never a lookup under the lock). Until K3 nothing is tainted. */
+/* Live mode switch K3. Route lock held. A class change toward Strict is
+ * refused (OPAQUE_REAL_CMD_TAINTED) when the route's K3 cell (shared_k3.h)
+ * is missing or of another incarnation, has sticky history, or its taint
+ * sequence moved from the request's taint_sequence (the value the agent's
+ * census read). The cell is looked up by the caller BEFORE this lock
+ * section (never a lookup under the lock). */
 static __always_inline int real_owner_class_change_tainted_locked(
-	const struct se_route_anchor *route,
+	const struct se_route_anchor *route, const struct se_k3_route *k3,
 	const struct opaque_real_route_publish_request *r)
 {
-	(void)route;
-	(void)r;
-	return 0;
+	return se_k3_tainted_locked(k3, route->incarnation, r->taint_sequence);
 }
 
 /* Under the route lock: the complete commit preflight, the epoch store and
  * the commit pair, with the adoption marker for a first publication.
  * 0 committed, 1 preflight refused (retryable; for a class change also a
- * route with holders), 3 latched, 10 tainted (K3, not yet returned).
+ * route with holders), 3 latched, 10 tainted (K3: Audit -> Strict only).
  * class_change: the request's OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE (a
- * revision only). */
+ * revision only). k3: the slot's K3 cell, looked up before the lock; a
+ * first publication resets it to this incarnation. */
 static __always_inline int real_owner_commit_locked(
 	struct se_route_anchor *route, struct se_binding_snapshots *b,
 	__u32 record, __u64 serial, struct se_epoch_cell *cell,
 	const struct opaque_real_route_publish_request *r, __u32 first,
-	__u32 class_change)
+	__u32 class_change, struct se_k3_route *k3)
 {
 	if (record >= 2)
 		return OPAQUE_REAL_CMD_INVARIANT;
@@ -650,7 +649,7 @@ static __always_inline int real_owner_commit_locked(
 			return OPAQUE_REAL_CMD_RETRY;
 		/* K3 hook: Audit -> Strict refuses a tainted route. */
 		if (s->execution_class == 2 &&
-		    real_owner_class_change_tainted_locked(route, r))
+		    real_owner_class_change_tainted_locked(route, k3, r))
 			return OPAQUE_REAL_CMD_TAINTED;
 	}
 	cell->scope = route->scope;
@@ -660,6 +659,8 @@ static __always_inline int real_owner_commit_locked(
 	if (first) {
 		route->adopting = 1;
 		route->adopting_faults = 0;
+		/* K3: a new incarnation starts with no taint history. */
+		se_k3_reset_locked(k3, route->incarnation);
 	}
 	return OPAQUE_REAL_CMD_OK;
 }
@@ -695,7 +696,8 @@ real_owner_publish_first(const struct opaque_real_route_publish_request *r)
 		bpf_map_lookup_elem(&se_image_bindings, &slot);
 	__u32 bank = r->bank;
 	struct se_epoch_cell *cell = SE_EPOCH_BANK_LOOKUP(&bank);
-	if (!binding || !route || !state || !images || !cell)
+	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
+	if (!binding || !route || !state || !images || !cell || !k3)
 		return OPAQUE_REAL_CMD_INVARIANT;
 	if (!r->init_tgid || !r->init_start_ticks || !r->init_mntns ||
 	    !r->init_role)
@@ -781,7 +783,7 @@ real_owner_publish_first(const struct opaque_real_route_publish_request *r)
 	bpf_spin_lock(&route->lock);
 	code = route->incarnation == incarnation ?
 		       real_owner_commit_locked(route, b, record, serial, cell,
-						r, 1, 0) :
+						r, 1, 0, k3) :
 		       OPAQUE_REAL_CMD_RETRY;
 	bpf_spin_unlock(&route->lock);
 	if (code != OPAQUE_REAL_CMD_OK)
@@ -852,6 +854,9 @@ real_owner_publish_revision(const struct opaque_real_route_publish_request *r)
 		bpf_map_lookup_elem(&opaque_real_adopt_state, &slot);
 	__u32 bank = r->bank;
 	struct se_epoch_cell *cell = SE_EPOCH_BANK_LOOKUP(&bank);
+	/* K3: the class-change commit check's cell (an ordinary revision
+	 * does not read it). */
+	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
 	if (!binding || !route || !state || !cell)
 		return OPAQUE_REAL_CMD_INVARIANT;
 	struct se_binding_images *images =
@@ -964,7 +969,7 @@ real_owner_publish_revision(const struct opaque_real_route_publish_request *r)
 	bpf_spin_lock(&route->lock);
 	code = route->incarnation == incarnation ?
 		       real_owner_commit_locked(route, b, record, serial, cell,
-						r, 0, class_change) :
+						r, 0, class_change, k3) :
 		       OPAQUE_REAL_CMD_RETRY;
 	__u64 generation = b->generation;
 	bpf_spin_unlock(&route->lock);
@@ -1906,6 +1911,119 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 		state->adopt_failed = 1;
 	bpf_spin_unlock(&state->lock);
 	return cleared ? OPAQUE_REAL_CMD_OK : OPAQUE_REAL_CMD_REFUSED;
+}
+
+/* Live mode switch K3: opaque_real_route_census (syscall.s), read-only.
+ * For one route (slot, incarnation, cgroup) it reads the K3 cell under the
+ * route lock FIRST, then walks the cgroup's tasks once (as
+ * opaque_real_adopt_finish does) and counts:
+ *   untracked    no se_opaque_keys entry (ENTRY, an unevaluated birth);
+ *   tainted      the TASK taint word is set (shared_k3.h);
+ *   quarantined  the TASK is QUARANTINED;
+ *   unreadable   a TASK whose payload could not be read as this locator's
+ *                (a stale or recycled locator): the agent counts it as
+ *                tainted.
+ * Every count is lockless and advisory: the authority is the class-change
+ * commit, which refuses if the taint sequence moved after this read (a
+ * taint event sets its mark before it moves the sequence, so a mark set
+ * before the read is seen by the walk that follows it). The response is
+ * written into the request (the syscall context is copied back). Codes: 0
+ * ok, 2 no such ACTIVE route (or not this incarnation or cgroup), 5 auth,
+ * -1 invariant; also 2 when the walk could not start. */
+struct opaque_real_route_census_request {
+	struct opaque_real_cmd_header header;
+	__u64 cgroup;
+	__u32 slot, incarnation;
+	/* Out. */
+	__u64 taint_sequence, sticky;
+	__u32 stamped, iterated, untracked, tainted, quarantined, unreadable;
+};
+_Static_assert(sizeof(struct opaque_real_route_census_request) == 80,
+	       "K3 census request wire");
+
+SEC("syscall.s")
+int opaque_real_route_census(struct opaque_real_route_census_request *r)
+{
+	if (!r || !real_owner_cmd_authenticate(&r->header))
+		return OPAQUE_REAL_CMD_AUTH;
+	__u32 slot = r->slot, incarnation = r->incarnation;
+	__u64 cgroup = r->cgroup;
+	r->taint_sequence = 0;
+	r->sticky = 0;
+	r->stamped = 0;
+	r->iterated = 0;
+	r->untracked = 0;
+	r->tainted = 0;
+	r->quarantined = 0;
+	r->unreadable = 0;
+	if (slot >= SE_PROFILE_BINDINGS || !incarnation || !cgroup)
+		return OPAQUE_REAL_CMD_REFUSED;
+	struct se_route_anchor *route = SE_ROUTE_LOOKUP(&slot);
+	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
+	if (!route || !k3)
+		return OPAQUE_REAL_CMD_INVARIANT;
+	int live = 0;
+	__u64 sequence = 0, sticky = 0;
+	__u32 stamped = 0;
+	bpf_spin_lock(&route->lock);
+	if (route->incarnation == incarnation &&
+	    route->cgroup_identity == cgroup && route->payload_slot == slot &&
+	    route->phase == SE_ROUTE_ACTIVE) {
+		live = 1;
+		sequence = k3->taint_sequence;
+		sticky = k3->sticky;
+		stamped = k3->incarnation == incarnation;
+	}
+	bpf_spin_unlock(&route->lock);
+	if (!live)
+		return OPAQUE_REAL_CMD_REFUSED;
+	r->taint_sequence = sequence;
+	r->sticky = sticky;
+	r->stamped = stamped;
+	struct cgroup *group = bpf_cgroup_from_id(cgroup);
+	if (!group)
+		return OPAQUE_REAL_CMD_REFUSED;
+	__u32 iterated = 0, untracked = 0, tainted = 0, quarantined = 0,
+	      unreadable = 0;
+	struct bpf_iter_css_task it;
+	struct task_struct *task;
+	int started = bpf_iter_css_task_new(&it, &group->self, 0) == 0;
+	bpf_rcu_read_lock();
+	while (started && (task = bpf_iter_css_task_next(&it))) {
+		__u64 physical = (__u64)task;
+		iterated++;
+		const __u64 *have =
+			bpf_map_lookup_elem(&se_opaque_keys, &physical);
+		if (!have) {
+			untracked++;
+			continue;
+		}
+		__u64 locator = se_ol_load_scalar(have);
+		__u32 at = 0;
+		const struct se_ol_meta *meta = 0;
+		const struct se_pool_task_wire *payload = 0;
+		if (se_ol_decode(locator, &at) == SE_OL_OK) {
+			meta = SE_OL_META_LOOKUP(at);
+			payload = (const void *)SE_OL_PAYLOAD_LOOKUP(at);
+		}
+		if (!meta || !payload || meta->locator != locator) {
+			unreadable++;
+			continue;
+		}
+		if (payload->k3_taint)
+			tainted++;
+		if (payload->semantic.flags & SE_TASK_QUARANTINED)
+			quarantined++;
+	}
+	bpf_rcu_read_unlock();
+	bpf_iter_css_task_destroy(&it);
+	bpf_cgroup_release(group);
+	r->iterated = iterated;
+	r->untracked = untracked;
+	r->tainted = tainted;
+	r->quarantined = quarantined;
+	r->unreadable = unreadable;
+	return started ? OPAQUE_REAL_CMD_OK : OPAQUE_REAL_CMD_REFUSED;
 }
 
 /* Quarantine every adopted entry of this slot in one run (design 13.6;

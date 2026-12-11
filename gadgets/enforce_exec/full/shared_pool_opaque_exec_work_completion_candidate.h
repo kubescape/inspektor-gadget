@@ -7,6 +7,7 @@
 	!defined(ENFORCE_EXEC_SHARED_POOL_OPAQUE_WORK_CATALOGUE_CANDIDATE_H)
 #error "prepared exec WORK completion needs exact reader and scoped catalogue"
 #endif
+#include "shared_k3.h"
 
 /* A plain trace receipt is only terminal evidence. It becomes usable after
  * the caller opens and locks this exact charged live TASK; reader authority is
@@ -260,10 +261,22 @@ se_owk_patch_publish_scoped(struct er_state *state,
 		state->version++;
 	return 0;
 }
+/* Live mode switch K3: an exec taints its TASK when it succeeded although
+ * the policy denies it: a known deny (an Audit would-deny), or an uncertain
+ * deny (global_unknown: FE_AUDIT_UNCERTAIN_FALLBACK, and also
+ * FE_AUDIT_GLOBAL_SUPPRESS). Over-tainting only refuses more Audit ->
+ * Strict changes, which fails closed. */
+static __attribute__((always_inline)) inline int
+se_k3_exec_taints(const struct se_exec_transaction *tx, int success)
+{
+	return success && (tx->known_deny || tx->global_unknown);
+}
+/* taint: se_k3_exec_taints of this transaction; the word is set with the
+ * commit, under the TASK lock, and never cleared. */
 static __attribute__((always_inline)) inline int
 se_owk_exec_complete_scoped_locked(struct se_task_state *task,
 				   const struct se_exec_work *work,
-				   __u64 authority)
+				   __u64 authority, int taint)
 {
 	if (task->physical_cookie != work->physical_cookie ||
 	    task->scope_cookie != work->scope_cookie ||
@@ -276,6 +289,9 @@ se_owk_exec_complete_scoped_locked(struct se_task_state *task,
 					authority))
 		return -1;
 	task->exec.owned = 0;
+	if (taint)
+		((struct se_pool_task_wire *)task)->k3_taint |=
+			SE_K3_TASK_TAINTED;
 	return 0;
 }
 
@@ -286,7 +302,7 @@ se_owk_exec_complete_scoped_locked(struct se_task_state *task,
  * A failed postcommit reader release requires an exact TASK/invocation retry. */
 static __attribute__((noinline)) int
 se_owk_exec_complete_reader(struct se_owk_semantic_handle *handle, __u64 bprm,
-			    __u64 invocation, int success)
+			    __u64 invocation, int success, struct se_k3_route *k3)
 {
 	if (!handle || handle->held != 1 || !handle->owner || !handle->ticket ||
 	    !handle->payload || !bprm || !invocation ||
@@ -305,8 +321,9 @@ se_owk_exec_complete_reader(struct se_owk_semantic_handle *handle, __u64 bprm,
 	int status = se_op_task_semantic_begin(owner, &task);
 	if (status != SE_OL_OK)
 		return status;
+	int taint = se_k3_exec_taints(&history->transaction, success);
 	int committed = !se_owk_exec_complete_scoped_locked(
-		task, history, history->transaction.generation);
+		task, history, history->transaction.generation, taint);
 	se_op_task_semantic_end(owner, &task);
 	if (!committed)
 		return SE_OL_STALE;
@@ -316,6 +333,11 @@ se_owk_exec_complete_reader(struct se_owk_semantic_handle *handle, __u64 bprm,
 	if (!route || !binding)
 		return SE_OL_CORRUPT;
 	bpf_spin_lock(&route->lock);
+	/* K3 (DESIGN 3.6 addition C): the sequence moves while this reader is
+	 * still held, so a class change is busy until the release, and a
+	 * census that read the old sequence already sees the TASK word. */
+	if (taint)
+		se_k3_taint_locked(k3);
 	int released = se_exec_reader_release_locked(
 		binding,
 		&((struct se_pool_task_wire *)owner->payload)->semantic,

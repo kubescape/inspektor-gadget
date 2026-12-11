@@ -1193,12 +1193,14 @@ User-approved G025 capacity thresholds:
     cross-generation qualified. `BirthParkHealth`, `Ready` and `Inspect`:
     a latched park is a sticky Degraded fault; a stale park or a failed
     take is Degraded for 60 s (`FailClosedRateDegradedWindow`).
-- **Live mode switch: kernel contract** (K1, K2, addition B; K3 interface
-  only; product-publisher objects; host contracts
+- **Live mode switch: kernel contract** (K1, K2, addition B, K3;
+  product-publisher objects; host contracts
   `testdata/route_holders_contract.c` (`class-change-*`),
   `testdata/birth_park_contract.c` (`class-change`) and
   `testdata/opaque_exec_capsule_task_storage_contract.c`
-  (`frozen-class-change`, `fault-claim-identity`)). Drain-then-flip: the
+  (`frozen-class-change`, `fault-claim-identity`), `testdata/k3_contract.c`
+  and `full/test/host/opaque_locator_candidate.c` (the TASK taint word);
+  source pins `TestK3SourcePins`). Drain-then-flip: the
   class stays anchor-level and changes only when nothing holds the route.
   - Wire: `opaque_real_route_publish_request` is 528 B. The former
     `reserved` word is `flags`; bit `OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE`
@@ -1222,8 +1224,7 @@ User-approved G025 capacity thresholds:
     `ErrSharedRevisionDraining`). The commit copies the new class into the
     anchor; the old record has no holder and is dropped at once. Toward
     Strict the K3 taint check runs next (`real_owner_class_change_tainted_
-    locked`, a stub that never refuses yet; its code is
-    `OPAQUE_REAL_CMD_TAINTED`, 10, not retryable).
+    locked`; its code is `OPAQUE_REAL_CMD_TAINTED`, 10, not retryable).
   - K2: see gap 2 above; it covers the fork and the first-exec
     qualification (`real_owner_birth_qualify`).
   - Addition B: an exec whose first admission froze its class without a
@@ -1237,6 +1238,53 @@ User-approved G025 capacity thresholds:
     not an Audit one. Strict to Audit fails closed as before. The hook
     `SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED` is where K3 bumps the
     sticky counter.
+  - K3 (`full/shared_k3.h`): Audit → Strict commits only on a route with
+    no taint the census cannot see. State:
+    - TASK taint word: `se_pool_task_wire.k3_taint` (offset 960, a union
+      with `semantic_extension`), zero at birth, set once and never
+      cleared for the TASK's life. Set by the exec terminal of a
+      successful exec that the policy would deny or could not decide
+      (`known_deny` or `global_unknown`; a GLOBAL_SUPPRESS route that sets
+      `global_unknown` over-taints, which only refuses more), and by an
+      Audit admission fault of a tracked task. A child inherits it at
+      birth, before its directory publication
+      (`se_op_parent_revalidate_held`).
+    - Route cell: the ARRAY `se_k3_routes` (one 24-byte
+      `struct se_k3_route` per slot: incarnation, taint_sequence, sticky),
+      written only under the slot's route lock and reset only at a first
+      publication's commit.
+    - `taint_sequence` moves at each taint event that leaves a mark the
+      census counts: a tainting exec terminal, an ENTRY admission (an
+      owned Audit claim of an untracked task), an Audit admission fault, a
+      birth the target did not construct under a non-Strict mode (except
+      while the route is still adopting: the adoption accounts for every
+      task).
+    - `sticky` moves at each Audit event that leaves no task mark: a root
+      barrier operation it would deny, a mapping-gate would-deny, a frozen
+      Audit exec under a Strict route (addition B), and an Audit fault of
+      a tracked task whose taint word could not be set.
+    - An Audit decision taken without a held claim (the mapping gate, an
+      unevaluated birth, an admission fault) is re-checked under the route
+      lock where its bump happens (`se_k3_audit_recheck`); the class read
+      last decides, so a route that turned Strict in between denies. The
+      mapping gate retries a moved route (`EM_RETRY`, bounded by
+      `em_judge`); its last pass decides.
+    - Census: `opaque_real_route_census` (syscall.s, read-only) {slot,
+      incarnation, cgroup} reads the cell under the route lock first, then
+      walks the cgroup's tasks and counts iterated, untracked (no
+      `se_opaque_keys` entry), tainted, quarantined and unreadable TASKs,
+      with taint_sequence, sticky and whether the cell is stamped for this
+      incarnation (0 ok, 2 no such ACTIVE route, 5 auth, -1 invariant).
+    - Commit (`se_k3_tainted_locked`, Audit → Strict only): refuses (10) a
+      missing cell, a cell of another incarnation (also a route adopted by
+      objects that predate the cell), sticky != 0, or a taint_sequence
+      other than the request's token.
+    - Not yet wired: `se_k3_routes` and `opaque_real_route_census` are not
+      in the Go product manifest (`shared_product_manifest.go`) or
+      `sharedProductCommands`. Product admission requires the exact name
+      set of the embedded objects, which predate K3; the names are added
+      with the object rotation. Until then no agent sends the flag (see
+      the class-change refusal below).
 - **Per-record route holders** (G019 gap 3, product-publisher objects only;
   host contract `testdata/route_holders_contract.c`):
   - The route anchor keeps its holder totals (`early_claims`,

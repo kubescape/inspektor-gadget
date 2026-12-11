@@ -31,6 +31,7 @@ static void bpf_spin_unlock(struct bpf_spin_lock *lock)
 #define ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE 1
 #define SE_ROUTE_CAPACITY 2
 #include "shared_route.h"
+#include "shared_k3.h"
 
 #define CGROUP 7
 #define SCOPE 31
@@ -39,11 +40,16 @@ static struct se_route_anchor a;
 static struct se_shared_binding b;
 static struct se_shared_object objects[3];
 static struct bpf_spin_lock object_authority; /* stands in for the route lock */
+/* Live mode switch K3: the slot's cell and the request's census token. */
+static struct se_k3_route k3;
+static __u64 token;
 
 static void reset(void)
 {
 	memset(&a, 0, sizeof(a));
 	memset(&b, 0, sizeof(b));
+	memset(&k3, 0xa5, sizeof(k3)); /* dirty: the first publication resets */
+	token = 0;
 	for (__u32 i = 0; i < 3; i++)
 		objects[i].state = (struct se_object){
 			.slot = i, .generation = 1, .phase = SE_OBJECT_READY
@@ -57,9 +63,11 @@ static void reset(void)
  * publication or revision), as real_owner_commit_locked does: a revision's
  * class verdict (se_route_revision_class: a flagless class change is
  * refused), the preflight, then for a class change the drain
- * (se_route_class_change_drained_locked). 0 committed, -1 refused, 1 busy
- * (a class change with holders); on -1 and 1 nothing changed but the
- * candidate, which is aborted. */
+ * (se_route_class_change_drained_locked), and toward Strict the K3 check
+ * (se_k3_tainted_locked against token); a first publication resets the K3
+ * cell. 0 committed, -1 refused, 1 busy (a class change with holders), 2
+ * tainted (K3); on -1, 1 and 2 nothing changed but the candidate, which is
+ * aborted. */
 static int publish_class(__u32 record, __u32 o, __u32 cls,
 			 __u32 class_change)
 {
@@ -77,6 +85,7 @@ static int publish_class(__u32 record, __u32 o, __u32 cls,
 				  &receipt));
 	assert(!se_snapshot_prepared_locked(&b.state.records[record]));
 	bpf_spin_lock(&a.lock);
+	int first_publication = a.phase != SE_ROUTE_ACTIVE;
 	int change = a.phase == SE_ROUTE_ACTIVE ?
 			     se_route_revision_class(class_change,
 						     a.execution_class, cls) :
@@ -91,9 +100,16 @@ static int publish_class(__u32 record, __u32 o, __u32 cls,
 				      !se_route_class_change_drained_locked(
 					      &a, &b.state) ?
 			      1 :
+		      change > 0 && cls == 2 &&
+				      se_k3_tainted_locked(&k3, a.incarnation,
+							   token) ?
+			      2 :
 			      0;
-	if (!refused)
+	if (!refused) {
 		se_route_commit_publish_locked(&a, &b.state, record);
+		if (first_publication)
+			se_k3_reset_locked(&k3, a.incarnation);
+	}
 	bpf_spin_unlock(&a.lock);
 	if (refused) {
 		struct se_snapshot *s = &b.state.records[record];
@@ -464,6 +480,71 @@ static void class_change_drain_backstops(void)
 	quiescent();
 }
 
+/* K3: Audit -> Strict refuses when the taint sequence moved since the
+ * census (token), and commits with the current token. Nothing changes on
+ * a refusal. */
+static void k3_sequence_moved(void)
+{
+	first();
+	assert(k3.incarnation == a.incarnation && !k3.taint_sequence &&
+	       !k3.sticky && !k3.reserved);
+	assert(!publish_class(1, 1, 1, 1) && a.execution_class == 1);
+	assert(!drop(0));
+	token = k3.taint_sequence;
+	bpf_spin_lock(&a.lock);
+	se_k3_taint_locked(&k3); /* a taint event after the census */
+	bpf_spin_unlock(&a.lock);
+	assert(publish_class(0, 2, 2, 1) == 2);
+	assert(a.execution_class == 1 && a.payload_generation == 2 &&
+	       a.active_record == 1 && !b.state.records[0].phase);
+	token = k3.taint_sequence; /* a fresh census */
+	assert(!publish_class(0, 2, 2, 1) && a.execution_class == 2);
+	assert(!drop(1));
+	quiescent();
+}
+
+/* K3: sticky history refuses Audit -> Strict for the incarnation, with any
+ * token; an ordinary revision does not reset it. */
+static void k3_sticky(void)
+{
+	first();
+	assert(!publish_class(1, 1, 1, 1) && !drop(0));
+	bpf_spin_lock(&a.lock);
+	se_k3_sticky_locked(&k3);
+	bpf_spin_unlock(&a.lock);
+	token = k3.taint_sequence;
+	assert(publish_class(0, 2, 2, 1) == 2 && a.execution_class == 1);
+	assert(!publish_class(0, 2, 1, 0) && a.execution_class == 1 &&
+	       k3.sticky == 1); /* a revision keeps the history */
+	assert(!drop(1));
+	assert(publish_class(1, 1, 2, 1) == 2 && a.execution_class == 1);
+	quiescent();
+}
+
+/* K3: Strict -> Audit ignores taint; a cell of another incarnation (or
+ * none) refuses Audit -> Strict. */
+static void k3_strict_to_audit_and_stale(void)
+{
+	first();
+	bpf_spin_lock(&a.lock);
+	se_k3_taint_locked(&k3);
+	se_k3_sticky_locked(&k3);
+	bpf_spin_unlock(&a.lock);
+	assert(!publish_class(1, 1, 1, 1) && a.execution_class == 1);
+	assert(!drop(0));
+	bpf_spin_lock(&a.lock);
+	k3 = (struct se_k3_route){ .incarnation = a.incarnation + 1 };
+	bpf_spin_unlock(&a.lock);
+	token = 0;
+	assert(publish_class(0, 2, 2, 1) == 2 && a.execution_class == 1);
+	assert(se_k3_tainted_locked(0, a.incarnation, 0));
+	assert(se_k3_tainted_locked(&k3, 0, 0)); /* no incarnation */
+	k3.incarnation = a.incarnation;
+	assert(!publish_class(0, 2, 2, 1) && a.execution_class == 2);
+	assert(!drop(1));
+	quiescent();
+}
+
 /* se_route_revision_class truth table. */
 static void class_change_verdict(void)
 {
@@ -495,6 +576,9 @@ int main(int argc, char **argv)
 		{ "class-change-busy-reader", class_change_busy_reader },
 		{ "class-change-drain-backstops", class_change_drain_backstops },
 		{ "class-change-verdict", class_change_verdict },
+		{ "k3-sequence-moved", k3_sequence_moved },
+		{ "k3-sticky", k3_sticky },
+		{ "k3-strict-to-audit-and-stale", k3_strict_to_audit_and_stale },
 	};
 	for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
 		if (strcmp(argv[1], "all") &&

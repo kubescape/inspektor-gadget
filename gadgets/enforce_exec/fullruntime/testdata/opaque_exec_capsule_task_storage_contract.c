@@ -60,6 +60,13 @@ static unsigned stats[32];
 #define SE_CAP_STAT(index) (stats[(index)]++)
 /* The product object's adapter (review OQ). */
 #define SE_CAP_ENTRY_MARKS_LIVE_CAPSULE 1
+/* Live mode switch K3: the product's sticky bump in addition B's hook. */
+#include "shared_k3.h"
+static struct se_k3_route k3cells[SE_ROUTE_CAPACITY];
+#define SE_CAP_K3_LOOKUP(slot) \
+	((slot) < SE_ROUTE_CAPACITY ? &k3cells[(slot)] : 0)
+#define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a, k3) \
+	se_k3_sticky_locked(k3)
 #include "shared_exec_capsule.h"
 #define ERESTARTNOINTR 513 /* kernel-internal errno */
 
@@ -158,6 +165,7 @@ static void reset(void)
 	memset(routes, 0, sizeof(routes));
 	memset(storage, 0, sizeof(storage));
 	memset(stats, 0, sizeof(stats));
+	memset(k3cells, 0, sizeof(k3cells));
 	sequence = 0;
 	create_fails = creates = 0;
 	current_cgroup = CG_UNSELECTED;
@@ -412,9 +420,13 @@ static void frozen_class_change(void)
 	flip(0, other);
 	assert(admit(&A, CG_AUDIT) == 4);
 	assert(admit(&A, CG_UNSELECTED) == 4); /* migrated: same route */
+	/* K3: each frozen Audit pass denied under Strict is sticky history. */
+	assert(k3cells[0].sticky == (original == 1 ? 2 : 0) &&
+	       !k3cells[0].taint_sequence && !k3cells[1].sticky);
 	routes[0].incarnation++; /* withdrawn and republished */
 	assert(admit(&A, CG_AUDIT) == fault_of(original));
 	routes[0].incarnation--;
+	assert(k3cells[0].sticky == (original == 1 ? 2 : 0));
 	assert(terminal(&A, 0) == 1);
 	quiescent();
 
@@ -430,6 +442,7 @@ static void frozen_class_change(void)
 	       c->owner.token.slot == 0 && c->owner.token.incarnation == 1);
 	flip(0, other);
 	assert(admit(&A, CG_AUDIT) == 4);
+	assert(k3cells[0].sticky == (original == 1));
 	assert(terminal(&A, 0) == 1);
 	quiescent();
 
@@ -445,6 +458,7 @@ static void frozen_class_change(void)
 	       c->owner.token.incarnation == 1);
 	flip(1, original);
 	assert(admit(&A, CG_STRICT) == 4);
+	assert(k3cells[1].sticky == (other == 1) && !k3cells[0].sticky);
 	assert(terminal(&A, 0) == 1);
 	quiescent();
 
@@ -456,6 +470,7 @@ static void frozen_class_change(void)
 	assert(capsule_of(A.task)->flags & SE_CAP_F_IDENT);
 	flip(0, other);
 	assert(admit(&A, CG_AUDIT) == 4);
+	assert(k3cells[0].sticky == (original == 1));
 	assert(terminal(&A, 0) == 1);
 	quiescent();
 }
