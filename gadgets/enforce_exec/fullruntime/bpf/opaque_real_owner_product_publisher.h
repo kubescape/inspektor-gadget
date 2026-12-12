@@ -51,12 +51,20 @@ _Static_assert(sizeof(struct se_route_anchor) == 176,
  * route must never be published or adopted onto hooks that would not
  * enforce it. */
 #define OPAQUE_REAL_CMD_UNARMED 7
-/* Live mode switch K3 (interface only): a class-change commit toward Strict
- * refused because the route's history is tainted (a taint sequence moved
- * since the request's census, or a sticky uncovered event). Not retryable
- * now; a restart is required. No path returns it yet (8 and 9 are the
- * image codes, opaque_real_owner_product_image.h). */
+/* Live mode switch K3: a class-change commit toward Strict refused because
+ * the route's history is tainted (real_owner_class_change_tainted_locked:
+ * the taint sequence moved since the request's census, sticky history, or
+ * a cell of another incarnation). Not retryable now; a restart is
+ * required. (8 and 9 are the image codes, opaque_real_owner_product_image.h.) */
 #define OPAQUE_REAL_CMD_TAINTED 10
+/* Live mode switch K1: a class-change commit found holders on the route
+ * (se_route_class_change_drained_locked 0): claims, pins, readers, a
+ * RETIRING record or an unresolved source, which leave on their own.
+ * Nothing changed; the only code userspace waits out (its drain timeout,
+ * then ErrSharedRevisionDraining). Every other refusal of a class change,
+ * a generation mismatch or a route not ACTIVE included, stays 1 and is
+ * returned at once. Only a request with the class-change flag gets it. */
+#define OPAQUE_REAL_CMD_BUSY 11
 #define OPAQUE_REAL_CMD_INVARIANT -1
 
 struct opaque_real_cmd_header {
@@ -323,11 +331,13 @@ static __always_inline int real_owner_publish_fault(__u32 point)
  * drain): a retry after a committed flip is not an error. With the flag
  * and another class the commit also requires, under the route lock, a
  * route with no holder at all (se_route_class_change_drained_locked): busy
- * is 1 (retryable; userspace maps it to ErrSharedRevisionDraining). Toward
- * Strict the K3 taint check (stub, never refuses yet) returns 10.
- * taint_sequence carries the K3 census token: zero unless the flag is set
- * (not read yet). The flag on a first publication, an unknown flag bit or
- * a token without the flag is 1, as any malformed request.
+ * is 11 (OPAQUE_REAL_CMD_BUSY, which userspace waits out, then
+ * ErrSharedRevisionDraining); a route not ACTIVE or still adopting is 1, at
+ * once. Toward Strict the K3 taint check (se_k3_tainted_locked) refuses
+ * with 10. taint_sequence carries the K3 census token: zero unless the
+ * flag is set, compared with the cell's sequence by that check. The flag
+ * on a first publication, an unknown flag bit or a token without the flag
+ * is 1, as any malformed request.
  * The request grew from 520 to 528 bytes for that token. A syscall
  * program refuses a context shorter than its highest read offset
  * (max_ctx_offset), so a 520-byte sender fails EVERY command on this
@@ -645,8 +655,11 @@ static __always_inline int real_owner_commit_locked(
 	    se_route_revision_class(class_change, route->execution_class,
 				    s->execution_class) > 0) {
 		/* K1 drain-then-flip: no holder may straddle the flip. */
-		if (!se_route_class_change_drained_locked(route, b))
+		int drained = se_route_class_change_drained_locked(route, b);
+		if (drained < 0)
 			return OPAQUE_REAL_CMD_RETRY;
+		if (!drained)
+			return OPAQUE_REAL_CMD_BUSY;
 		/* K3 hook: Audit -> Strict refuses a tainted route. */
 		if (s->execution_class == 2 &&
 		    real_owner_class_change_tainted_locked(route, k3, r))
@@ -2010,7 +2023,12 @@ int opaque_real_route_census(struct opaque_real_route_census_request *r)
 			meta = SE_OL_META_LOOKUP(at);
 			payload = (const void *)SE_OL_PAYLOAD_LOOKUP(at);
 		}
-		if (!meta || !payload || meta->locator != locator) {
+		/* A TASK charged to another route or incarnation (a task
+		 * moved in from another bound cgroup) carries no taint this
+		 * route recorded: counted unreadable, that is as tainted. */
+		if (!meta || !payload || meta->locator != locator ||
+		    meta->account_slot != slot ||
+		    meta->account_incarnation != incarnation) {
 			unreadable++;
 			continue;
 		}

@@ -436,14 +436,15 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	}
 	// Live mode switch K1: only a flagged revision may change the class;
 	// its commit drains first (no holder at all, under the route lock),
-	// then the K3 taint hook (a stub until K3); the first publication
+	// (busy is OPAQUE_REAL_CMD_BUSY, a route not ACTIVE or adopting plain
+	// RETRY), then the K3 taint hook; the first publication
 	// never passes the flag; the request is 528 bytes with flags and the
 	// K3 token checked at the entry.
 	for _, pin := range []string{
 		"__u32 class_change = r->flags & OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE;",
 		"if (!first && se_route_revision_class(class_change,\n\t\t\t\t\t      route->execution_class,\n\t\t\t\t\t      s->execution_class) > 0) {\n" +
 			"\t\t/* K1 drain-then-flip: no holder may straddle the flip. */\n" +
-			"\t\tif (!se_route_class_change_drained_locked(route, b))\n\t\t\treturn OPAQUE_REAL_CMD_RETRY;\n" +
+			"\t\tint drained = se_route_class_change_drained_locked(route, b);\n\t\tif (drained < 0)\n\t\t\treturn OPAQUE_REAL_CMD_RETRY;\n\t\tif (!drained)\n\t\t\treturn OPAQUE_REAL_CMD_BUSY;\n" +
 			"\t\t/* K3 hook: Audit -> Strict refuses a tainted route. */\n" +
 			"\t\tif (s->execution_class == 2 &&\n\t\t    real_owner_class_change_tainted_locked(route, k3, r))\n" +
 			"\t\t\treturn OPAQUE_REAL_CMD_TAINTED;\n\t}\n\tcell->scope = route->scope;",

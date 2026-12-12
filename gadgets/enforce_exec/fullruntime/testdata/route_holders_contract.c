@@ -94,6 +94,9 @@ static int publish_class(__u32 record, __u32 o, __u32 cls, __u32 class_change)
 					    b.state.records[record].serial,
 					    a.admission_serial) ?
 			      -1 :
+		      change > 0 && se_route_class_change_drained_locked(
+					    &a, &b.state) < 0 ?
+			      -1 :
 		      change > 0 && !se_route_class_change_drained_locked(
 					    &a, &b.state) ?
 			      1 :
@@ -455,24 +458,30 @@ static void class_change_drain_backstops(void)
 	assert(!publish(1, 1)); /* same class, record 0 RETIRING and held */
 	assert(!release(&c));
 	bpf_spin_lock(&a.lock);
-	assert(!se_route_class_change_drained_locked(&a, &b.state));
+	assert(se_route_class_change_drained_locked(&a, &b.state) == 0);
 	b.state.records[0].phase = SE_SNAPSHOT_FREE; /* mirror alone */
-	assert(!se_route_class_change_drained_locked(&a, &b.state));
+	assert(se_route_class_change_drained_locked(&a, &b.state) == 0);
 	b.state.records[0].phase = SE_SNAPSHOT_RETIRING;
 	bpf_spin_unlock(&a.lock);
 	assert(!drop(0));
 	bpf_spin_lock(&a.lock);
-	assert(se_route_class_change_drained_locked(&a, &b.state));
+	assert(se_route_class_change_drained_locked(&a, &b.state) == 1);
+	/* Holders that leave on their own: busy (0, OPAQUE_REAL_CMD_BUSY). */
 	a.unresolved_sources = 1;
-	assert(!se_route_class_change_drained_locked(&a, &b.state));
+	assert(se_route_class_change_drained_locked(&a, &b.state) == 0);
 	a.unresolved_sources = 0;
+	/* A route waiting for holders cannot fix: -1 (plain retry, at once),
+	 * even with holders. */
 	a.adopting = 1;
-	assert(!se_route_class_change_drained_locked(&a, &b.state));
+	assert(se_route_class_change_drained_locked(&a, &b.state) == -1);
+	a.source_pins = 1;
+	assert(se_route_class_change_drained_locked(&a, &b.state) == -1);
+	a.source_pins = 0;
 	a.adopting = 0;
 	a.phase = SE_ROUTE_WITHDRAWN;
-	assert(!se_route_class_change_drained_locked(&a, &b.state));
+	assert(se_route_class_change_drained_locked(&a, &b.state) == -1);
 	a.phase = SE_ROUTE_ACTIVE;
-	assert(se_route_class_change_drained_locked(&a, &b.state));
+	assert(se_route_class_change_drained_locked(&a, &b.state) == 1);
 	bpf_spin_unlock(&a.lock);
 	quiescent();
 }

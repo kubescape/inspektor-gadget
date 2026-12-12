@@ -211,13 +211,17 @@ se_route_revision_class(__u32 class_change, __u32 route_class,
  * the route ACTIVE and not adopting; no early claim and no source pin on
  * the route (the totals cover both records); no reader of either record;
  * no RETIRING record in the binding or in the anchor's per-record mirrors;
- * no unresolved source. 1 drained, 0 busy (the caller's retryable code). */
+ * no unresolved source. 1 drained; 0 busy, holders that leave on their own
+ * (the caller's OPAQUE_REAL_CMD_BUSY, which userspace waits out); -1 a
+ * route not ACTIVE or still adopting, which waiting for holders cannot
+ * fix (the caller's plain retryable code, returned at once). */
 static __attribute__((always_inline)) inline int
 se_route_class_change_drained_locked(const struct se_route_anchor *a,
 				     const struct se_binding_snapshots *b)
 {
-	return a->phase == SE_ROUTE_ACTIVE && !a->adopting &&
-	       !a->early_claims && !a->source_pins && !a->unresolved_sources &&
+	if (a->phase != SE_ROUTE_ACTIVE || a->adopting)
+		return -1;
+	return !a->early_claims && !a->source_pins && !a->unresolved_sources &&
 	       !b->records[0].claims && !b->records[1].claims &&
 	       b->records[0].phase != SE_SNAPSHOT_RETIRING &&
 	       b->records[1].phase != SE_SNAPSHOT_RETIRING &&

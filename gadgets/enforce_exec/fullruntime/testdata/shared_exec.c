@@ -482,6 +482,26 @@ static void k3_audit_unknown_marks(void)
 	       bit.hard_fault == SE_EXEC_AUDIT_UNKNOWN);
 	se_exec_fault_locked(&bit);
 	assert(bit.hard_fault == (SE_EXEC_HARD_FAULT | SE_EXEC_AUDIT_UNKNOWN));
+	/* Two passes of one interpreted Audit exec propose different roles
+	 * for policy 0, each pass clean on its own: the second records the
+	 * conflict (conflicts, uncertain, no grant) but, with no enforced
+	 * write, no fault. Under Strict the writes are enforced and the same
+	 * conflict faults; the exec terminal taints on conflicts. */
+	struct se_exec_transaction passes = { .owned = 1, .policy_count = 1 };
+	struct fe_decision first = { .mode = 1 }, second = { .mode = 1 };
+	first.proposed_roles[0] = 5;
+	second.proposed_roles[0] = 6;
+	assert(!se_exec_propose_locked(&passes, &first) && passes.grants == 1 &&
+	       !passes.conflicts);
+	assert(!se_exec_propose_locked(&passes, &second) &&
+	       passes.conflicts == 1 && passes.uncertain == 1 &&
+	       !passes.grants && !passes.hard_fault && !passes.known_deny &&
+	       !passes.global_unknown);
+	struct se_exec_transaction enforced = { .owned = 1, .policy_count = 1 };
+	second.enforced_writes = 1;
+	assert(!se_exec_propose_locked(&enforced, &first));
+	assert(se_exec_propose_locked(&enforced, &second) == -1 &&
+	       (enforced.hard_fault & SE_EXEC_HARD_FAULT));
 }
 /* Differential check of the flattened role-fill step against the original
  * nested 8x16 loop (reference copied verbatim from before G005-B). */

@@ -651,9 +651,12 @@ long BPF_PROG(em_mmap_file, struct file *file, unsigned long reqprot,
 	 * (load_elf_binary under MMAP_PAGE_ZERO) then reads as a file with a
 	 * read fault: Strict denies it (fails closed, rare). With MAP_HUGETLB
 	 * the kernel passes its own hugetlbfs file: still anonymous memory. */
-	if (flags & EM_MAP_ANONYMOUS)
-		return em_judge(0, 0, 0, EM_HOOK_MMAP);
-	return em_judge(file, 0, 0, EM_HOOK_MMAP);
+	int r = flags & EM_MAP_ANONYMOUS ? em_judge(0, 0, 0, EM_HOOK_MMAP) :
+					   em_judge(file, 0, 0, EM_HOOK_MMAP);
+	/* EM_RETRY never leaves em_judge, but the 6.12 verifier does not prove
+	 * it and refuses an LSM exit of 1. Only an Audit route asks to judge
+	 * again (em_refuse), so a positive value allows: Audit never blocks. */
+	return r > 0 ? 0 : r;
 }
 
 SEC("lsm/file_mprotect")
@@ -668,6 +671,8 @@ long BPF_PROG(em_file_mprotect, struct vm_area_struct *vma,
 		return 0;
 	struct file *file = vma->vm_file;
 	int modified = file && vma->anon_vma;
-	return em_judge(file, 1, modified, EM_HOOK_MPROTECT);
+	int r = em_judge(file, 1, modified, EM_HOOK_MPROTECT);
+	/* As em_mmap_file: a positive value is an Audit route's, it allows. */
+	return r > 0 ? 0 : r;
 }
 #endif
