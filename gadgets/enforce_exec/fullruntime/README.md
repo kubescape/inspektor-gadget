@@ -651,8 +651,9 @@ Every host must follow these rules; the node enforces them by refusal.
   with `ErrSharedClassChange`, unless it sets
   `SharedBindingPolicy.AllowClassChange` on a node whose image advertises
   the switch (`NodeEnforcer.SupportsClassChange`; "Live mode switch: Go
-  API" below). The embedded objects predate the switch and do not
-  advertise it, so today the mode stays fixed: changing it needs a new
+  API" below). The pinned product images advertise it
+  (`SupportsClassChange` true). An older product image without the
+  annotation keeps the refusal: changing the mode there needs a new
   container.
 - **Strict needs the host pid and time namespaces.** Unless the agent runs
   in the initial pid and time namespaces, Strict publication is refused and
@@ -1363,10 +1364,9 @@ User-approved G025 capacity thresholds:
       commits the taint, and meanwhile the task's next exec (`exec: no
       policy program`, pending) or fork (`fork: source refusal`, terminal
       fault) leaves its own trace. A dead task is not counted.
-    - Go side: "Live mode switch: Go API" below. The embedded objects
-      predate K3 (no `se_k3_routes`, no `opaque_real_route_census`), so
-      their images do not advertise the switch and no agent sends the flag
-      until the object rotation.
+    - Go side: "Live mode switch: Go API" below. The pinned product
+      objects carry `se_k3_routes` and `opaque_real_route_census`, so their
+      images advertise the switch and an agent may send the flag.
 - **Live mode switch: Go API** (`shared_class_change.go`; tests
   `shared_class_change_test.go`, the wire in
   `TestSharedProductWireMatchesBPF`, and the attached
@@ -1376,11 +1376,11 @@ User-approved G025 capacity thresholds:
     carries both `se_k3_routes` and `opaque_real_route_census`
     (`sharedImageMetadata` sets it from the object). Admission
     (`sharedClassChangeOf`) refuses an image whose annotation and names
-    disagree, or that carries only some of the names. Such an object's
-    map and command are added to the generated product manifest for the
-    name check, so the rotation only adds the objects.
-    `NodeEnforcer.SupportsClassChange` reports it; the embedded objects
-    report false.
+    disagree, or that carries only some of the names. The generated
+    product manifest lists both names (the union that admission adds for a
+    class-change object is a no-op; `TestSharedProductManifestClassChange`).
+    `NodeEnforcer.SupportsClassChange` reports it: true on the pinned
+    product images.
   - Request: `SharedBindingPolicy.AllowClassChange`. `Publish` compiles a
     class-changing revision only with the flag on a node that advertises
     the switch (`compileLocked`); otherwise `ErrSharedClassChange`, as
@@ -2177,5 +2177,5 @@ last-good, that no policy object leaks, that the witness is unchanged, and
 that a same-class revision commits. A live switch is the exception: a
 revision with `SharedBindingPolicy.AllowClassChange` on a node that
 advertises it ("Live mode switch: Go API") sends the class-change flag.
-The embedded objects do not advertise it, so until the object rotation
-this refusal is unchanged for every host.
+The pinned product images advertise it; an older product image without
+the annotation keeps this refusal.
