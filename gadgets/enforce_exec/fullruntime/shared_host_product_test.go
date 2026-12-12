@@ -23,6 +23,11 @@ import (
 // and every live validator pass.
 func sharedProductExactManifest() *operators.NativeResources {
 	r := sharedProductFakeManifest()
+	// The pinned objects carry the live class change: the K3 cell has its
+	// exact geometry (validateSharedCandidateGeometry) and the census is a
+	// syscall command.
+	r.Maps[sharedClassChangeTaintMap] = sharedClassChangeGeometry(sharedCandidateQualificationProfile())
+	r.Programs[sharedClassChangeCensusCommand] = operators.NativeProgramResource{Type: uint32(ebpf.Syscall)}
 	for _, name := range sharedProductManifestMaps {
 		if _, ok := r.Maps[name]; !ok {
 			r.Maps[name] = operators.NativeMapResource{Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 4, MaxEntries: 1}

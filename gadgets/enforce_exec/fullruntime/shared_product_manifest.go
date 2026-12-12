@@ -15,14 +15,14 @@ package fullruntime
 // map and program name sets of the shared product object, generated from
 // the product objects of every architecture (the name sets are identical
 // across architectures) with sha256:
-//   - amd64 31d2aeb2c7b650b9c298a4e5e3274567100f3f01fd56318a2445688c551aa23d
-//   - amd64 537036dc3ecc24ed6b5c1302287d620249ce8d8a43ae618b9b085c5a3b33a5ac
-//   - amd64 7b5a44788c9583e747ca5713f2537eec1b4d51260f3ac0d367ed2cea8f6bbfb8
-//   - amd64 e84dc0c9ccf16bd1db5094425090aafcfd09ee494465d7a6fb3bdeded79779c4
-//   - arm64 04a68812e3499cbfe8859bb85a8a681e8d8641dd923d2de67322b5a35fc70504
-//   - arm64 766e023b546d24de323e49017f0cbb2f7a257236fcac02f7037c8fc272025d27
-//   - arm64 771913596d21e1da0b6b88453a1febf6771f1386b183b55d8b594a3942115c05
-//   - arm64 9260975c54422d4b2d5a26f50f991eb08bd95baa843b7da033c168b96bc037e7
+//   - amd64 3c12a3d9d9bc8d61594db37863ebab78aa526944db29c21685982ffa5ccc4a7e
+//   - amd64 498a7d783974580642537ecd1142c533772dc1a424b2670548969b5c15aedb4a
+//   - amd64 79f2b7fc06e7c236573c2c1fdb99016e4b37de56a1ca03feec045c0b5fb789c9
+//   - amd64 ccec2e5c8ba017c80326539c210a112c86120e802e66b6d46f36369f4b9c085e
+//   - arm64 3e86becccb9de832fc8c8c58892667a252e34aa4b5593ea6cb70b1287f396251
+//   - arm64 73ce6e38787c4ce2751048edefd58d5a5945fdc2939545f3e8fce853065b6c03
+//   - arm64 a91f2a855c1058ae1425d83dbd9fe590bf38c41ca48df8432dfba1edb7788625
+//   - arm64 c1f592008c91375e00502fd4e503fb4c9d3f6af3290239fb0664a1de7fcf1be0
 //
 // Product admission refuses any other name set (validateSharedProductManifest).
 var sharedProductManifestMaps = []string{
@@ -105,6 +105,7 @@ var sharedProductManifestMaps = []string{
 	"se_image_keys",
 	"se_image_scratch",
 	"se_image_witness",
+	"se_k3_routes",
 	"se_objects",
 	"se_opaque_accounts",
 	"se_opaque_archive",
@@ -161,6 +162,7 @@ var sharedProductManifestPrograms = []string{
 	"opaque_real_owner_terminal_retain_target",
 	"opaque_real_policy_stage",
 	"opaque_real_reap",
+	"opaque_real_route_census",
 	"opaque_real_route_drop_retired",
 	"opaque_real_route_publish",
 	"opaque_real_route_recycle",

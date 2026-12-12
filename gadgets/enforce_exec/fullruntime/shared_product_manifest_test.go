@@ -43,6 +43,31 @@ func TestSharedProductManifestSets(t *testing.T) {
 	}
 }
 
+// TestSharedProductManifestClassChange: the pinned product objects carry
+// the live class change (K3 cell and census command), so their images
+// advertise it (sharedImageMetadata sets SharedClassChangeAnnotation "1")
+// and a node on them reports SupportsClassChange. The union that
+// validateSharedProductManifest adds for a class-change object is then a
+// no-op. Before this rotation the manifest had neither name.
+func TestSharedProductManifestClassChange(t *testing.T) {
+	shape := sharedObjectShape{Maps: map[string]bool{}, Programs: map[string]bool{}}
+	for _, name := range sharedProductManifestMaps {
+		shape.Maps[name] = true
+	}
+	for _, name := range sharedProductManifestPrograms {
+		shape.Programs[name] = true
+	}
+	if got, err := sharedClassChangeShape(shape); err != nil || got != "1" {
+		t.Fatalf("product manifest class change %q %v, want \"1\"", got, err)
+	}
+	if got := sharedSortedUnion(sharedProductManifestMaps, sharedClassChangeMaps); !slices.Equal(got, sharedProductManifestMaps) {
+		t.Fatalf("class-change maps not in the product manifest: %v", got)
+	}
+	if got := sharedSortedUnion(sharedProductManifestPrograms, sharedClassChangePrograms); !slices.Equal(got, sharedProductManifestPrograms) {
+		t.Fatalf("class-change programs not in the product manifest: %v", got)
+	}
+}
+
 // TestSharedProductManifestMatchesObjects (plan 3.8): with
 // IG_ENFORCE_EXEC_PRODUCT_OBJECTS (comma or white-space separated object
 // paths, of either architecture) every object carries exactly the generated

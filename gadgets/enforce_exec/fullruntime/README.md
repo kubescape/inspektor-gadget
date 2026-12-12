@@ -411,14 +411,14 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `amd64` | `sha256:8c5f35933b0cffbc24d1f4bcf4bdb9a81d910cd63b1551653826555e991da5fe` | `sha256:94d3becf760fb603744451a795b0b308e3eae87398d4aed038436c4eb2239b1a` |
-| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `arm64` | `sha256:336dac904960efa621784fd87604db6a4bb4ba793fa51fc319d00d3c9e9e860a` | `sha256:94d3becf760fb603744451a795b0b308e3eae87398d4aed038436c4eb2239b1a` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:355b2beba0615b53a9f6a02f7939f05657fd75171e8bfaf03bf0774910846be7` | `sha256:83b273e0a2cc26e73576ea5014577c3b87b6fb8a919c3d065062dc87a8876fd1` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:98b753c550f83c9aa00bcd55caf6f34e173c8546e4ed8881468e7c772769780e` | `sha256:83b273e0a2cc26e73576ea5014577c3b87b6fb8a919c3d065062dc87a8876fd1` |
-| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `amd64` | `sha256:f9f6e87e23fe736de9cb33df4baec925fd0d9c1fc8002b64093d2675755db13d` | `sha256:118321c5bca4ff697f20effc785bf36bc5df2b9b9494e1aa31f21c59fdd6c8e9` |
-| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `arm64` | `sha256:baecde98ccf7c62d9cd285101756965fdf5c623a7f49eb6789c1226a5768c81b` | `sha256:118321c5bca4ff697f20effc785bf36bc5df2b9b9494e1aa31f21c59fdd6c8e9` |
-| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `amd64` | `sha256:26eb8882d4912013d612aa69354ded56ed307dd726878564039c968ff2c4b043` | `sha256:775fa433f440905a30f4f100107799b33992776a000f735786f4bd485dedb718` |
-| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `arm64` | `sha256:df7464dc02ecde4837a03b0f29852cbaeb4f5a14e7960dad878521e6687ab666` | `sha256:775fa433f440905a30f4f100107799b33992776a000f735786f4bd485dedb718` |
+| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `amd64` | `sha256:3a67e874375b0969adeee52f1e885936fd9f4e4353276f42be3cb26244c7c10c` | `sha256:a523cd3e824e64b6755115b5650fbce359efdbfaa8782c322f1d75729bda6fc4` |
+| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `arm64` | `sha256:d2484ed16495dc4bdcafbb3c73acaea630548996b34e4030c402bf6507471b7f` | `sha256:a523cd3e824e64b6755115b5650fbce359efdbfaa8782c322f1d75729bda6fc4` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:8184a292dcf02e227f3bbfe6ee17a447b7b6c99d1fb875edebfacdaf06dee7be` | `sha256:f2008dd1baaff30f9d7623fec61deec6d1000103973f3db0ed1e98f348141300` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:3b749170aaf5c7157d58b39ba5b0f8adf669031d1f5f572425e56ab188d3d290` | `sha256:f2008dd1baaff30f9d7623fec61deec6d1000103973f3db0ed1e98f348141300` |
+| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `amd64` | `sha256:a81bc8762ae354049b054e7287bc15bed66af80ab95163388a37b36cf9079897` | `sha256:0523dc465cba6a4dd999d3a81958e722628254c78de92b987d79f3befa821b79` |
+| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `arm64` | `sha256:a5d678e3f09530c32f9af9676e22c367f9fdce4b27c004da5d74c6abd0d17b8c` | `sha256:0523dc465cba6a4dd999d3a81958e722628254c78de92b987d79f3befa821b79` |
+| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `amd64` | `sha256:367286f576208e905c5d947df1abab2c8e75cb6d060f2e13020dea138c6964ce` | `sha256:0105018c483d43519e6ce93ecb7ce1706e4f9faa4d7628969055464084790c26` |
+| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `arm64` | `sha256:3da024b64abfb91a0f71120fdc121a3ae11e85cbc145c7448ae21a39b13ba0b1` | `sha256:0105018c483d43519e6ce93ecb7ce1706e4f9faa4d7628969055464084790c26` |
 
 The reference (tag) is not part of any digest.
 
@@ -651,8 +651,9 @@ Every host must follow these rules; the node enforces them by refusal.
   with `ErrSharedClassChange`, unless it sets
   `SharedBindingPolicy.AllowClassChange` on a node whose image advertises
   the switch (`NodeEnforcer.SupportsClassChange`; "Live mode switch: Go
-  API" below). The embedded objects predate the switch and do not
-  advertise it, so today the mode stays fixed: changing it needs a new
+  API" below). The pinned product images advertise it
+  (`SupportsClassChange` true). An older product image without the
+  annotation keeps the refusal: changing the mode there needs a new
   container.
 - **Strict needs the host pid and time namespaces.** Unless the agent runs
   in the initial pid and time namespaces, Strict publication is refused and
@@ -1363,10 +1364,9 @@ User-approved G025 capacity thresholds:
       commits the taint, and meanwhile the task's next exec (`exec: no
       policy program`, pending) or fork (`fork: source refusal`, terminal
       fault) leaves its own trace. A dead task is not counted.
-    - Go side: "Live mode switch: Go API" below. The embedded objects
-      predate K3 (no `se_k3_routes`, no `opaque_real_route_census`), so
-      their images do not advertise the switch and no agent sends the flag
-      until the object rotation.
+    - Go side: "Live mode switch: Go API" below. The pinned product
+      objects carry `se_k3_routes` and `opaque_real_route_census`, so their
+      images advertise the switch and an agent may send the flag.
 - **Live mode switch: Go API** (`shared_class_change.go`; tests
   `shared_class_change_test.go`, the wire in
   `TestSharedProductWireMatchesBPF`, and the attached
@@ -1376,11 +1376,11 @@ User-approved G025 capacity thresholds:
     carries both `se_k3_routes` and `opaque_real_route_census`
     (`sharedImageMetadata` sets it from the object). Admission
     (`sharedClassChangeOf`) refuses an image whose annotation and names
-    disagree, or that carries only some of the names. Such an object's
-    map and command are added to the generated product manifest for the
-    name check, so the rotation only adds the objects.
-    `NodeEnforcer.SupportsClassChange` reports it; the embedded objects
-    report false.
+    disagree, or that carries only some of the names. The generated
+    product manifest lists both names (the union that admission adds for a
+    class-change object is a no-op; `TestSharedProductManifestClassChange`).
+    `NodeEnforcer.SupportsClassChange` reports it: true on the pinned
+    product images.
   - Request: `SharedBindingPolicy.AllowClassChange`. `Publish` compiles a
     class-changing revision only with the flag on a node that advertises
     the switch (`compileLocked`); otherwise `ErrSharedClassChange`, as
@@ -2177,5 +2177,5 @@ last-good, that no policy object leaks, that the witness is unchanged, and
 that a same-class revision commits. A live switch is the exception: a
 revision with `SharedBindingPolicy.AllowClassChange` on a node that
 advertises it ("Live mode switch: Go API") sends the class-change flag.
-The embedded objects do not advertise it, so until the object rotation
-this refusal is unchanged for every host.
+The pinned product images advertise it; an older product image without
+the annotation keeps this refusal.
