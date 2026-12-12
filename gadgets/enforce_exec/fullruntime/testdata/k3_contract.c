@@ -179,6 +179,35 @@ static void admission_fault_frozen(void)
 		}
 }
 
+/* An Audit exec fault (real_owner_k3_exec_fault) after the task moved into
+ * a cgroup bound to Strict route B between passes. Frozen on route A (a
+ * later pass): the trace names A, never the cgroup's B; with no route
+ * recorded it names none, nothing moves and the exec is allowed. Not
+ * frozen (a first pass, or a stale capsule whose entry marker is still
+ * pending): the current cgroup's route B, and B Strict denies. Before, every
+ * exec fault traced the cgroup's route (later 0): a frozen Audit exec was
+ * denied by B and tainted it. */
+static void exec_fault_moved(void)
+{
+	__u32 later = 9;
+	__u32 inc = se_k3_exec_fault_route(1, INC, &later);
+	assert(inc == INC && later == 1 &&
+	       se_k3_fault_route(inc, later) == SE_K3_FAULT_CLAIM);
+	/* A's own re-check: A still Audit, same incarnation: no deny. */
+	reset();
+	assert(!se_k3_admission_locked(&k, 0, 1, 1, 1, AUDIT));
+	/* B is never looked at: nothing on B moves. */
+	inc = se_k3_exec_fault_route(1, 0, &later);
+	assert(!inc && later == 1 &&
+	       se_k3_fault_route(inc, later) == SE_K3_FAULT_NONE);
+	inc = se_k3_exec_fault_route(0, INC, &later);
+	assert(!inc && !later &&
+	       se_k3_fault_route(inc, later) == SE_K3_FAULT_CGROUP);
+	/* The cgroup's route B, ACTIVE Strict at its incarnation: deny. */
+	reset();
+	assert(se_k3_admission_locked(&k, 0, 0, 0, 1, STRICT));
+}
+
 /* The unevaluated birth calls the re-check with same == live and final
  * (real_owner_k3_unevaluated_birth): Audit bumps sticky, Strict
  * denies, no live route (or one still adopting) allows with no bump. */
@@ -228,6 +257,7 @@ int main(int argc, char **argv)
 		{ "mapping-gate-publish-between",
 		  mapping_gate_publish_between },
 		{ "admission-fault-frozen", admission_fault_frozen },
+		{ "exec-fault-moved", exec_fault_moved },
 		{ "mapping-gate-fault", mapping_gate_fault },
 		{ "unevaluated-birth", unevaluated_birth },
 		{ "commit-check", commit_check },

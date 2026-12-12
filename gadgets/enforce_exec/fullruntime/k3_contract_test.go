@@ -24,7 +24,7 @@ func TestK3Contract(t *testing.T) {
 	}
 	scenarios := []string{
 		"recheck", "admission-entry", "admission-fault-tracked",
-		"admission-fault-untracked", "admission-fault-fallback", "admission-fault-flip", "admission-fault-frozen",
+		"admission-fault-untracked", "admission-fault-fallback", "admission-fault-flip", "admission-fault-frozen", "exec-fault-moved",
 		"mapping-gate-publish-between", "mapping-gate-fault", "unevaluated-birth", "commit-check",
 	}
 	for _, optimization := range []string{"-O0", "-O2"} {
@@ -136,12 +136,17 @@ func TestK3ExitTable(t *testing.T) {
 	// route (the slot and incarnation 0 select it), through the
 	// admission-fault trace.
 	execFault := []pin{
-		{verdict, "#define REAL_OWNER_K3_EXEC_FAULT(mode) \\\n\t((mode) == 1 && real_owner_k3_exec_fault())", 1},
-		{verdict, "return real_owner_k3_admit(0, 0, SE_ROUTE_AUDIT_FAULT,\n\t\t\t\t   bpf_get_current_cgroup_id(),\n\t\t\t\t   0) == SE_ROUTE_STRICT_FAULT;", 1},
+		{verdict, "#define REAL_OWNER_K3_EXEC_FAULT(mode) \\\n\t((mode) == 1 && real_owner_k3_exec_fault(0))", 1},
+		// The route rule of real_owner_cap_admit: a frozen exec (this
+		// task and bprm, entry marker consumed) traces the route it froze
+		// on, as a later pass; any other the cgroup's (review 7).
+		{verdict, "if (c && !(bprm && m && m->task == task && m->bprm == bprm)) {", 1},
+		{verdict, "frozen = c->phase == SE_CAP_FROZEN && c->task == task &&\n\t\t\t (!bprm || c->bprm == bprm);", 1},
+		{verdict, "incarnation = se_k3_exec_fault_route(frozen, incarnation, &later);\n\treturn real_owner_k3_admit(slot, incarnation, SE_ROUTE_AUDIT_FAULT,\n\t\t\t\t   bpf_get_current_cgroup_id(),\n\t\t\t\t   later) == SE_ROUTE_STRICT_FAULT;", 1},
 	}
-	probe := pin{verdict, "if (!(result & 1) && (result & (64 | 128)) &&\n\t    real_owner_k3_exec_fault())\n\t\tresult |= 1;", 1}
+	probe := pin{verdict, "if (!(result & 1) && (result & (64 | 128)) &&\n\t    real_owner_k3_exec_fault((__u64)bprm))\n\t\tresult |= 1;", 1}
 	// The missed policy tail call traces before its fault event.
-	graphMiss := pin{verdict, "SE_GRAPH_MISS();\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n\t\t\t/* K3: an Audit pass the policy tail call missed,\n\t\t\t * before its fault event (which then reports Strict)\n\t\t\t * and the abort. */\n\t\t\tif (!(result & 1) && real_owner_k3_exec_fault())\n\t\t\t\tresult |= 1;\n#endif\n#ifdef SE_VERDICT_EVENTS", 1}
+	graphMiss := pin{verdict, "SE_GRAPH_MISS();\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n\t\t\t/* K3: an Audit pass the policy tail call missed,\n\t\t\t * before its fault event (which then reports Strict)\n\t\t\t * and the abort. */\n\t\t\tif (!(result & 1) &&\n\t\t\t    real_owner_k3_exec_fault((__u64)bprm))\n\t\t\t\tresult |= 1;\n#endif\n#ifdef SE_VERDICT_EVENTS", 1}
 	terminal := []pin{
 		{completion, "return success && (tx->known_deny || tx->global_unknown ||\n\t\t\t   tx->hard_fault || tx->conflicts);", 1},
 		{completion, "if (taint)\n\t\tse_k3_taint_locked(k3);", 1},
