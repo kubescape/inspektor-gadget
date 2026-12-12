@@ -1324,9 +1324,14 @@ User-approved G025 capacity thresholds:
       one that holds no claim re-checks the class under the route lock,
       and a route turned Strict at the same incarnation denies. "Exec
       fault" is `real_owner_k3_exec_fault`: the admission-fault trace
-      (`real_owner_k3_admit`) on the current cgroup's route, the route that
-      admitted the pass (never the route a moved task's TASK is still
-      charged to): a tracked task's word and the sequence, an
+      (`real_owner_k3_admit`) on the route `se_k3_fault_route` picks, as
+      for an admission: an exec whose capsule froze traces the route it
+      froze on (`owner.token`), never the current cgroup's (a task moved
+      into another bound cgroup between passes neither denies nor taints
+      that route), and none recorded moves nothing; an exec with no frozen
+      capsule (ENTRY, a fault before the first admission froze) traces the
+      current cgroup's route, never the route a moved task's TASK is still
+      charged to: a tracked task's word and the sequence, an
       unverified TASK sticky, an untracked task the sequence. "Birth" is
       `real_owner_k3_unevaluated_birth`: sticky on the cgroup's Audit
       route. `TestK3ExitTable` pins each row's code and checks that this

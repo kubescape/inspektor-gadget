@@ -128,6 +128,20 @@ se_k3_fault_route(__u32 incarnation, int later)
 	return later ? SE_K3_FAULT_NONE : SE_K3_FAULT_CGROUP;
 }
 
+/* The route of an Audit exec-fault trace (real_owner_k3_exec_fault), for
+ * se_k3_fault_route: an exec whose capsule froze (frozen: phase FROZEN,
+ * this task and bprm, its entry marker consumed) names the route it froze
+ * on (the token's incarnation; 0 names none) and is a later pass (*later
+ * 1), so se_k3_fault_route never falls back to the current cgroup's
+ * route; any other exec names no route and is a first pass (the cgroup's
+ * route). Returns the incarnation to trace. */
+static __attribute__((always_inline)) inline __u32
+se_k3_exec_fault_route(int frozen, __u32 token_incarnation, __u32 *later)
+{
+	*later = !!frozen;
+	return frozen ? token_incarnation : 0;
+}
+
 /* The class a mapping-gate verdict is reported with (em_refuse), or -1 to
  * judge again. Only a Strict re-check turns the would-deny into a deny;
  * Audit and UNSELECTED (no live route, a gate invariant fault) keep it an

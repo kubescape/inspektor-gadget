@@ -242,9 +242,12 @@ real_owner_reader_quarantine_pending(__u64 physical);
 /* Live mode switch K3: the trace of an Audit exec pass that no policy
  * program decided (defined after real_owner_k3_admit). Strict passes (mode
  * 2) refuse on their own and take no trace. */
-static __attribute__((noinline)) int real_owner_k3_exec_fault(void);
+static __attribute__((noinline)) int real_owner_k3_exec_fault(__u64 bprm);
+/* The policy, rule and finish programs run after this pass's admission,
+ * whose capsule is this exec's: bprm 0 (no bprm kept live on the rule
+ * program's 512-byte chain). */
 #define REAL_OWNER_K3_EXEC_FAULT(mode) \
-	((mode) == 1 && real_owner_k3_exec_fault())
+	((mode) == 1 && real_owner_k3_exec_fault(0))
 #else
 #define REAL_OWNER_K3_EXEC_FAULT(mode) 0
 #endif
@@ -7971,17 +7974,41 @@ static __attribute__((noinline)) int real_owner_k3_admit(__u32 slot,
  * (no reader, a pending or terminal fault, a failed transfer, a graph
  * miss, a failed class program, a refused continuation, a frozen class
  * mismatch): Strict refuses each of them. The same trace as an Audit-fault
- * admission (real_owner_k3_admit) on the current cgroup's route, the route
- * that admitted the pass, never the route the task's TASK is charged to (a
- * task moved in from another bound cgroup keeps its old charge): a tracked
- * task's word is set and the sequence moves; an unverified TASK moves
- * sticky; an untracked task moves the sequence. 1: that route is Strict
- * now, deny as Strict does. */
-static __attribute__((noinline)) int real_owner_k3_exec_fault(void)
+ * admission (real_owner_k3_admit), on the route se_k3_fault_route picks,
+ * as real_owner_cap_admit does: an exec whose capsule froze (this task and
+ * bprm, its entry marker consumed) traces the route it froze on
+ * (owner.token), never the current cgroup's (a task moved into another
+ * bound cgroup between passes must not deny or taint that route), and
+ * none recorded moves nothing; an exec with no frozen capsule (ENTRY, a
+ * fault before the first admission froze) traces the current cgroup's
+ * route, never the route the task's TASK is charged to. A tracked task's
+ * word is set and the sequence moves; an unverified TASK moves sticky; an
+ * untracked task moves the sequence. 1: that route is Strict now, deny as
+ * Strict does. owner.token is written once, by this exec's own thread, at
+ * its first admission; read here under the capsule lock. bprm 0: a caller
+ * after this pass's admission (the policy, rule and finish programs),
+ * whose capsule se_cap_admit already classified as this exec's: the task
+ * alone matches. The probe passes its bprm (an ENTRY fault can meet an
+ * earlier exec's capsule at a reused bprm address, its marker pending). */
+static __attribute__((noinline)) int real_owner_k3_exec_fault(__u64 bprm)
 {
-	return real_owner_k3_admit(0, 0, SE_ROUTE_AUDIT_FAULT,
+	__u64 task = (__u64)bpf_get_current_task_btf();
+	struct se_exec_marker *m = SE_CAP_MARKER_LOOKUP(0);
+	struct se_exec_capsule *c = SE_CAP_LOOKUP(0);
+	__u32 slot = 0, incarnation = 0, later = 0;
+	int frozen = 0;
+	if (c && !(bprm && m && m->task == task && m->bprm == bprm)) {
+		bpf_spin_lock(&c->lock);
+		frozen = c->phase == SE_CAP_FROZEN && c->task == task &&
+			 (!bprm || c->bprm == bprm);
+		slot = c->owner.token.slot;
+		incarnation = c->owner.token.incarnation;
+		bpf_spin_unlock(&c->lock);
+	}
+	incarnation = se_k3_exec_fault_route(frozen, incarnation, &later);
+	return real_owner_k3_admit(slot, incarnation, SE_ROUTE_AUDIT_FAULT,
 				   bpf_get_current_cgroup_id(),
-				   0) == SE_ROUTE_STRICT_FAULT;
+				   later) == SE_ROUTE_STRICT_FAULT;
 }
 #endif
 static __attribute__((noinline)) int
@@ -8381,7 +8408,8 @@ long BPF_PROG(opaque_real_owner_reader_begin_probe, struct linux_binprm *bprm,
 			/* K3: an Audit pass the policy tail call missed,
 			 * before its fault event (which then reports Strict)
 			 * and the abort. */
-			if (!(result & 1) && real_owner_k3_exec_fault())
+			if (!(result & 1) &&
+			    real_owner_k3_exec_fault((__u64)bprm))
 				result |= 1;
 #endif
 #ifdef SE_VERDICT_EVENTS
@@ -8411,7 +8439,7 @@ long BPF_PROG(opaque_real_owner_reader_begin_probe, struct linux_binprm *bprm,
 	 * traced itself above. A route turned Strict denies (before the
 	 * fault event, which then reports Strict). */
 	if (!(result & 1) && (result & (64 | 128)) &&
-	    real_owner_k3_exec_fault())
+	    real_owner_k3_exec_fault((__u64)bprm))
 		result |= 1;
 #endif
 #if defined(SE_VERDICT_EVENTS) && \
