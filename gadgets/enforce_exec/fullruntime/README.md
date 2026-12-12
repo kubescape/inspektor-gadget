@@ -1430,7 +1430,16 @@ User-approved G025 capacity thresholds:
     census and the commit is not caught. A migration moves neither the
     taint sequence nor sticky (no K3 event fires on a cgroup attach), so
     the commit's token still matches. The window is one census and one
-    publish command long.
+    publish command long: `Publish` counts the route a last time after
+    staging and encoding, right before each publish (the first census, before
+    staging, is only a pre-check). A task that moves in during the window is
+    in the same position as one that moves in right after the commit, which
+    Strict allows and judges from then on (an untracked task fails closed;
+    its history happened in another container, not under this route's
+    Audit). A cgroup-attach trace was assessed and not built: it fires after
+    the move (so it does not close the window), `clone3` with
+    `CLONE_INTO_CGROUP` bypasses it, and it costs a global lock and path
+    formatting on every migration on the node.
   - Published route: after a class change the route keeps its slot,
     scope and incarnation and carries the new class
     (`checkPublishedRoute`).

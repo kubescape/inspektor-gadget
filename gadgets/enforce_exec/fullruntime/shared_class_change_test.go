@@ -197,6 +197,8 @@ type sharedClassChangeKernel struct {
 	censuses int
 	// onCoded runs (k.mu held) after each publish answered from codes.
 	onCoded func(k *sharedClassChangeKernel)
+	// onCensus runs (k.mu held) after each census answer.
+	onCensus func(k *sharedClassChangeKernel)
 }
 
 func installSharedClassChangeKernel(t *testing.T, f *sharedCommanderFixture, class uint32) *sharedClassChangeKernel {
@@ -259,6 +261,9 @@ func installSharedClassChangeKernel(t *testing.T, f *sharedCommanderFixture, cla
 		}
 		for i, v := range []uint32{c.Iterated, c.Untracked, c.Tainted, c.Quarantined, c.Unreadable} {
 			le.PutUint32(o[36+4*i:], v)
+		}
+		if k.onCensus != nil {
+			k.onCensus(k)
 		}
 		return sharedProductOK
 	}
@@ -338,7 +343,7 @@ func TestProductCommanderClassChange(t *testing.T) {
 		if code, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassStrict, 1, true)); err != nil || code != sharedProductOK {
 			t.Fatalf("revise: %d %v", code, err)
 		}
-		if flags, token := k.last(t); flags != sharedProductPublishFlagClassChange || token != 5 || k.censuses != 1 || k.class != sharedClassStrict {
+		if flags, token := k.last(t); flags != sharedProductPublishFlagClassChange || token != 5 || k.censuses != 2 || k.class != sharedClassStrict {
 			t.Fatalf("flags %d token %d censuses %d class %d", flags, token, k.censuses, k.class)
 		}
 	})
@@ -472,7 +477,7 @@ func TestProductCommanderClassChange(t *testing.T) {
 		if !errors.As(err, &tainted) || tainted.Kernel || tainted.Census.Unreadable != 1 {
 			t.Fatalf("revise: %v", err)
 		}
-		if k.class != sharedClassAudit || len(k.requests) != published+1 || k.censuses != 2 {
+		if k.class != sharedClassAudit || len(k.requests) != published+1 || k.censuses != 3 {
 			t.Fatalf("class %d, %d publishes, %d censuses", k.class, len(k.requests)-published, k.censuses)
 		}
 		f.cmd.mu.Lock()
@@ -496,8 +501,54 @@ func TestProductCommanderClassChange(t *testing.T) {
 		if code, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassStrict, 1, true)); err != nil || code != sharedProductOK {
 			t.Fatalf("revise: %d %v", code, err)
 		}
-		if flags, token := k.last(t); flags != sharedProductPublishFlagClassChange || token != 6 || k.censuses != 2 || k.class != sharedClassStrict {
+		if flags, token := k.last(t); flags != sharedProductPublishFlagClassChange || token != 6 || k.censuses != 3 || k.class != sharedClassStrict {
 			t.Fatalf("flags %d token %d censuses %d class %d", flags, token, k.censuses, k.class)
+		}
+	})
+
+	// Review of #77: the census before staging is only a pre-check. The
+	// census that decides runs after staging and encoding, right before the
+	// first publish: a route that turns ineligible while the object is
+	// staged is refused there, the object discarded, nothing published.
+	// The token comes from that census. Before, the pre-check's token went
+	// out with the first publish.
+	t.Run("Audit to Strict: ineligible after staging", func(t *testing.T) {
+		f := newSharedCommanderFixture(t)
+		k := installSharedClassChangeKernel(t, f, sharedClassAudit)
+		k.onCensus = func(k *sharedClassChangeKernel) {
+			if k.censuses == 1 {
+				k.census.Untracked = 1 // from the next census on
+			}
+		}
+		published := len(k.requests)
+		_, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassStrict, 1, true))
+		var tainted *SharedClassChangeTaintedError
+		if !errors.As(err, &tainted) || tainted.Kernel || tainted.Census.Untracked != 1 {
+			t.Fatalf("revise: %v", err)
+		}
+		if k.censuses != 2 || len(k.requests) != published || k.class != sharedClassAudit {
+			t.Fatalf("censuses %d, %d publishes, class %d", k.censuses, len(k.requests)-published, k.class)
+		}
+		f.cmd.mu.Lock()
+		staging := len(f.cmd.staging)
+		f.cmd.mu.Unlock()
+		if staging != 0 {
+			t.Fatalf("staging %d after the refusal", staging)
+		}
+		if e, err := f.cmd.classChangeEligibility(t.Context(), 0, 100); err != nil || !errors.Is(e.LastRefusal, ErrSharedClassChangeTainted) {
+			t.Fatalf("eligibility %+v %v", e, err)
+		}
+	})
+
+	t.Run("Audit to Strict: the token is the last census's", func(t *testing.T) {
+		f := newSharedCommanderFixture(t)
+		k := installSharedClassChangeKernel(t, f, sharedClassAudit)
+		k.onCensus = func(k *sharedClassChangeKernel) { k.census.TaintSequence = 7 }
+		if code, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassStrict, 1, true)); err != nil || code != sharedProductOK {
+			t.Fatalf("revise: %d %v", code, err)
+		}
+		if _, token := k.last(t); token != 7 || k.censuses != 2 {
+			t.Fatalf("token %d censuses %d", token, k.censuses)
 		}
 	})
 

@@ -608,8 +608,9 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 	if classChange {
 		flags = sharedProductPublishFlagClassChange
 		if compiled.Class == sharedClassStrict {
-			// Audit -> Strict: the authoritative census, before anything is
-			// staged; its taint sequence is the commit's token.
+			// Audit -> Strict: a census before anything is staged, a cheap
+			// pre-check (a tainted route stages nothing). The commit's token
+			// comes from the census right before the first publish.
 			if census, err = c.census(ctx, slot, cgroup); err != nil {
 				return 0, fmt.Errorf("revise slot %d: class-change census: %w", slot, err)
 			}
@@ -680,6 +681,14 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 		return 0, nil
 	}
 	strictward := classChange && compiled.Class == sharedClassStrict
+	if strictward {
+		// The census that decides: after staging and encoding, right
+		// before the first publish, so only that one command separates
+		// it from the commit.
+		if code, rerr := recensus(); rerr != nil {
+			return code, rerr
+		}
+	}
 	// G019 gap 3: a retryable refusal while the slot's candidate record is
 	// still RETIRING with holders waits for them (dropping the record as
 	// soon as they are gone), bounded by the drain timeout; on timeout the
