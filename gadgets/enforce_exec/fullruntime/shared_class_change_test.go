@@ -552,6 +552,29 @@ func TestProductCommanderClassChange(t *testing.T) {
 		}
 	})
 
+	// A workload that keeps its route busy blocks Audit -> Strict too: past
+	// the drain timeout the refusal is ErrSharedRevisionDraining (not a
+	// taint), Audit kept, and it is LastRefusal, where the caller reads it;
+	// the revision status stays clean.
+	t.Run("Audit to Strict: busy past the timeout is LastRefusal", func(t *testing.T) {
+		f := newSharedCommanderFixture(t)
+		k := installSharedClassChangeKernel(t, f, sharedClassAudit)
+		installSharedDrainClock(f.cmd)
+		f.cmd.revisionDrainTimeout = time.Second
+		k.codes = slices.Repeat([]uint32{sharedProductBusy}, 1000)
+		_, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassStrict, 1, true))
+		if !errors.Is(err, ErrSharedRevisionDraining) || errors.Is(err, ErrSharedClassChangeTainted) || k.class != sharedClassAudit {
+			t.Fatalf("revise: %v class %d", err, k.class)
+		}
+		if _, ok := f.cmd.revisionReport(0); ok {
+			t.Fatal("a class-change drain timeout degraded the revision status")
+		}
+		e, err := f.cmd.classChangeEligibility(t.Context(), 0, 100)
+		if err != nil || !e.Eligible || !errors.Is(e.LastRefusal, ErrSharedRevisionDraining) {
+			t.Fatalf("eligibility %+v %v", e, err)
+		}
+	})
+
 	t.Run("busy maps to draining", func(t *testing.T) {
 		err := sharedProductCodeError("revise", sharedProductBusy, nil)
 		if !errors.Is(err, ErrSharedRevisionDraining) || !errors.Is(err, ErrSharedRetryableRefusal) {

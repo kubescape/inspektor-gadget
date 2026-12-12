@@ -1391,7 +1391,13 @@ User-approved G025 capacity thresholds:
     the route) is retried with the drain backoff up to the drain timeout
     (`SharedNodeConfig.RevisionDrainTimeout`); after that the
     staged object is discarded, the last-good route stays, and `Publish`
-    returns `ErrSharedRevisionDraining` (retryable). Any other refusal
+    returns `ErrSharedRevisionDraining` (retryable). A workload can block
+    a class change indefinitely by holding its route (an exec kept in
+    flight: a ptrace-stopped child, a constant exec stream), by design
+    (DESIGN 3.6): every attempt ends with this error and the last-good
+    route. IG reports it only through the error and `LastRefusal` (the
+    revision status stays clean); the caller must surface it (node-agent
+    reports NotReady, `ExecModeSwitchDraining`). Any other refusal
     (`RETRY`: a generation mismatch, a route not ACTIVE or adopting, a
     preflight) comes back at once as `ErrSharedRetryableRefusal`, as
     without a class change; this applies to both directions. No census.
