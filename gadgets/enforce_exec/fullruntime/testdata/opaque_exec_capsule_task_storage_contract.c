@@ -431,9 +431,9 @@ static void frozen_class_change(void)
 	 * after a move to the Strict cgroup (slot 1), never the current
 	 * cgroup's route; a frozen Strict fault names none. */
 	assert(admit(&A, CG_STRICT) == fault_of(original));
-	assert(original == 1 ? last_claim.slot == 0 &&
-				       last_claim.incarnation == 1 :
-			       !last_claim.incarnation);
+	assert(original == 1 ?
+		       last_claim.slot == 0 && last_claim.incarnation == 1 :
+		       !last_claim.incarnation);
 	assert(!k3cells[0].sticky && !k3cells[1].sticky);
 	flip(0, other);
 	assert(admit(&A, CG_AUDIT) == 4);
@@ -446,9 +446,9 @@ static void frozen_class_change(void)
 	/* K3 gets the frozen incarnation, not the republished one: the
 	 * route's new Strict class neither denies nor taints this exec's
 	 * history (se_k3_admission_locked with same 0). */
-	assert(original == 1 ? last_claim.slot == 0 &&
-				       last_claim.incarnation == 1 :
-			       !last_claim.incarnation);
+	assert(original == 1 ?
+		       last_claim.slot == 0 && last_claim.incarnation == 1 :
+		       !last_claim.incarnation);
 	routes[0].incarnation--;
 	assert(k3cells[0].sticky == (original == 1 ? 2 : 0));
 	assert(terminal(&A, 0) == 1);
