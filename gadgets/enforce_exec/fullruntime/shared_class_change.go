@@ -76,7 +76,7 @@ var (
 // retryable while the history lasts: sticky history lasts for the
 // container's life, task taint for the tasks' lives. errors.As with a
 // *SharedClassChangeTaintedError gives the counts.
-var ErrSharedClassChangeTainted = errors.New("Audit -> Strict class change refused: the route has Audit history (restart required)")
+var ErrSharedClassChangeTainted = errors.New("class change from Audit to Strict refused: the route has Audit history (restart required)")
 
 // SharedClassChangeTaintedError is ErrSharedClassChangeTainted with the
 // census it was decided on. Kernel: the commit itself refused (the taint
