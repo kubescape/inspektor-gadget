@@ -1,0 +1,4 @@
+# fence.bpf.c and fence.h are the pinned sources of fence_amd64.elf and
+# fence_arm64.elf and stay byte-identical to them. Format the fence and
+# remove this file at the next fence ELF change.
+DisableFormat: true

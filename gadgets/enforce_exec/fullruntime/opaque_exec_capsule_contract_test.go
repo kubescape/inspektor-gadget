@@ -96,7 +96,7 @@ func TestOpaqueExecCapsuleTaskStorageContract(t *testing.T) {
 		"identity-mismatch-faults", "death-retires-pin",
 		"death-after-terminal", "per-task-isolation", "stale-same-task",
 		"entry-only", "stale-frozen-reused-bprm", "stale-ident-reused-bprm",
-		"later-bit",
+		"later-bit", "frozen-class-change", "fault-claim-identity",
 	}
 	// G019 gap 4: with and without the later-admission report
 	// (SE_CAP_REPORT_LATER, the interpreter-continuation objects).
@@ -245,9 +245,18 @@ func TestOpaqueExecCapsuleTaskStorageSourcePins(t *testing.T) {
 		"SE_CAP_STAT(SE_CAP_STAT_DEATH_RETIRED);\n\treturn se_cap_retire(c, &v) ? -1 : 1;",
 		// Review M2: an unpinned frozen exec re-claims only the ORIGINAL
 		// route by its recorded identity, never the current route by class.
-		"if (!(v.flags & SE_CAP_F_IDENT))\n\t\t\t\treturn fault;",
-		"int ir = se_route_claim_ident_locked(\n\t\t\t\tia, &c->owner.token, cls, claim);",
-		"freeze_err = se_cap_freeze_uncovered_locked(\n\t\t\t\tc, task, bprm, sequence, cls,\n\t\t\t\tr == SE_ROUTE_OWNED ? claim : 0);",
+		// Live mode switch addition B: the same lookup serves the
+		// re-claim and the frozen-Audit-now-Strict check, and every
+		// unpinned freeze records its route (slot, incarnation).
+		"int ir = v.flags & SE_CAP_F_IDENT ?\n\t\t\t\t\t se_route_claim_ident_locked(\n\t\t\t\t\t\t ia, &c->owner.token, cls,\n\t\t\t\t\t\t claim) :\n\t\t\t\t\t fault;",
+		"if (ir == SE_ROUTE_AUDIT_FAULT &&\n\t\t\t    se_cap_frozen_audit_now_strict_locked(\n\t\t\t\t    ia, &c->owner.token)) {\n" +
+			"\t\t\t\tir = SE_ROUTE_STRICT_FAULT;\n\t\t\t\tSE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(ia, ik3);\n\t\t\t}\n" +
+			"\t\t\tif (ir == SE_ROUTE_AUDIT_FAULT)\n\t\t\t\tSE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim, &c->owner.token);\n\t\t\tbpf_spin_unlock(&ia->lock);",
+		"int r = se_route_admit_impl(cgroup, claim, 1);",
+		"if (!freeze_err && r != SE_ROUTE_OWNED)\n\t\t\tse_cap_record_route_locked(c, claim);",
+		"if (!se_cap_pin_failed_locked(c, v.sequence))\n\t\t\t\t\tse_cap_record_route_locked(c, claim);",
+		"freeze_err = se_cap_freeze_uncovered_locked(\n\t\t\t\tc, task, bprm, sequence, cls, claim);",
+		"} else if (ident && !ident->owned) {",
 		"if (ident && ident->owned &&\n\t    ident->execution_class == execution_class) {",
 		// Review follow-up: a capsule is mine only if this exec opened
 		// it; a pending entry marker means it opened nothing yet.

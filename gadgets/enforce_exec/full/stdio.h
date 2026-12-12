@@ -20,7 +20,11 @@
  * fully ordered decrement, as __fget_light's acquire does). An arm64 build
  * without that fence keeps the fact UNKNOWN. A failed fence is UNKNOWN. */
 #if defined(__TARGET_ARCH_x86)
-#define FULL_STDIN_FENCE() ({ asm volatile("" ::: "memory"); 0; })
+#define FULL_STDIN_FENCE()                     \
+	({                                     \
+		asm volatile("" ::: "memory"); \
+		0;                             \
+	})
 #elif defined(__TARGET_ARCH_arm64) && defined(SE_SMP_MB)
 #define FULL_STDIN_FENCE() SE_SMP_MB()
 #endif

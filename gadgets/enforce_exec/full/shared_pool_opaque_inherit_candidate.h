@@ -8,6 +8,7 @@
 #endif
 #include "shared_pool_opaque_work_semantic_candidate.h"
 #include "shared_pool_opaque_birth_candidate.h"
+#include "shared_k3.h"
 
 /* Snapshot the physically opened parent, not an address-keyed relookup or a
  * cgroup tuple. The caller holds the original route claim, lexical parent
@@ -124,12 +125,15 @@ se_op_parent_project_held(struct se_owk_semantic_handle *semantic,
 /* Recheck the source TASK before publishing its child's projected roles.
  * task_alloc runs on that very parent task, so the parent cannot execute a
  * second callback or task_free between this lexical check and child commit.
- * Never replace this with a borrowed address-keyed row or a copied tuple. */
+ * Never replace this with a borrowed address-keyed row or a copied tuple.
+ * On success it also gives the child (the unpublished TASK in child_slot)
+ * the parent's K3 taint word. */
 static __attribute__((noinline)) int
 se_op_parent_revalidate_held(struct se_ol_payload_handle *owner,
 			     const struct se_owk_semantic_handle *semantic,
 			     const struct se_invocation *work,
-			     const struct se_route_claim *claim)
+			     const struct se_route_claim *claim,
+			     __u32 child_slot)
 {
 	if (!owner || !semantic || semantic->held != 1 ||
 	    semantic->owner != owner || !semantic->ticket ||
@@ -160,8 +164,30 @@ se_op_parent_revalidate_held(struct se_ol_payload_handle *owner,
 		parent->flags == history->flags &&
 		parent->eligibility_version == history->eligibility_version &&
 		parent->committed.version == history->view.work.base_version;
+	/* Live mode switch K3: the parent's taint word, read under its TASK
+	 * lock (only the parent thread's own exec terminal writes it). */
+	__u32 taint = ((const struct se_pool_task_wire *)parent)->k3_taint;
 	se_op_task_semantic_end(owner, &parent);
-	return exact ? SE_OL_OK : SE_OL_STALE;
+	if (!exact)
+		return SE_OL_STALE;
+	/* ... copied into the unpublished child before its directory
+	 * publication: the child is not in its cgroup's task list yet, so a
+	 * census never sees it untainted. No census gap here (unlike an
+	 * unevaluated birth, which bumps sticky): the tainted parent is the
+	 * task running this fork, alive and in the cgroup, so a census
+	 * before the child is linked counts the parent's mark. The child
+	 * payload is INITIALIZING
+	 * and owned by the caller's constructor alone. Here, not in the
+	 * caller: inline there it grows the task_alloc target's deepest chain
+	 * (real_owner_child_claimed_construct). */
+	if (taint) {
+		struct se_pool_task_wire *born =
+			(void *)SE_OL_PAYLOAD_LOOKUP(child_slot);
+		if (!born)
+			return SE_OL_CORRUPT;
+		born->k3_taint = SE_K3_TASK_TAINTED;
+	}
+	return SE_OL_OK;
 }
 
 /* Last-use handoff: the accepted cache and projected rows must still belong
@@ -185,7 +211,8 @@ se_op_publish_child_from_parent_work_after_projection(
 	struct se_invocation *work = semantic && semantic->payload ?
 					     &semantic->payload->semantic :
 					     0;
-	int status = se_op_parent_revalidate_held(owner, semantic, work, claim);
+	int status = se_op_parent_revalidate_held(owner, semantic, work, claim,
+						  child->task_slot);
 	if (status != SE_OL_OK) {
 		(void)se_op_abort_semantic_birth(child);
 		return status;

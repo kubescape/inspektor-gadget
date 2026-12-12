@@ -60,6 +60,19 @@ static unsigned stats[32];
 #define SE_CAP_STAT(index) (stats[(index)]++)
 /* The product object's adapter (review OQ). */
 #define SE_CAP_ENTRY_MARKS_LIVE_CAPSULE 1
+/* Live mode switch K3: the product's sticky bump in addition B's hook. */
+#include "shared_k3.h"
+static struct se_k3_route k3cells[SE_ROUTE_CAPACITY];
+#define SE_CAP_K3_LOOKUP(slot) \
+	((slot) < SE_ROUTE_CAPACITY ? &k3cells[(slot)] : 0)
+#define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a, k3) \
+	se_k3_sticky_locked(k3)
+/* The product's frozen-fault route hook (real_owner_k3_admit reads it). */
+#define SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim, token)    \
+	do {                                                 \
+		(claim)->slot = (token)->slot;               \
+		(claim)->incarnation = (token)->incarnation; \
+	} while (0)
 #include "shared_exec_capsule.h"
 #define ERESTARTNOINTR 513 /* kernel-internal errno */
 
@@ -158,6 +171,7 @@ static void reset(void)
 	memset(routes, 0, sizeof(routes));
 	memset(storage, 0, sizeof(storage));
 	memset(stats, 0, sizeof(stats));
+	memset(k3cells, 0, sizeof(k3cells));
 	sequence = 0;
 	create_fails = creates = 0;
 	current_cgroup = CG_UNSELECTED;
@@ -200,10 +214,13 @@ static int begin(const struct exec *e, __u64 cgroup)
 #endif
 static int last_later;
 /* 1 Audit, 2 Strict, 0 unselected, 3 audit-fault, 4 strict-fault, 5 other. */
+/* The last admission's (not owned) fault claim. */
+static struct se_route_claim last_claim;
 static int admit(const struct exec *e, __u64 cgroup)
 {
 	struct se_route_claim claim = {};
 	__u32 frozen = 0;
+	last_claim = claim;
 	current_task = e->task;
 	current_cgroup = cgroup;
 	int r = se_cap_admit(e->tgid, e->pid, e->task, e->bprm, cgroup, &claim,
@@ -222,6 +239,7 @@ static int admit(const struct exec *e, __u64 cgroup)
 		return cls;
 	}
 	assert(!claim.owned);
+	last_claim = claim;
 	return r == SE_ROUTE_UNSELECTED	  ? 0 :
 	       r == SE_ROUTE_AUDIT_FAULT  ? 3 :
 	       r == SE_ROUTE_STRICT_FAULT ? 4 :
@@ -360,9 +378,11 @@ static void identity_mismatch_faults(void)
 	assert(admit(&A, CG_STRICT) == fault_of(original));
 	routes[0].phase = SE_ROUTE_ACTIVE;
 	/* Review L2: the anchor's class changed behind an unchanged payload
-	 * generation (invariant breach): the ident claim still faults. */
+	 * generation (invariant breach): the ident claim still faults, and
+	 * a frozen Audit exec on its own route, now Strict, is denied (live
+	 * mode switch addition B). */
 	routes[0].execution_class = other;
-	assert(admit(&A, CG_AUDIT) == fault_of(original));
+	assert(admit(&A, CG_AUDIT) == 4);
 	routes[0].execution_class = original;
 	assert(admit(&A, CG_AUDIT) == (int)original); /* restored identity */
 	assert(terminal(&A, 0) == 1);
@@ -378,6 +398,143 @@ static void identity_mismatch_faults(void)
 	assert(!(capsule_of(B.task)->flags & SE_CAP_F_IDENT));
 	assert(admit(&B, CG_STRICT) == fault_of(other));
 	assert(terminal(&B, 0) == 1);
+	quiescent();
+}
+
+/* Live mode switch addition B. Every unpinned freeze (a fault first
+ * admission, a failed pin, an uncovered first admission) records its route
+ * (slot, incarnation). A later admission of the same exec after a class
+ * change (K1: same slot and incarnation, a newer generation, the other
+ * class) is a Strict fault when its route is now Strict, also when the
+ * frozen class was Audit: the commit's drain saw nothing of this exec.
+ * Another incarnation keeps the frozen class's fault. A frozen Strict exec
+ * stays a Strict fault (Strict -> Audit fails closed). */
+static void flip(__u32 slot, __u32 cls)
+{
+	routes[slot].execution_class = cls;
+	routes[slot].payload_generation++;
+}
+static void frozen_class_change(void)
+{
+	/* 1. Covered, first admission faults (saturated route). */
+	entry(&A, CG_AUDIT);
+	assert(begin(&A, CG_AUDIT) == SE_CAP_OK);
+	routes[0].early_claims = ~0U;
+	assert(admit(&A, CG_AUDIT) == fault_of(original));
+	routes[0].early_claims = 0;
+	struct se_exec_capsule *c = capsule_of(A.task);
+	assert(c->phase == SE_CAP_FROZEN && !c->owner.owned &&
+	       !(c->flags & (SE_CAP_F_PINNED | SE_CAP_F_IDENT)) &&
+	       c->owner.token.slot == 0 && c->owner.token.incarnation == 1);
+	assert(admit(&A, CG_AUDIT) == fault_of(original)); /* no flip yet */
+	/* K3: a frozen Audit fault names its frozen route (slot 0), also
+	 * after a move to the Strict cgroup (slot 1), never the current
+	 * cgroup's route; a frozen Strict fault names none. */
+	assert(admit(&A, CG_STRICT) == fault_of(original));
+	assert(original == 1 ?
+		       last_claim.slot == 0 && last_claim.incarnation == 1 :
+		       !last_claim.incarnation);
+	assert(!k3cells[0].sticky && !k3cells[1].sticky);
+	flip(0, other);
+	assert(admit(&A, CG_AUDIT) == 4);
+	assert(admit(&A, CG_UNSELECTED) == 4); /* migrated: same route */
+	/* K3: each frozen Audit pass denied under Strict is sticky history. */
+	assert(k3cells[0].sticky == (original == 1 ? 2 : 0) &&
+	       !k3cells[0].taint_sequence && !k3cells[1].sticky);
+	routes[0].incarnation++; /* withdrawn and republished */
+	assert(admit(&A, CG_AUDIT) == fault_of(original));
+	/* K3 gets the frozen incarnation, not the republished one: the
+	 * route's new Strict class neither denies nor taints this exec's
+	 * history (se_k3_admission_locked with same 0). */
+	assert(original == 1 ?
+		       last_claim.slot == 0 && last_claim.incarnation == 1 :
+		       !last_claim.incarnation);
+	routes[0].incarnation--;
+	assert(k3cells[0].sticky == (original == 1 ? 2 : 0));
+	assert(terminal(&A, 0) == 1);
+	quiescent();
+
+	/* 2. Covered, owned first admission whose pin fails. */
+	reset();
+	entry(&A, CG_AUDIT);
+	assert(begin(&A, CG_AUDIT) == SE_CAP_OK);
+	routes[0].source_pins = ~0U;
+	assert(admit(&A, CG_AUDIT) == (int)original);
+	routes[0].source_pins = 0;
+	c = capsule_of(A.task);
+	assert((c->flags & SE_CAP_F_PIN_FAILED) && !c->owner.owned &&
+	       c->owner.token.slot == 0 && c->owner.token.incarnation == 1);
+	flip(0, other);
+	assert(admit(&A, CG_AUDIT) == 4);
+	assert(k3cells[0].sticky == (original == 1));
+	assert(terminal(&A, 0) == 1);
+	quiescent();
+
+	/* 3. Uncovered, first admission faults (no identity to re-claim). */
+	reset();
+	entry(&A, CG_UNSELECTED);
+	assert(begin(&A, CG_UNSELECTED) == SE_CAP_FOREIGN);
+	routes[1].early_claims = ~0U;
+	assert(admit(&A, CG_STRICT) == fault_of(other));
+	routes[1].early_claims = 0;
+	c = capsule_of(A.task);
+	assert(!(c->flags & SE_CAP_F_IDENT) && c->owner.token.slot == 1 &&
+	       c->owner.token.incarnation == 1);
+	flip(1, original);
+	assert(admit(&A, CG_STRICT) == 4);
+	assert(k3cells[1].sticky == (other == 1) && !k3cells[0].sticky);
+	assert(terminal(&A, 0) == 1);
+	quiescent();
+
+	/* 4. Uncovered, owned first admission (IDENT re-claim). */
+	reset();
+	entry(&A, CG_UNSELECTED);
+	assert(begin(&A, CG_UNSELECTED) == SE_CAP_FOREIGN);
+	assert(admit(&A, CG_AUDIT) == (int)original);
+	assert(capsule_of(A.task)->flags & SE_CAP_F_IDENT);
+	flip(0, other);
+	assert(admit(&A, CG_AUDIT) == 4);
+	assert(k3cells[0].sticky == (original == 1));
+	assert(terminal(&A, 0) == 1);
+	quiescent();
+}
+
+/* Addition B's admission records a fault's route in a claim that stays
+ * NOT owned. Every reader of a claim's identity tests owned first
+ * (se_route_claim_valid), so such a claim is never released, latched or
+ * pinned, and no count moves. se_route_admit itself records nothing. */
+static void fault_claim_identity(void)
+{
+	routes[1].early_claims = ~0U;
+	struct se_route_claim c = {};
+	int fault = other == 1 ? SE_ROUTE_AUDIT_FAULT : SE_ROUTE_STRICT_FAULT;
+	assert(se_route_admit_impl(CG_STRICT, &c, 1) == fault);
+	assert(!c.owned && c.slot == 1 && c.incarnation == 1);
+	struct se_route_anchor before = routes[1];
+	struct se_source_mode_owner owner = {};
+	struct se_source_mode_token token = {};
+	bpf_spin_lock(&routes[1].lock);
+	assert(se_route_release_locked(&routes[1], &c) == -1);
+	assert(se_route_source_latch_locked(&routes[1], &c) == -1);
+	assert(se_route_source_pin_acquire_locked(&routes[1], &c, 0xa000, 1,
+						  &owner, &token) == -1);
+	bpf_spin_unlock(&routes[1].lock);
+	assert(!memcmp(&before, &routes[1], sizeof(before)) && !owner.owned);
+	se_cap_drop_claim(&c); /* the capsule's drop: refused, no change */
+	assert(!memcmp(&before, &routes[1], sizeof(before)));
+	/* Without fault_identity the claim stays empty. */
+	struct se_route_claim z = {}, zero = {};
+	assert(se_route_admit(CG_STRICT, &z) == fault);
+	assert(!memcmp(&z, &zero, sizeof(z)));
+	/* An owned claim passed in faults and is left as it was. */
+	routes[1].early_claims = 0;
+	struct se_route_claim mine = {};
+	assert(se_route_admit(CG_STRICT, &mine) == SE_ROUTE_OWNED);
+	struct se_route_claim copy = mine;
+	assert(se_route_admit_impl(CG_STRICT, &mine, 1) == fault);
+	assert(!memcmp(&mine, &copy, sizeof(mine)));
+	se_cap_drop_claim(&mine);
+	assert(!mine.owned);
 	quiescent();
 }
 
@@ -586,6 +743,8 @@ int main(int argc, char **argv)
 		{ "stale-frozen-reused-bprm", stale_frozen_reused_bprm },
 		{ "stale-ident-reused-bprm", stale_ident_reused_bprm },
 		{ "later-bit", later_bit },
+		{ "frozen-class-change", frozen_class_change },
+		{ "fault-claim-identity", fault_claim_identity },
 	};
 	for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
 		if (strcmp(argv[1], "all") &&

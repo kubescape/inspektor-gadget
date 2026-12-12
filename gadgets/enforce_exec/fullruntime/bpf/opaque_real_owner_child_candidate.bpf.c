@@ -238,6 +238,19 @@ static __attribute__((noinline)) int real_owner_source_terminal_drain(void);
 static __attribute__((noinline)) int
 real_owner_reader_quarantine_pending(__u64 physical);
 #endif
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* Live mode switch K3: the trace of an Audit exec pass that no policy
+ * program decided (defined after real_owner_k3_admit). Strict passes (mode
+ * 2) refuse on their own and take no trace. */
+static __attribute__((noinline)) int real_owner_k3_exec_fault(__u64 bprm);
+/* The policy, rule and finish programs run after this pass's admission,
+ * whose capsule is this exec's: bprm 0 (no bprm kept live on the rule
+ * program's 512-byte chain). */
+#define REAL_OWNER_K3_EXEC_FAULT(mode) \
+	((mode) == 1 && real_owner_k3_exec_fault(0))
+#else
+#define REAL_OWNER_K3_EXEC_FAULT(mode) 0
+#endif
 #if defined(ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC) && \
 	!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_BRIDGE_CANDIDATE)
 #error "same-bprm continuation requires the exact policy bridge"
@@ -1127,6 +1140,28 @@ static __always_inline void real_owner_work_high_water(__u32 slot, __u32 used)
 #define ER_ACCEPTED_EPOCH(uid) (~0ULL)
 #include "epoch_roles.h"
 #include "shared_pool_opaque_real_control_candidate.h"
+#include "shared_k3.h"
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* Live mode switch K3: one taint cell per route slot (shared_k3.h). Written
+ * only under the slot's route lock; read by the census and the class-change
+ * commit under the same lock. */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, SE_PROFILE_BINDINGS);
+	__uint(map_flags, BPF_F_RDONLY);
+	__type(key, __u32);
+	__type(value, struct se_k3_route);
+} se_k3_routes SEC(".maps");
+static __attribute__((always_inline)) inline struct se_k3_route *
+real_owner_k3_lookup(__u32 slot)
+{
+	return slot < SE_PROFILE_BINDINGS ?
+		       bpf_map_lookup_elem(&se_k3_routes, &slot) :
+		       0;
+}
+#else
+#define real_owner_k3_lookup(slot) ((struct se_k3_route *)0)
+#endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_BRIDGE_CANDIDATE
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
 /* The loader must install the matching static-class wrapper in each graph
@@ -2789,6 +2824,8 @@ static __attribute__((noinline)) int real_owner_root_barrier_coverage(void)
 	struct se_route_anchor *a = se_opaque_real_route_anchor(&slot);
 	if (!a)
 		return 2;
+	/* K3: looked up before the lock (never under it). */
+	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
 	int coverage = 0;
 	bpf_spin_lock(&a->lock);
 	if ((__u32)loc != a->payload_slot ||
@@ -2799,6 +2836,11 @@ static __attribute__((noinline)) int real_owner_root_barrier_coverage(void)
 		coverage = 1; /* ROOT_BARRIER_TASK_COVERED */
 	else if (a->execution_class != 1)
 		coverage = 2;
+	else
+		/* Live mode switch K3: the barrier judges only an operation it
+		 * would deny, so an Audit route here is a root or mount
+		 * operation Strict refuses: sticky history (shared_k3.h). */
+		se_k3_sticky_locked(k3);
 	bpf_spin_unlock(&a->lock);
 	return coverage;
 }
@@ -3983,6 +4025,15 @@ real_owner_child_prepare_claimed(struct task_struct *child,
 	return result;
 }
 
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+static __attribute__((noinline)) int real_owner_k3_unevaluated_birth(void);
+/* K3: a non-Strict fork the source refuses to construct (no target runs,
+ * so no TASK for the child): an unevaluated birth, traced as the target's
+ * (real_owner_k3_unevaluated_birth). 1 denies. */
+#define REAL_OWNER_K3_SOURCE_BIRTH() real_owner_k3_unevaluated_birth()
+#else
+#define REAL_OWNER_K3_SOURCE_BIRTH() 0
+#endif
 SEC("lsm/task_alloc")
 long BPF_PROG(opaque_real_owner_child_source_candidate,
 	      struct task_struct *child, unsigned long clone_flags, int prior)
@@ -4044,18 +4095,19 @@ long BPF_PROG(opaque_real_owner_child_source_candidate,
 	if (prepared) {
 		if (prepared == -2)
 			real_owner_child_missing_target();
-		if (mode == 2)
+		if (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())
 			return -1;
 		return 0;
 	}
 	bpf_tail_call(ctx, &opaque_real_owner_child_targets, 0);
 	/* Missing target is not a successful child constructor. An audit route
-	 * remains nonblocking; strict enforcement denies. */
+	 * remains nonblocking unless K3 finds it turned Strict; strict
+	 * enforcement denies. */
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 	se_birth_park_abandon(&mode);
 #endif
 	real_owner_child_missing_target();
-	if (mode == 2)
+	if (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())
 		return -1;
 	return 0;
 }
@@ -4300,6 +4352,48 @@ real_owner_child_birth_stamp(struct task_struct *child)
 }
 #endif
 
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* Live mode switch K3: a birth no constructor completed (no TASK for the
+ * child: an unevaluated child) under a non-Strict mode: the target failed,
+ * or the source refused the fork before its tail call, or the target was
+ * missing (REAL_OWNER_K3_SOURCE_BIRTH). Only on those failure branches;
+ * in the target, off its 480-byte chain (a sibling of
+ * real_owner_child_finish). The class is read last, under the route lock
+ * where the bump happens: still the cgroup's Audit route, bump STICKY and
+ * allow; turned Strict (or unknown), deny as Strict does; no route, or a
+ * route still adopting (its first publication races this fork; the
+ * adoption accounts for every task), allow without a bump. Sticky, not the
+ * taint sequence: task_alloc runs before cgroup_post_fork links the child
+ * into its cgroup, so a census between the two reads the moved sequence
+ * and walks without the child, and a commit with that sequence would
+ * pass. A rare constructor failure refusing Audit -> Strict for the
+ * route's life fails closed. 1 denies. */
+static __attribute__((noinline)) int real_owner_k3_unevaluated_birth(void)
+{
+	__u64 cgroup = bpf_get_current_cgroup_id();
+	const __u64 *entry = se_opaque_real_route_index(&cgroup);
+	if (!entry)
+		return 0;
+	__u64 loc = __sync_val_compare_and_swap((__u64 *)entry, 0, 0);
+	__u32 slot = (__u32)loc;
+	if (!loc || slot >= SE_ROUTE_CAPACITY)
+		return 0;
+	struct se_route_anchor *a = se_opaque_real_route_anchor(&slot);
+	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
+	if (!a)
+		return 0;
+	bpf_spin_lock(&a->lock);
+	int live = a->incarnation && a->incarnation == (__u32)(loc >> 32) &&
+		   a->cgroup_identity == cgroup &&
+		   a->phase == SE_ROUTE_ACTIVE && !a->adopting;
+	int d = se_k3_audit_recheck(live, live, a->execution_class, 1);
+	if (d == SE_K3_AUDIT)
+		se_k3_sticky_locked(k3);
+	bpf_spin_unlock(&a->lock);
+	return d == SE_K3_DENY;
+}
+#endif
+
 SEC("lsm/task_alloc")
 long BPF_PROG(opaque_real_owner_child_target_candidate,
 	      struct task_struct *child, unsigned long clone_flags, int prior)
@@ -4327,6 +4421,12 @@ long BPF_PROG(opaque_real_owner_child_target_candidate,
 		asm volatile("" ::: "memory");
 		return -1;
 	}
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+	if (SE_SETTLE_RESULT(result) && real_owner_k3_unevaluated_birth()) {
+		asm volatile("" ::: "memory");
+		return -1;
+	}
+#endif
 	return 0;
 }
 
@@ -6076,6 +6176,10 @@ close:
 static __attribute__((always_inline)) inline long
 real_owner_policy_failure(__u64 physical, __u64 bprm, __u32 mode)
 {
+	/* K3: the Audit failure is traced first; a route turned Strict at the
+	 * same incarnation denies. */
+	if (REAL_OWNER_K3_EXEC_FAULT(mode))
+		mode = 2;
 	(void)real_owner_policy_finish_stage_one(physical, bprm);
 	(void)real_owner_policy_abort_handoff(physical, bprm);
 	return fe_lsm_verdict(mode, 0, 1, 0);
@@ -6089,6 +6193,10 @@ static __attribute__((always_inline)) inline long
 real_owner_policy_failure_event(void *ctx, __u64 physical, __u64 bprm,
 				__u32 mode, int emitted)
 {
+	/* K3: the Audit failure is traced first; a route turned Strict at the
+	 * same incarnation denies, and the fault event says Strict. */
+	if (REAL_OWNER_K3_EXEC_FAULT(mode))
+		mode = 2;
 	long verdict = fe_lsm_verdict(mode, 0, 1, 0);
 	if (!emitted)
 		(void)se_verdict_emit(
@@ -6904,6 +7012,9 @@ real_owner_rule_class(unsigned long long *ctx, struct linux_binprm *bprm,
 	if (held)
 		(void)se_owk_suspended_current(held, REAL_OWNER_EVAL_RESUME, 2);
 	(void)physical;
+	/* K3: an Audit pass no finish program decided. */
+	if (REAL_OWNER_K3_EXEC_FAULT(mode))
+		mode = 2;
 #ifdef SE_VERDICT_EVENTS
 	/* The pass's one fault event (D1): the finish program, the only
 	 * decision emitter, never ran for it. Last, with nothing live after
@@ -7456,6 +7567,20 @@ static __always_inline void real_owner_capsule_stat(__u32 index);
 /* Product objects: an exec entry with a live capsule is always marked (review
  * OQ: stale-capsule detection after a missed terminal and a missed begin).
  * Gated so the Step-0 / Phase A IDENT objects keep their bytes. */
+/* Live mode switch K3: addition B's frozen Audit exec denied under Strict
+ * is sticky history of its route (shared_k3.h). */
+#define SE_CAP_K3_LOOKUP(slot) real_owner_k3_lookup(slot)
+#define SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(a, k3) \
+	se_k3_sticky_locked(k3)
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* A frozen pass's Audit fault names its frozen route for K3
+ * (real_owner_k3_admit), never the current cgroup's. */
+#define SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim, token)    \
+	do {                                                 \
+		(claim)->slot = (token)->slot;               \
+		(claim)->incarnation = (token)->incarnation; \
+	} while (0)
+#endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 #define SE_CAP_ENTRY_MARKS_LIVE_CAPSULE 1
 #endif
@@ -7650,7 +7775,8 @@ SEC("tp_btf/sys_exit")
 int BPF_PROG(real_owner_capsule_terminal, struct pt_regs *regs, long ret)
 {
 	(void)d1_ftrace_witness();
-	if (!real_owner_exec_syscall(REAL_OWNER_SYSCALL_NR(regs)) || D1_SYS_EXIT_SKIPPED())
+	if (!real_owner_exec_syscall(REAL_OWNER_SYSCALL_NR(regs)) ||
+	    D1_SYS_EXIT_SKIPPED())
 		return 0;
 #ifdef S1_HAVE_FAILURE_TERMINAL
 	(void)real_owner_failure_terminal(ret);
@@ -7754,14 +7880,157 @@ int BPF_PROG(real_owner_capsule_free, struct task_struct *task)
  * not sum with the begin_core claim/TASK frames (dead ends 18/23). The class
  * is the frozen ORIGINAL class; the current cgroup never selects it after
  * the first selected admission of this physical exec. */
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* Live mode switch K3: set the current task's TASK taint word, given its
+ * se_opaque_keys locator. Lockless, as the inheritance's parent read
+ * (shared_pool_opaque_inherit_candidate.h): only this thread's own exec
+ * terminal writes the word, and it cannot run during this admission. No
+ * TASK open: opening here puts reader_begin_probe's chain at 560 bytes.
+ * The payload is this TASK's only if the slot's metadata still carries the
+ * locator and the payload its cookie (a live task's TASK is not reaped).
+ * 0 set, -1 not verified (the caller falls back to the sticky counter). */
+static __attribute__((always_inline)) inline int
+real_owner_k3_taint_current(const __u64 *have)
+{
+	__u64 locator = se_ol_load_scalar(have);
+	__u32 at = 0;
+	if (se_ol_decode(locator, &at) != SE_OL_OK)
+		return -1;
+	const struct se_ol_meta *meta = SE_OL_META_LOOKUP(at);
+	struct se_pool_task_wire *payload = (void *)SE_OL_PAYLOAD_LOOKUP(at);
+	if (!meta || !payload || meta->locator != locator || !meta->cookie ||
+	    payload->semantic.physical_cookie != meta->cookie)
+		return -1;
+	payload->k3_taint |= SE_K3_TASK_TAINTED;
+	return 0;
+}
+
+/* Live mode switch K3, the admission's taint events (shared_k3.h). r is
+ * se_cap_admit's result; the return replaces it.
+ *   ENTRY: an owned Audit claim of a task with no TASK (no se_opaque_keys
+ *     entry). The census counts it untracked; the sequence moves under the
+ *     route lock while the claim is held (a class change is busy).
+ *   Audit fault: no claim is held, so the class is re-checked where the
+ *     sequence moves (se_k3_audit_recheck, final): a route turned Strict at
+ *     the same incarnation denies (STRICT_FAULT). A tracked task's TASK
+ *     taint word is set first (the census counts it; it stays set also if
+ *     the exec is then denied, which only refuses more); if the TASK cannot
+ *     be verified, the route's sticky counter moves instead. An
+ *     untracked task is counted by the census as it is.
+ * The fault's route (se_k3_fault_route) is the claim's recorded identity
+ * (addition B; on a later pass, the frozen route,
+ * SE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED), else on a first admission only the
+ * current cgroup's route. A later pass with no route moves nothing. Never
+ * an extra lookup on an owned Strict or a tracked owned Audit admission
+ * beyond the se_opaque_keys probe. */
+static __attribute__((noinline)) int real_owner_k3_admit(__u32 slot,
+							 __u32 incarnation,
+							 int r, __u64 cgroup,
+							 __u32 later)
+{
+	__u64 key = (__u64)bpf_get_current_task_btf();
+	const __u64 *have = bpf_map_lookup_elem(&se_opaque_keys, &key);
+	int tracked = have != 0;
+	if (r == SE_ROUTE_OWNED) {
+		if (tracked)
+			return r; /* the exec terminal decides */
+	} else {
+		int route = se_k3_fault_route(incarnation, later);
+		if (route == SE_K3_FAULT_NONE)
+			return r; /* a frozen pass with no route: nothing moves */
+		if (route == SE_K3_FAULT_CGROUP) {
+			const __u64 *entry =
+				se_opaque_real_route_index(&cgroup);
+			__u64 loc = entry ? __sync_val_compare_and_swap(
+						    (__u64 *)entry, 0, 0) :
+					    0;
+			if (!loc)
+				return r; /* no route left to taint */
+			slot = (__u32)loc;
+			incarnation = (__u32)(loc >> 32);
+		}
+	}
+	int marked = r != SE_ROUTE_OWNED && have &&
+		     !real_owner_k3_taint_current(have);
+	/* A slot outside the array (a corrupt index word) has no route and no
+	 * cell to move: the admission keeps its Audit verdict, and a class
+	 * change of that route cannot happen. A missing K3 cell moves nothing;
+	 * the commit refuses a missing cell (se_k3_tainted_locked). */
+	if (slot >= SE_ROUTE_CAPACITY)
+		return r;
+	struct se_route_anchor *a = se_opaque_real_route_anchor(&slot);
+	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
+	if (!a)
+		return r;
+	bpf_spin_lock(&a->lock);
+	int same = a->incarnation == incarnation && incarnation &&
+		   a->phase == SE_ROUTE_ACTIVE;
+	int deny = se_k3_admission_locked(k3, r == SE_ROUTE_OWNED, tracked,
+					  marked, same, a->execution_class);
+	bpf_spin_unlock(&a->lock);
+	return deny ? SE_ROUTE_STRICT_FAULT : r;
+}
+/* Live mode switch K3: an Audit exec pass that no policy program decided
+ * (no reader, a pending or terminal fault, a failed transfer, a graph
+ * miss, a failed class program, a refused continuation, a frozen class
+ * mismatch): Strict refuses each of them. The same trace as an Audit-fault
+ * admission (real_owner_k3_admit), on the route se_k3_fault_route picks,
+ * as real_owner_cap_admit does: an exec whose capsule froze (this task and
+ * bprm, its entry marker consumed) traces the route it froze on
+ * (owner.token), never the current cgroup's (a task moved into another
+ * bound cgroup between passes must not deny or taint that route), and
+ * none recorded moves nothing; an exec with no frozen capsule (ENTRY, a
+ * fault before the first admission froze) traces the current cgroup's
+ * route, never the route the task's TASK is charged to. A tracked task's
+ * word is set and the sequence moves; an unverified TASK moves sticky; an
+ * untracked task moves the sequence. 1: that route is Strict now, deny as
+ * Strict does. owner.token is written once, by this exec's own thread, at
+ * its first admission; read here under the capsule lock. bprm 0: a caller
+ * after this pass's admission (the policy, rule and finish programs),
+ * whose capsule se_cap_admit already classified as this exec's: the task
+ * alone matches. The probe passes its bprm (an ENTRY fault can meet an
+ * earlier exec's capsule at a reused bprm address, its marker pending). */
+static __attribute__((noinline)) int real_owner_k3_exec_fault(__u64 bprm)
+{
+	__u64 task = (__u64)bpf_get_current_task_btf();
+	struct se_exec_marker *m = SE_CAP_MARKER_LOOKUP(0);
+	struct se_exec_capsule *c = SE_CAP_LOOKUP(0);
+	__u32 slot = 0, incarnation = 0, later = 0;
+	int frozen = 0;
+	if (c && !(bprm && m && m->task == task && m->bprm == bprm)) {
+		bpf_spin_lock(&c->lock);
+		frozen = c->phase == SE_CAP_FROZEN && c->task == task &&
+			 (!bprm || c->bprm == bprm);
+		slot = c->owner.token.slot;
+		incarnation = c->owner.token.incarnation;
+		bpf_spin_unlock(&c->lock);
+	}
+	incarnation = se_k3_exec_fault_route(frozen, incarnation, &later);
+	return real_owner_k3_admit(slot, incarnation, SE_ROUTE_AUDIT_FAULT,
+				   bpf_get_current_cgroup_id(),
+				   later) == SE_ROUTE_STRICT_FAULT;
+}
+#endif
 static __attribute__((noinline)) int
 real_owner_cap_admit(struct linux_binprm *bprm, struct se_route_claim *claim,
 		     __u32 *frozen)
 {
 	__u64 id = bpf_get_current_pid_tgid();
-	return se_cap_admit(id >> 32, (__u32)id,
-			    (__u64)bpf_get_current_task_btf(), (__u64)bprm,
-			    bpf_get_current_cgroup_id(), claim, frozen);
+	__u64 cgroup = bpf_get_current_cgroup_id();
+	int r = se_cap_admit(id >> 32, (__u32)id,
+			     (__u64)bpf_get_current_task_btf(), (__u64)bprm,
+			     cgroup, claim, frozen);
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+	/* Live mode switch K3: ENTRY and Audit-fault admissions. */
+#ifndef SE_CAP_REPORT_LATER
+#error "K3 needs SE_CAP_LATER: a frozen pass never falls back to the cgroup"
+#endif
+	if (r == SE_ROUTE_AUDIT_FAULT ||
+	    (r == SE_ROUTE_OWNED && claim->execution_class == 1))
+		r = real_owner_k3_admit(claim->slot, claim->incarnation, r,
+					cgroup, *frozen & SE_CAP_LATER);
+#endif
+	return r;
 }
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_INTERP_CONTINUATION_CANDIDATE
@@ -7823,7 +8092,9 @@ real_owner_reader_begin_core(struct linux_binprm *bprm, int terminal_fault,
 		SE_RATE_ATTEMPT(1);
 		SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);
 #endif
-		return frozen_class == 2 ? 1 : 0;
+		/* 128: an Audit pass no policy program decides (K3 trace in
+		 * the probe). */
+		return frozen_class == 2 ? 1 : 128;
 	}
 #else
 	int admission = se_route_admit(bpf_get_current_cgroup_id(), &claim);
@@ -8133,6 +8404,14 @@ long BPF_PROG(opaque_real_owner_reader_begin_probe, struct linux_binprm *bprm,
 				bpf_tail_call(ctx, &opaque_real_policy_audit,
 					      0);
 			SE_GRAPH_MISS();
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+			/* K3: an Audit pass the policy tail call missed,
+			 * before its fault event (which then reports Strict)
+			 * and the abort. */
+			if (!(result & 1) &&
+			    real_owner_k3_exec_fault((__u64)bprm))
+				result |= 1;
+#endif
 #ifdef SE_VERDICT_EVENTS
 			/* The pass's one fault event (D1): no policy program
 			 * ran for it. */
@@ -8152,6 +8431,16 @@ long BPF_PROG(opaque_real_owner_reader_begin_probe, struct linux_binprm *bprm,
 		(void)real_owner_policy_abort_handoff(
 			(__u64)bpf_get_current_task_btf(), (__u64)bprm);
 	}
+#endif
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+	/* K3: an Audit pass that no policy program will decide (64: ENTRY, a
+	 * failed open or reader begin, a pending or terminal fault, a failed
+	 * transfer; 128: a frozen class mismatch). A missed policy tail call
+	 * traced itself above. A route turned Strict denies (before the
+	 * fault event, which then reports Strict). */
+	if (!(result & 1) && (result & (64 | 128)) &&
+	    real_owner_k3_exec_fault((__u64)bprm))
+		result |= 1;
 #endif
 #if defined(SE_VERDICT_EVENTS) && \
 	defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE)
@@ -8359,8 +8648,10 @@ real_owner_work_complete_active(struct se_ol_payload_handle *owner, __u64 key)
 	se_op_task_semantic_end(owner, &task);
 	int completed = bprm && invocation && generation &&
 			se_owk_catalogue_fill_reader(&semantic) == SE_OL_OK &&
-			se_owk_exec_complete_reader(&semantic, bprm, invocation,
-						    success) == SE_OL_OK;
+			se_owk_exec_complete_reader(
+				&semantic, bprm, invocation, success,
+				real_owner_k3_lookup(ticket.account_slot)) ==
+				SE_OL_OK;
 	int closed = se_owk_semantic_done(&semantic, &work) == SE_OL_OK;
 	int ok = completed && closed &&
 		 !real_owner_work_delete_receipt_exact(key, owner);

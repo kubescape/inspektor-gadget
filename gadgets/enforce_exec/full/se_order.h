@@ -21,7 +21,7 @@
  * composition on both architectures (so both product objects carry the same
  * map set; x86 never uses it). x86 diagnostic candidates get no map, so
  * their exact map sets are unchanged. */
-#if defined(__TARGET_ARCH_arm64) ||                                \
+#if defined(__TARGET_ARCH_arm64) || \
 	defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE)
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -44,7 +44,11 @@ static __always_inline int se_smp_mb(void)
 }
 #define SE_SMP_MB() se_smp_mb()
 #elif defined(__TARGET_ARCH_x86)
-#define SE_SMP_MB() ({ asm volatile("" ::: "memory"); 0; })
+#define SE_SMP_MB()                            \
+	({                                     \
+		asm volatile("" ::: "memory"); \
+		0;                             \
+	})
 #else
 #error "SE_SMP_MB: x86 and arm64 only"
 #endif

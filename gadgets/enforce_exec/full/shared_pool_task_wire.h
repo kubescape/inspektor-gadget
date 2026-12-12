@@ -22,8 +22,14 @@ struct se_pool_task_wire {
 		};
 		struct {
 			struct se_task_state semantic;
-			__u8 semantic_extension[1280 -
-						sizeof(struct se_task_state)];
+			union {
+				/* Live mode switch K3 (shared_k3.h): the
+				 * TASK taint word, zero at birth (the
+				 * whole payload is zeroed). */
+				__u32 k3_taint;
+				__u8 semantic_extension
+					[1280 - sizeof(struct se_task_state)];
+			};
 		};
 	};
 #else
@@ -46,6 +52,7 @@ _Static_assert(
 		__builtin_offsetof(struct se_pool_task_wire, semantic) == 0 &&
 		__builtin_offsetof(struct se_pool_task_wire,
 				   semantic_extension) == 960 &&
+		__builtin_offsetof(struct se_pool_task_wire, k3_taint) == 960 &&
 		__builtin_offsetof(struct se_pool_task_wire,
 				   semantic.committed) ==
 			__builtin_offsetof(struct se_pool_task_wire, bytes) &&

@@ -146,19 +146,28 @@ _Static_assert(
 #include "shared_invocation_wire.h"
 #endif
 static struct se_route_anchor routes[SE_OC_ACCOUNTS];
+/* K3 host cases: a lookup fails once the watched TASK's exec committed
+ * (after_commit). */
+static int (*after_commit)(void);
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_READER_CATALOGUE_CANDIDATE
 static struct se_binding_snapshots bindings[SE_OC_ACCOUNTS];
+static int fail_binding_lookup;
 static struct se_binding_snapshots *binding_lookup(__u32 slot)
 {
 	assert(!held);
+	if (fail_binding_lookup && after_commit && after_commit())
+		return NULL;
 	return slot < SE_OC_ACCOUNTS ? &bindings[slot] : NULL;
 }
 #define SE_OWK_BINDING_LOOKUP(slot) binding_lookup(slot)
 #endif
 static int recycle_race;
+static int fail_route_lookup;
 static struct se_route_anchor *route_lookup(__u32 slot)
 {
 	assert(!held);
+	if (fail_route_lookup && after_commit && after_commit())
+		return NULL;
 	return slot < SE_OC_ACCOUNTS ? &routes[slot] : NULL;
 }
 static void after_recycle_account_check(void)
@@ -2602,7 +2611,16 @@ static void opaque_scoped_publisher_matches_canonical(void)
 	}
 }
 
-static void opaque_work_prepared_exec_commits_under_exact_reader(int success)
+/* K3 terminal faults: 1 STALE (the commit refused), 2 no binding after
+ * the commit, 3 no route after the commit (nothing to switch). */
+static int k3_terminal_fault;
+static const struct se_task_state *watched_task;
+static int watched_committed(void)
+{
+	return !watched_task->exec.owned;
+}
+static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
+								 int deny)
 {
 	__u64 key = seed_live_opaque_task_for_open();
 	struct se_ol_payload_handle owner = {};
@@ -2647,8 +2665,24 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success)
 	       invocation == 1);
 	struct se_task_state *locked = 0;
 	assert(se_op_task_semantic_begin(&owner, &locked) == SE_OL_OK);
-	se_exec_fault_locked(
-		&locked->exec); /* accepted writer becomes UNKNOWN */
+	/* K3: 0 a tracking fault (hard_fault), 1 an Audit would-deny and 2 an
+	 * uncertain deny (each with the fault), 3 a clean exec, 4 an unknown
+	 * Audit match alone (SE_EXEC_AUDIT_UNKNOWN), 5 a cross-pass role
+	 * conflict alone (conflicts). Strict refuses all but 3. */
+	if (deny != 3 && deny != 4 && deny != 5)
+		se_exec_fault_locked(
+			&locked->exec); /* accepted writer becomes UNKNOWN */
+	if (deny == 1)
+		locked->exec.known_deny = 1;
+	if (deny == 2)
+		locked->exec.global_unknown = 1;
+	if (deny == 4)
+		locked->exec.hard_fault |= SE_EXEC_AUDIT_UNKNOWN;
+	if (deny == 5) {
+		locked->exec.conflicts = 1;
+		locked->exec.uncertain |= 1;
+		locked->exec.grants = 0;
+	}
 	se_op_task_semantic_end(&owner, &locked);
 	struct se_exec_terminal_receipt receipt = {
 		.physical = key,
@@ -2698,12 +2732,54 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success)
 	se_exec_snapshot_locked(locked, 13, &work->history);
 	se_op_task_semantic_end(&owner, &locked);
 	assert(se_owk_catalogue_fill_reader(&handle) == SE_OL_OK);
+	struct se_k3_route k3 = { .incarnation = 1 };
+	int tainted = success && deny != 3;
+	assert(!payloads[0].k3_taint);
 	assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation + 1,
-					   success) == SE_OL_CORRUPT);
+					   success, &k3) == SE_OL_CORRUPT);
 	assert(task->exec.owned && task->reader.owned &&
-	       task->committed.rows[0].knowledge == ER_ROLE_KNOWN);
-	assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation,
-					   success) == SE_OL_OK);
+	       task->committed.rows[0].knowledge == ER_ROLE_KNOWN &&
+	       !payloads[0].k3_taint && !k3.taint_sequence);
+	if (k3_terminal_fault) {
+		/* K3: a tainting terminal that cannot move the sequence leaves
+		 * sticky history on its route, if it has one; nothing else. */
+		int stale = k3_terminal_fault == 1;
+		int routed = k3_terminal_fault <= 2;
+		if (stale)
+			task->flags ^= 1; /* the scoped commit refuses */
+		watched_task = task;
+		after_commit = watched_committed;
+		fail_binding_lookup = k3_terminal_fault == 2;
+		fail_route_lookup = k3_terminal_fault == 3;
+		assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation,
+						   success, &k3) ==
+		       (stale ? SE_OL_STALE : SE_OL_CORRUPT));
+		fail_binding_lookup = fail_route_lookup = 0;
+		watched_task = 0;
+		after_commit = 0;
+		if (stale)
+			task->flags ^= 1;
+		assert(payloads[0].k3_taint ==
+			       (tainted && !stale ? SE_K3_TASK_TAINTED : 0) &&
+		       !k3.taint_sequence &&
+		       k3.sticky == (__u64)(tainted && routed) &&
+		       k3.incarnation == 1 && !held && !lock_errors);
+		return;
+	}
+	assert(se_owk_exec_complete_reader(&handle, 0x1234, invocation, success,
+					   &k3) == SE_OL_OK);
+	/* K3: the word is set with the commit, the sequence moved in the
+	 * reader's release section; nothing else in the cell. */
+	assert(payloads[0].k3_taint == (tainted ? SE_K3_TASK_TAINTED : 0) &&
+	       k3.taint_sequence == (__u64)tainted && !k3.sticky &&
+	       k3.incarnation == 1);
+	if (deny) {
+		assert(!task->exec.owned && !task->reader.owned &&
+		       !bindings[0].records[0].claims && !held && !lock_errors);
+		assert(se_owk_semantic_done(&handle, &work) == SE_OL_OK);
+		assert(se_ol_payload_close(&owner) == SE_OL_OK);
+		return;
+	}
 	assert(!task->exec.owned && !task->reader.owned &&
 	       !task->reader_invocation && !bindings[0].records[0].claims &&
 	       task->committed.rows[0].knowledge ==
@@ -2943,16 +3019,30 @@ static void opaque_parent_snapshot_requires_exact_task_and_work(void)
 	       claim.generation == 1 && claim.serial == snapshot.serial);
 #endif
 	__u64 child_key = 0xb2;
+	/* K3: the forking thread's taint word reaches the child before its
+	 * publication. */
+	payloads[0].k3_taint = SE_K3_TASK_TAINTED;
 	assert(se_op_construct_child_from_parent_work(
 		       &semantic, &claim, &snapshot, &child_key) == SE_OL_OK);
+	assert(payloads[1].k3_taint == SE_K3_TASK_TAINTED);
 	assert(cells[1].present && cells[1].key == child_key &&
 	       payloads[1].semantic.committed.version == 1 &&
 	       payloads[1].semantic.committed.rows[0].uid == 1 &&
 	       payloads[1].semantic.committed.rows[0].role == 7 && !held &&
 	       !lock_errors);
+	payloads[0].k3_taint = 0;
 	struct se_oc_reservation stale_child = {};
 	__u64 stale_key = 0xc3;
+	/* K3: a new TASK's taint word is zero at birth, whatever its slot
+	 * held before (the whole payload is zeroed at initialization). */
+	for (__u32 i = 2; i < SE_OL_TASKS; i++)
+		payloads[i].k3_taint = 0xdeadU;
 	assert(se_op_prepare_charged_child(&claim, &stale_child) == SE_OL_OK);
+	assert(stale_child.task_slot >= 2 &&
+	       !payloads[stale_child.task_slot].k3_taint);
+	for (__u32 i = 2; i < SE_OL_TASKS; i++)
+		if (i != stale_child.task_slot)
+			payloads[i].k3_taint = 0;
 	payloads[0].semantic.committed.version++;
 	assert(se_op_publish_child_from_parent_work(
 		       &semantic, &claim, &snapshot, &stale_key,
@@ -3780,7 +3870,9 @@ static void opaque_route_recycle_reused_slot_without_charges(void)
 	reset();
 	struct se_binding_snapshots snapshots = { .scope = 10 };
 	routes[0] = (struct se_route_anchor){
-		.incarnation = 1, .scope = 10, .payload_slot = 0,
+		.incarnation = 1,
+		.scope = 10,
+		.payload_slot = 0,
 		.phase = SE_ROUTE_WITHDRAWN,
 	};
 	accounts[0].scope = work_accounts[0].scope = 10;
@@ -3789,7 +3881,9 @@ static void opaque_route_recycle_reused_slot_without_charges(void)
 	       routes[0].phase == SE_ROUTE_FREE);
 	/* The next route on the slot is refused before any charge. */
 	routes[0] = (struct se_route_anchor){
-		.incarnation = 2, .scope = 20, .payload_slot = 0,
+		.incarnation = 2,
+		.scope = 20,
+		.payload_slot = 0,
 		.phase = SE_ROUTE_WITHDRAWN,
 	};
 	snapshots.scope = 20;
@@ -3798,14 +3892,17 @@ static void opaque_route_recycle_reused_slot_without_charges(void)
 	/* Stale stamps of another route (pre-fix state) stay CORRUPT: the
 	 * health check is unchanged. */
 	routes[0] = (struct se_route_anchor){
-		.incarnation = 3, .scope = 30, .payload_slot = 0,
+		.incarnation = 3,
+		.scope = 30,
+		.payload_slot = 0,
 		.phase = SE_ROUTE_WITHDRAWN,
 	};
 	snapshots.scope = 30;
 	accounts[0].scope = 10;
 	accounts[0].incarnation = 1;
 	assert(se_owk_route_recycle(0, &snapshots) == SE_OL_CORRUPT &&
-	       routes[0].phase == SE_ROUTE_WITHDRAWN && accounts[0].scope == 10);
+	       routes[0].phase == SE_ROUTE_WITHDRAWN &&
+	       accounts[0].scope == 10);
 }
 static void opaque_task_open_is_one_exact_lexical_lease(void)
 {
@@ -4757,8 +4854,38 @@ int main(void)
 	opaque_exec_reader_failed_recovery_quarantines();
 	opaque_work_catalogue_accepts_only_exact_reader();
 	opaque_scoped_publisher_matches_canonical();
-	opaque_work_prepared_exec_commits_under_exact_reader(1);
-	opaque_work_prepared_exec_commits_under_exact_reader(0);
+	/* K3: a successful terminal taints unless its transaction is clean:
+	 * a tracking fault, an unknown Audit match, a would-deny and an
+	 * uncertain deny all taint; failed execs never do. */
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 0);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(0, 0);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 3);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 4);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(0, 4);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 5);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(0, 5);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 1);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 2);
+	reset();
+	opaque_work_prepared_exec_commits_under_exact_reader(0, 1);
+	/* K3: a tainting terminal that does not commit, or whose route or
+	 * binding is gone after the commit: sticky on the route, if any. */
+	for (k3_terminal_fault = 1; k3_terminal_fault <= 3; k3_terminal_fault++)
+		for (int success = 0; success < 2; success++) {
+			reset();
+			opaque_work_prepared_exec_commits_under_exact_reader(
+				success, 1);
+		}
+	k3_terminal_fault = 0;
+	reset();
 	opaque_postcommit_reader_retry_is_exact_and_patch_free(1);
 	opaque_postcommit_reader_retry_is_exact_and_patch_free(0);
 #endif

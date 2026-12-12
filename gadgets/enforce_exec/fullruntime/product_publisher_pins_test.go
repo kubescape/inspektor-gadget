@@ -57,7 +57,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"\t\t    !b->records[0].phase && !b->records[1].phase &&"},
 		{"revision keeps the root epoch", product, "__u64 active_epoch = b->records[b->active_record & 1]\n\t\t\t\t\t     .metadata.root_epochs[0];\n" +
 			"\t\tif (active_uid != request_uid ||\n\t\t    active_epoch != request_epoch ||\n" +
-			"\t\t    route->execution_class != r->execution_class) {"},
+			"\t\t    se_route_revision_class(class_change,\n\t\t\t\t\t    route->execution_class,\n\t\t\t\t\t    r->execution_class) < 0) {"},
 		// pub-load: a load through ctx+offsetof(metadata) is refused
 		// ("dereference of modified ctx ptr"): every metadata copy and the
 		// revision's identity reads are fixed-offset loads on a fresh copy
@@ -148,7 +148,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		{"stage size class from the profile", "if (!config || r->reserved || slot >= config->objects ||\n" +
 			"\t    se_object_range(config, slot, &size_class, &base))"},
 		{"first publication sets the marker in the commit block", "se_route_commit_publish_locked(route, b, real_owner_record(record));\n" +
-			"\tif (first) {\n\t\troute->adopting = 1;\n\t\troute->adopting_faults = 0;\n\t}"},
+			"\tif (first) {\n\t\troute->adopting = 1;\n\t\troute->adopting_faults = 0;\n\t\t/* K3: a new incarnation starts with no taint history. */\n\t\tse_k3_reset_locked(k3, route->incarnation);\n\t}"},
 		{"revision only when not adopting", "route->payload_slot != r->slot || route->adopting != 0 ||"},
 		{"recycle through the WORK-aware adapter", "int result = se_owk_route_recycle(slot, &binding->state);"},
 		{"recycle clears the marker on the FREE route", "int clear = route->phase == SE_ROUTE_FREE && !route->early_claims &&\n" +
@@ -307,7 +307,8 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	// plus ADMISSION; UNSELECTED is not; Audit still allows.
 	for _, pin := range []string{
 		"(void)real_owner_child_release_claim(&claim);\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-			"\t\tSE_RATE_ATTEMPT(1);\n\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n#endif\n\t\treturn frozen_class == 2 ? 1 : 0;\n\t}",
+			"\t\tSE_RATE_ATTEMPT(1);\n\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n#endif\n" +
+			"\t\t/* 128: an Audit pass no policy program decides (K3 trace in\n\t\t * the probe). */\n\t\treturn frozen_class == 2 ? 1 : 128;\n\t}",
 		"if (admission != SE_ROUTE_OWNED) {\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
 			"/* G019 M4: every admission fault is a counted attempt and a\n\t\t * counted ADMISSION; Audit faults too (never silent). */\n" +
 			"if (admission == SE_ROUTE_STRICT_FAULT ||\n\t\t    admission == SE_ROUTE_AUDIT_FAULT ||\n\t\t    admission == SE_ROUTE_INVARIANT_FAULT) {\n" +
@@ -411,7 +412,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"\tif (!real_owner_root_role_matches(r->object_slot, r->object_generation,\n" +
 			"\t\t\t\t\t  request_uid, r->init_role,\n\t\t\t\t\t  r->execution_class)) {\n" +
 			"\t\tcode = OPAQUE_REAL_CMD_REFUSED;\n\t\tgoto undo;\n\t}",
-		"(!first && s->execution_class != route->execution_class) ||",
+		"(!first && se_route_revision_class(class_change,\n\t\t\t\t\t       route->execution_class,\n\t\t\t\t\t       s->execution_class) < 0) ||",
 		"static __always_inline __u32 real_owner_record(__u32 record)\n{\n" +
 			"\tasm volatile(\"\" : \"+r\"(record));\n\treturn record & 1;\n}",
 	} {
@@ -424,13 +425,37 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	}
 	for _, pin := range []string{
 		"if (record >= 2)\n\t\treturn OPAQUE_REAL_CMD_INVARIANT;\n\trecord = real_owner_record(record);",
-		"route->execution_class != r->execution_class) {",
+		"route->execution_class,\n\t\t\t\t\t    r->execution_class) < 0) {",
 		"bpf_spin_lock(&state->lock);\n\tint role_kept = state->init_role == r->init_role;\n" +
 			"\tbpf_spin_unlock(&state->lock);\n\tif (!role_kept)\n\t\treturn OPAQUE_REAL_CMD_REFUSED;",
 		"if (a->phase == SE_ROUTE_ACTIVE && a->adopting == 1 &&\n\t    a->active_record < 2 &&",
 	} {
 		if !strings.Contains(product, squashSpace(pin)) {
 			t.Errorf("M1 follow-up pin missing: %q", pin)
+		}
+	}
+	// Live mode switch K1: only a flagged revision may change the class;
+	// its commit drains first (no holder at all, under the route lock),
+	// (busy is OPAQUE_REAL_CMD_BUSY, a route not ACTIVE or adopting plain
+	// RETRY), then the K3 taint hook; the first publication
+	// never passes the flag; the request is 528 bytes with flags and the
+	// K3 token checked at the entry.
+	for _, pin := range []string{
+		"__u32 class_change = r->flags & OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE;",
+		"if (!first && se_route_revision_class(class_change,\n\t\t\t\t\t      route->execution_class,\n\t\t\t\t\t      s->execution_class) > 0) {\n" +
+			"\t\t/* K1 drain-then-flip: no holder may straddle the flip. */\n" +
+			"\t\tint drained = se_route_class_change_drained_locked(route, b);\n\t\tif (drained < 0)\n\t\t\treturn OPAQUE_REAL_CMD_RETRY;\n\t\tif (!drained)\n\t\t\treturn OPAQUE_REAL_CMD_BUSY;\n" +
+			"\t\t/* K3 hook: Audit -> Strict refuses a tainted route. */\n" +
+			"\t\tif (s->execution_class == 2 &&\n\t\t    real_owner_class_change_tainted_locked(route, k3, r))\n" +
+			"\t\t\treturn OPAQUE_REAL_CMD_TAINTED;\n\t}\n\tcell->scope = route->scope;",
+		"real_owner_commit_locked(route, b, record, serial, cell,\n\t\t\t\t\t\tr, 1, 0, k3) :",
+		"real_owner_commit_locked(route, b, record, serial, cell,\n\t\t\t\t\t\tr, 0, class_change, k3) :",
+		"if ((r->flags & ~OPAQUE_REAL_PUBLISH_F_KNOWN) ||\n\t    (r->flags && !r->generation_expected) ||\n" +
+			"\t    (r->taint_sequence &&\n\t     !(r->flags & OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE)) ||",
+		"#define OPAQUE_REAL_CMD_TAINTED 10",
+	} {
+		if strings.Count(product, squashSpace(pin)) != 1 {
+			t.Errorf("K1 class-change pin missing or duplicated: %q", pin)
 		}
 	}
 	// The verifier refused route_publish when a spilled u32 record index came
@@ -552,9 +577,10 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	for _, pin := range []string{
 		"bpf_tail_call(ctx, &opaque_real_owner_child_targets, 0);\n" +
 			"\t/* Missing target is not a successful child constructor. An audit route\n" +
-			"\t * remains nonblocking; strict enforcement denies. */\n" +
+			"\t * remains nonblocking unless K3 finds it turned Strict; strict\n" +
+			"\t * enforcement denies. */\n" +
 			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n\tse_birth_park_abandon(&mode);\n#endif\n" +
-			"\treal_owner_child_missing_target();\n\tif (mode == 2)\n\t\treturn -1;",
+			"\treal_owner_child_missing_target();\n\tif (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())\n\t\treturn -1;",
 		"SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_MISSING_TARGET);\n\tif (se_ol_task_open(&parent_key, &parent) == SE_OL_OK) {",
 		"#define SE_GRAPH_MISS() SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_MISSING_TARGET)",
 		"bpf_tail_call(ctx, &opaque_real_stage_strict, 0);\n\t\tSE_GRAPH_MISS();\n\t}",

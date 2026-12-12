@@ -159,7 +159,8 @@ int main(void)
 	e = fill(&facts, &d, meta(1, SE_VERDICT_DECISION), 0);
 	assert(e.uncertain && !e.uncertain_deny);
 	d = decision(1, 1, FE_OK);
-	d.audit_unknown = FE_AUDIT_UNCERTAIN_FALLBACK | FE_AUDIT_GLOBAL_SUPPRESS;
+	d.audit_unknown = FE_AUDIT_UNCERTAIN_FALLBACK |
+			  FE_AUDIT_GLOBAL_SUPPRESS;
 	e = fill(&facts, &d, meta(1, SE_VERDICT_DECISION), 0);
 	assert(e.deny && e.uncertain && e.uncertain_deny == 1);
 	/* Never on the fail-closed class or a fault. */

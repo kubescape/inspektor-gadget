@@ -648,7 +648,9 @@ Every host must follow these rules; the node enforces them by refusal.
   reason; coverage needs a new container (a new cgroup).
 - **The mode is fixed per binding.** A revision that changes Audit to
   Strict or back is refused with `ErrSharedClassChange`. Changing the mode
-  needs a new container; never switch a running container's mode.
+  needs a new container; never switch a running container's mode. (The
+  product objects carry the kernel side of a live switch, "Live mode
+  switch: kernel contract" below, but the Go API never requests it yet.)
 - **Strict needs the host pid and time namespaces.** Unless the agent runs
   in the initial pid and time namespaces, Strict publication is refused and
   product `Ready` reports NotReady ("strict publication refused").
@@ -804,8 +806,10 @@ objects carry a gate for this (`full/shared_exec_map.h`): `em_mmap_file`
   executable mapping there, in Audit too, with or without the gate: the
   class is not known, as for the root barrier. So one route fault breaks
   every dynamic exec, `dlopen` and JIT in that cgroup. `exec_map_faults`
-  counts these faults and Strict UNKNOWN results (an Audit UNKNOWN denies
-  nothing: it is counted and reported, never a fault). It is a fail-closed
+  counts these faults and Strict UNKNOWN results, by the class `em_refuse`
+  decides: an Audit UNKNOWN that the K3 re-check denies because its route
+  turned Strict is a Strict UNKNOWN (an Audit UNKNOWN that stays Audit
+  denies nothing: it is counted and reported, never a fault). It is a fail-closed
   class of its own (`FailClosedExecMap`, `SharedFailClosedHealth.ExecMap`), like the
   barrier: outside Total, Degraded on a fault in the last 60 s, NotReady
   above 0.1 % over 5 min.
@@ -1182,12 +1186,186 @@ User-approved G025 capacity thresholds:
   - Gap 2: a child born under generation g whose first exec is admitted
     under a later generation of the same route (scope, slot, incarnation,
     class) qualifies (`se_birth_receipt_admits`); a receipt newer than its
-    route is a QUALIFY fault. The receipt carries the birth class.
+    route is a QUALIFY fault. The receipt carries the birth class. Live
+    mode switch K2: across generations the class may differ (a
+    class-change commit keeps slot and incarnation); the same generation
+    with another class is never admitted.
   - Witness `opaque_real_birth_park` [0] parked, [1] taken, [2] abandoned,
     [3] stale, [4] put failed, [5] latched, [6] take failed, [7]
     cross-generation qualified. `BirthParkHealth`, `Ready` and `Inspect`:
     a latched park is a sticky Degraded fault; a stale park or a failed
     take is Degraded for 60 s (`FailClosedRateDegradedWindow`).
+- **Live mode switch: kernel contract** (K1, K2, addition B, K3;
+  product-publisher objects; host contracts
+  `testdata/route_holders_contract.c` (`class-change-*`),
+  `testdata/birth_park_contract.c` (`class-change`) and
+  `testdata/opaque_exec_capsule_task_storage_contract.c`
+  (`frozen-class-change`, `fault-claim-identity`), `testdata/k3_contract.c`
+  and `full/test/host/opaque_locator_candidate.c` (the TASK taint word);
+  source pins `TestK3SourcePins` and `TestK3ExitTable`). Drain-then-flip: the
+  class stays anchor-level and changes only when nothing holds the route.
+  - Wire: `opaque_real_route_publish_request` is 528 B. The former
+    `reserved` word is `flags`; bit `OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE`
+    asks for a class change. The appended `taint_sequence` is K3's census
+    token, zero unless the flag is set; K3's commit check compares it with
+    the cell's sequence (see K3 below). The entry refuses
+    (1) an unknown flag bit, the flag on a first publication, and a token
+    without the flag. A syscall program refuses a context shorter than the
+    highest offset it reads, so a 520-byte sender fails every publish on
+    these objects (fail closed); the Go encoder sends 528 bytes, which the
+    520-byte objects still accept. Go and the objects ship together.
+  - K1: without the flag a revision to the other class is refused (2)
+    exactly as before. With the flag and the same class the request is an
+    ordinary revision (no drain), so a retry after a committed flip is not
+    an error. With the flag and the other class the revision skips only the
+    class refusal (the UID, root role and root epoch refusals stay), and
+    its commit additionally requires, under the route lock
+    (`se_route_class_change_drained_locked`): the route ACTIVE and not
+    adopting, no early claim and no source pin on the route, no reader of
+    either record, no RETIRING record, no unresolved source. A route with
+    holders is `OPAQUE_REAL_CMD_BUSY` (11): the only code the agent waits
+    out (its `RevisionDrainTimeout` loop, then `ErrSharedRevisionDraining`).
+    A route not ACTIVE or still adopting, a generation mismatch and every
+    other refusal stay 1 and come back at once. The commit copies the new class into the
+    anchor; the old record has no holder and is dropped at once. Toward
+    Strict the K3 taint check runs next (`real_owner_class_change_tainted_
+    locked`; its code is `OPAQUE_REAL_CMD_TAINTED`, 10, not retryable).
+  - K2: see gap 2 above; it covers the fork and the first-exec
+    qualification (`real_owner_birth_qualify`).
+  - Addition B: an exec whose first admission froze its class without a
+    pin (a fault first admission, a failed pin, an uncovered first
+    admission) holds nothing the commit sees. Every such freeze records its
+    route's slot and incarnation in the capsule (`owner.token`, with
+    `owner.owned` 0; a fault admission reports them through
+    `se_route_admit_impl(..., 1)` in a claim that stays not owned). A later
+    pass of that exec whose frozen class is Audit and whose own route (same
+    slot and incarnation) is now ACTIVE Strict is a Strict fault (deny),
+    not an Audit one. Strict to Audit fails closed as before. The hook
+    `SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED` is where K3 bumps the
+    sticky counter.
+  - K3 (`full/shared_k3.h`): Audit → Strict commits only on a route with
+    no taint the census cannot see. History is judged by the policy in
+    force when it ran, as a Strict → Strict revision is today: a
+    class-change revision can also change the policy (P1 Audit → P2
+    Strict), and K3 records only what P1 would have denied. A live process
+    that P1 allowed but P2 denies keeps running, and a mapping made while
+    the mapping gate was off is not judged later. State:
+    - TASK taint word: `se_pool_task_wire.k3_taint` (offset 960, a union
+      with `semantic_extension`), zero at birth, set once and never
+      cleared for the TASK's life. Set by the exec terminal of a
+      successful exec that Strict refuses: the policy would deny it or
+      could not decide it (`known_deny` or `global_unknown`; a
+      GLOBAL_SUPPRESS route that sets `global_unknown` over-taints, which
+      only refuses more), it matched an Audit rule it could not evaluate
+      (`hard_fault` bit `SE_EXEC_AUDIT_UNKNOWN`, set by
+      `se_exec_propose_locked`), its transaction faulted (`hard_fault`
+      bit `SE_EXEC_HARD_FAULT`), or its passes proposed conflicting roles
+      (`conflicts`). Also set by an Audit admission fault of a
+      tracked task and by an Audit exec pass that no policy program
+      decided (`real_owner_k3_exec_fault`). A child inherits it at
+      birth, before its directory publication
+      (`se_op_parent_revalidate_held`).
+    - Route cell: the ARRAY `se_k3_routes` (one 24-byte
+      `struct se_k3_route` per slot: incarnation, taint_sequence, sticky),
+      written only under the slot's route lock and reset only at a first
+      publication's commit.
+    - `taint_sequence` moves at each taint event that leaves a mark the
+      census counts: a tainting exec terminal, an ENTRY admission (an
+      owned Audit claim of an untracked task), an Audit admission fault,
+      an Audit exec pass that no policy program decided.
+    - `sticky` also moves at a birth no constructor completed under a
+      non-Strict mode: the target failed, the source refused the fork
+      before its tail call, or the target was missing (except while the
+      route is still adopting: the
+      adoption accounts for every task). Its child joins the cgroup only at
+      `cgroup_post_fork`, after the bump, so a census in between would not
+      see it. An inherited taint has no such gap: the tainted parent runs
+      the fork, so it is alive and in the cgroup.
+    - `sticky` moves at each Audit event that leaves no task mark: a root
+      barrier operation it would deny, a mapping-gate would-deny, a frozen
+      Audit exec under a Strict route (addition B), an Audit fault of
+      a tracked task whose taint word could not be set, and a tainting
+      exec terminal that cannot move the sequence (its commit refused,
+      STALE, so no word was set; or no binding after the word was set).
+      A terminal with no route has nothing to switch.
+    - An Audit decision taken without a held claim (the mapping gate, an
+      unevaluated birth, an admission fault) is re-checked under the route
+      lock where its bump happens (`se_k3_audit_recheck`); the class read
+      last decides, so a route that turned Strict in between denies. The
+      mapping gate retries a moved route (`EM_RETRY`, bounded by
+      `em_judge`); its last pass (`em_verdict` how bit 2) decides with the
+      real reason cell, never UNKNOWN. One mapping counts one judged, one
+      cell and at most one event: a pass judged again counts nothing
+      (`full/shared_exec_map_judge.h`, host contract
+      `testdata/exec_map_judge_contract.c`). A gate invariant fault (no
+      cover, an invalid slot, no anchor) never denies an Audit mapping
+      (`se_k3_gate_fault`); like a route gone on the last pass, it is
+      still emitted and counted as an Audit would-deny, with no bump
+      (`se_k3_refuse_class`).
+    - Census: `opaque_real_route_census` (syscall.s, read-only) {slot,
+      incarnation, cgroup} reads the cell under the route lock first, then
+      walks the cgroup's tasks and counts iterated, untracked (no
+      `se_opaque_keys` entry), tainted, quarantined and unreadable TASKs
+      (unreadable also counts a TASK charged to another route or
+      incarnation, a task moved in from another bound cgroup),
+      with taint_sequence, sticky and whether the cell is stamped for this
+      incarnation (0 ok, 2 no such ACTIVE route, 5 auth, -1 invariant).
+    - Commit (`se_k3_tainted_locked`, Audit → Strict only): refuses (10) a
+      missing cell, a cell of another incarnation (also a route adopted by
+      objects that predate the cell), sticky != 0, or a taint_sequence
+      other than the request's token.
+    - Exits. Every exit where a non-Strict mode allows an exec, a fork or
+      a mapping that Strict refuses leaves a trace before it returns (Strict
+      under the policy in force at that exit, not the policy a later
+      revision brings); each
+      one that holds no claim re-checks the class under the route lock,
+      and a route turned Strict at the same incarnation denies. "Exec
+      fault" is `real_owner_k3_exec_fault`: the admission-fault trace
+      (`real_owner_k3_admit`) on the route `se_k3_fault_route` picks, as
+      for an admission: an exec whose capsule froze traces the route it
+      froze on (`owner.token`), never the current cgroup's (a task moved
+      into another bound cgroup between passes neither denies nor taints
+      that route), and none recorded moves nothing; an exec with no frozen
+      capsule (ENTRY, a fault before the first admission froze) traces the
+      current cgroup's route, never the route a moved task's TASK is still
+      charged to: a tracked task's word and the sequence, an
+      unverified TASK sticky, an untracked task the sequence. "Birth" is
+      `real_owner_k3_unevaluated_birth`: sticky on the cgroup's Audit
+      route. `TestK3ExitTable` pins each row's code and checks that this
+      table names it.
+
+      | Exit | Why Strict refuses | K3 action |
+      |---|---|---|
+      | `exec: admission fault` | adopting, reserved or saturated route, or a frozen route's fault: `STRICT_FAULT` | `real_owner_k3_admit`: re-check; word and sequence, sticky if the word cannot be set; a frozen pass with no route moves nothing |
+      | `exec: ENTRY` | no TASK: no reader can begin | sequence, while the claim is held |
+      | `exec: frozen class mismatch` | an owned claim of another class than the frozen one (begin_core 128) | exec fault |
+      | `exec: no policy program` | failed TASK open, failed reader begin, pending or terminal fault, failed transfer (begin_core 64) | exec fault, before the fault event |
+      | `exec: policy tail call miss` | the probe's policy tail call missed | exec fault, before the fault event and the abort |
+      | `exec: class program failure` | a policy, prepare, stage or finish program failed (`real_owner_policy_failure`, `_event`) | exec fault, before the cleanup |
+      | `exec: rule tail call miss` | the rule program's tail call missed | exec fault |
+      | `exec: continuation refused` | an interpreter pass refused (`real_owner_continue_refuse`, through `real_owner_policy_failure_global`) | exec fault |
+      | `exec: Audit would-deny` | the evaluated policy denies (`known_deny`, `global_unknown`) | terminal: word with the commit, sequence under the route lock |
+      | `exec: unknown Audit match` | an Audit rule it could not evaluate (`FE_UNKNOWN` under Strict) | `SE_EXEC_AUDIT_UNKNOWN`, then the terminal |
+      | `exec: transaction fault` | a failed or malformed proposal, an enforced role conflict, a tracking fault or a quarantine during the pass | `SE_EXEC_HARD_FAULT`, then the terminal |
+      | `exec: role conflict` | two passes of an interpreted exec (or two rules) propose different roles for one policy: under Strict the writes are enforced and the conflict faults | `conflicts`, then the terminal |
+      | `exec: terminal commit fault` | a tainting exec whose commit is refused, or whose route or binding is gone after it | sticky |
+      | `exec: frozen Audit under Strict` | a later pass of an Audit-frozen exec whose own route is now Strict (addition B; denied) | sticky |
+      | `fork: source refusal` | birth admission fault, terminal fault, ENTRY, failed prepare, failed birth receipt or park | birth |
+      | `fork: missing target` | the source's tail call missed | birth |
+      | `fork: target failure` | the target constructed no TASK | birth |
+      | `root barrier` | chroot, pivot_root, user namespace, namespace clone, unshare or setns, mount operations | sticky where the class is read (`real_owner_root_barrier_coverage`); a Strict route is covered and denies |
+      | `mapping gate` | an executable mapping the gate denies | `em_k3_would_deny`: re-check, sticky; a Strict re-check denies (`se_k3_refuse_class`); a final pass never judges again (the Audit class decides), and both hook exits clamp a positive value to 0, because AL2023 6.12's verifier refuses an LSM exit of 1 that 6.18 proves unreachable |
+
+      A terminal that fails before its commit keeps its receipt: the retry
+      commits the taint, and meanwhile the task's next exec (`exec: no
+      policy program`, pending) or fork (`fork: source refusal`, terminal
+      fault) leaves its own trace. A dead task is not counted.
+    - Not yet wired: `se_k3_routes` and `opaque_real_route_census` are not
+      in the Go product manifest (`shared_product_manifest.go`) or
+      `sharedProductCommands`. Product admission requires the exact name
+      set of the embedded objects, which predate K3; the names are added
+      with the object rotation. Until then no agent sends the flag (see
+      the class-change refusal below).
 - **Per-record route holders** (G019 gap 3, product-publisher objects only;
   host contract `testdata/route_holders_contract.c`):
   - The route anchor keeps its holder totals (`early_claims`,
@@ -1897,4 +2075,7 @@ that means a new container bound with the new class.
 `IG_SHARED_M4_HANDLER_SYMBOL`) asserts the refusal on the isolated VM. It
 checks both the Go path and the kernel path. After each refusal it checks
 last-good, that no policy object leaks, that the witness is unchanged, and
-that a same-class revision commits.
+that a same-class revision commits. The kernel side of a live switch
+exists (a flagged revision, "Live mode switch: kernel contract"), but
+`BindingSession.Publish` and the product publisher never set the flag, so
+this refusal is unchanged for every host.
