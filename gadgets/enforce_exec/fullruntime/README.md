@@ -1403,7 +1403,8 @@ User-approved G025 capacity thresholds:
     whether the kernel commit refused (`Kernel`). It is not retryable
     while the history lasts: sticky for the container's life, a task
     taint for the task's. Nothing is committed and the last-good Audit
-    route stays. A busy route is handled as for Strict → Audit.
+    route stays. A busy route is handled as for Strict → Audit, except
+    that each retry first runs the census again (see Eligibility).
   - Census errors: a route that is not ACTIVE for this incarnation and
     cgroup is `ErrSharedRetryableRefusal`; a route slot that is free or
     another cgroup's is `ErrSharedRouteFree`; an image without the switch
@@ -1417,7 +1418,14 @@ User-approved G025 capacity thresholds:
     read before it prepares a switch. The census that decides is the one
     `Publish` runs right before the commit and whose token the commit
     carries: a census must be read before the publish that carries its
-    token, never reused for a later one.
+    token, never reused for a later one. After each busy wait `Publish`
+    counts the route again, refuses if it is no longer eligible (a task
+    moved into the cgroup is unreadable or untracked), and sends the new
+    token. Known limit: a task that moves into the cgroup between the last
+    census and the commit is not caught. A migration moves neither the
+    taint sequence nor sticky (no K3 event fires on a cgroup attach), so
+    the commit's token still matches. The window is one census and one
+    publish command long.
   - Published route: after a class change the route keeps its slot,
     scope and incarnation and carries the new class
     (`checkPublishedRoute`).

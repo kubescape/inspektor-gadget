@@ -646,15 +646,40 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 		c.discard(context.WithoutCancel(ctx), object)
 		return 0, fmt.Errorf("revise slot %d (FromImage policy): %w: the binding has no sealed image set", slot, ErrSharedImageIndexUnavailable)
 	}
-	body, err := sharedProductPublishBody(sharedPublishFields{
+	fields := sharedPublishFields{
 		cgroup: cgroup, scope: record.scope, generationExpected: route.State.Generation, objectGeneration: generation,
 		initRole: compiled.RootRole, slot: slot, class: compiled.Class, object: object, bank: slot, policy: compiled, container: policy.Container,
 		imageHandle: imageHandle, imageDev: imageDev, execMap: execMap, flags: flags, token: token,
-	})
+	}
+	body, err := sharedProductPublishBody(fields)
 	if err != nil {
 		c.discard(context.WithoutCancel(ctx), object)
 		return 0, err
 	}
+	// Audit -> Strict: a census token is good for one commit attempt.
+	// After a busy wait the route is counted again and the request
+	// carries the new token: a task that moved into the cgroup while the
+	// route drained moves no taint sequence (it is unreadable or
+	// untracked), so the old token would not catch it.
+	recensus := func() (uint32, error) {
+		if census, err = c.census(ctx, slot, cgroup); err != nil {
+			c.discard(context.WithoutCancel(ctx), object)
+			return 0, fmt.Errorf("revise slot %d: class-change census: %w", slot, err)
+		}
+		if !census.Eligible() {
+			c.discard(context.WithoutCancel(ctx), object)
+			refusal := &SharedClassChangeTaintedError{Slot: slot, Census: census}
+			c.classRefusals.set(slot, record.scope, refusal)
+			return 0, refusal
+		}
+		fields.token = census.TaintSequence
+		if body, err = sharedProductPublishBody(fields); err != nil {
+			c.discard(context.WithoutCancel(ctx), object)
+			return 0, err
+		}
+		return 0, nil
+	}
+	strictward := classChange && compiled.Class == sharedClassStrict
 	// G019 gap 3: a retryable refusal while the slot's candidate record is
 	// still RETIRING with holders waits for them (dropping the record as
 	// soon as they are gone), bounded by the drain timeout; on timeout the
@@ -682,6 +707,11 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 			if _, _, _, held, rerr := c.retiring(slot); rerr == nil && held {
 				drained, derr := c.drainForRevision(ctx, slot, deadline)
 				if derr == nil && drained && c.clock().Before(deadline) {
+					if strictward {
+						if code, rerr := recensus(); rerr != nil {
+							return code, rerr
+						}
+					}
 					continue
 				}
 				c.discard(context.WithoutCancel(ctx), object)
@@ -707,6 +737,11 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 						return code, werr
 					}
 					backoff = min(2*backoff, sharedDrainBackoffMax)
+					if strictward {
+						if code, rerr := recensus(); rerr != nil {
+							return code, rerr
+						}
+					}
 					continue
 				}
 				c.discard(context.WithoutCancel(ctx), object)

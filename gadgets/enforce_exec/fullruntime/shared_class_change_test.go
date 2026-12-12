@@ -195,6 +195,8 @@ type sharedClassChangeKernel struct {
 	codes    []uint32
 	requests [][]byte
 	censuses int
+	// onCoded runs (k.mu held) after each publish answered from codes.
+	onCoded func(k *sharedClassChangeKernel)
 }
 
 func installSharedClassChangeKernel(t *testing.T, f *sharedCommanderFixture, class uint32) *sharedClassChangeKernel {
@@ -222,6 +224,9 @@ func installSharedClassChangeKernel(t *testing.T, f *sharedCommanderFixture, cla
 		if len(k.codes) != 0 {
 			code := k.codes[0]
 			k.codes = k.codes[1:]
+			if k.onCoded != nil {
+				k.onCoded(k)
+			}
 			k.mu.Unlock()
 			return code
 		}
@@ -446,6 +451,53 @@ func TestProductCommanderClassChange(t *testing.T) {
 		}
 		if e, err := f.cmd.classChangeEligibility(t.Context(), 0, 100); err != nil || errors.Is(e.LastRefusal, ErrSharedRevisionDraining) {
 			t.Fatalf("eligibility %+v %v", e, err)
+		}
+	})
+
+	// Review of #77: an Audit -> Strict census token is good for one
+	// attempt. A task that moves into the cgroup while the route drains
+	// moves no taint sequence; the census after the busy wait sees it
+	// (unreadable) and refuses. Before, the first census's token was
+	// resent and the commit went through.
+	t.Run("Audit to Strict: busy, then the census refuses", func(t *testing.T) {
+		f := newSharedCommanderFixture(t)
+		k := installSharedClassChangeKernel(t, f, sharedClassAudit)
+		installSharedDrainClock(f.cmd)
+		f.cmd.revisionDrainTimeout = time.Second
+		k.codes = []uint32{sharedProductBusy}
+		k.onCoded = func(k *sharedClassChangeKernel) { k.census.Unreadable = 1 }
+		published := len(k.requests)
+		_, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassStrict, 1, true))
+		var tainted *SharedClassChangeTaintedError
+		if !errors.As(err, &tainted) || tainted.Kernel || tainted.Census.Unreadable != 1 {
+			t.Fatalf("revise: %v", err)
+		}
+		if k.class != sharedClassAudit || len(k.requests) != published+1 || k.censuses != 2 {
+			t.Fatalf("class %d, %d publishes, %d censuses", k.class, len(k.requests)-published, k.censuses)
+		}
+		f.cmd.mu.Lock()
+		staging := len(f.cmd.staging)
+		f.cmd.mu.Unlock()
+		if staging != 0 {
+			t.Fatalf("staging %d after the refusal", staging)
+		}
+		if e, err := f.cmd.classChangeEligibility(t.Context(), 0, 100); err != nil || !errors.Is(e.LastRefusal, ErrSharedClassChangeTainted) {
+			t.Fatalf("eligibility %+v %v", e, err)
+		}
+	})
+
+	t.Run("Audit to Strict: busy, then the new token commits", func(t *testing.T) {
+		f := newSharedCommanderFixture(t)
+		k := installSharedClassChangeKernel(t, f, sharedClassAudit)
+		installSharedDrainClock(f.cmd)
+		f.cmd.revisionDrainTimeout = time.Second
+		k.codes = []uint32{sharedProductBusy}
+		k.onCoded = func(k *sharedClassChangeKernel) { k.census.TaintSequence = 6 }
+		if code, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassStrict, 1, true)); err != nil || code != sharedProductOK {
+			t.Fatalf("revise: %d %v", code, err)
+		}
+		if flags, token := k.last(t); flags != sharedProductPublishFlagClassChange || token != 6 || k.censuses != 2 || k.class != sharedClassStrict {
+			t.Fatalf("flags %d token %d censuses %d class %d", flags, token, k.censuses, k.class)
 		}
 	})
 
