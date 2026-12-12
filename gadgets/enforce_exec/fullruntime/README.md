@@ -1242,7 +1242,12 @@ User-approved G025 capacity thresholds:
     `SE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED` is where K3 bumps the
     sticky counter.
   - K3 (`full/shared_k3.h`): Audit → Strict commits only on a route with
-    no taint the census cannot see. State:
+    no taint the census cannot see. History is judged by the policy in
+    force when it ran, as a Strict → Strict revision is today: a
+    class-change revision can also change the policy (P1 Audit → P2
+    Strict), and K3 records only what P1 would have denied. A live process
+    that P1 allowed but P2 denies keeps running, and a mapping made while
+    the mapping gate was off is not judged later. State:
     - TASK taint word: `se_pool_task_wire.k3_taint` (offset 960, a union
       with `semantic_extension`), zero at birth, set once and never
       cleared for the TASK's life. Set by the exec terminal of a
@@ -1308,7 +1313,9 @@ User-approved G025 capacity thresholds:
       objects that predate the cell), sticky != 0, or a taint_sequence
       other than the request's token.
     - Exits. Every exit where a non-Strict mode allows an exec, a fork or
-      a mapping that Strict refuses leaves a trace before it returns; each
+      a mapping that Strict refuses leaves a trace before it returns (Strict
+      under the policy in force at that exit, not the policy a later
+      revision brings); each
       one that holds no claim re-checks the class under the route lock,
       and a route turned Strict at the same incarnation denies. "Exec
       fault" is `real_owner_k3_exec_fault`: the admission-fault trace
