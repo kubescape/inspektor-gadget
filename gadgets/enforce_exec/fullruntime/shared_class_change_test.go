@@ -70,30 +70,30 @@ func TestSharedClassChangeCapability(t *testing.T) {
 	}
 }
 
-// TestSharedClassChangeProductManifest: a class-change object adds exactly
-// its map and census command to the generated product manifest; an object
-// without them is checked against the generated sets as before; half of
-// them is refused.
+// TestSharedClassChangeProductManifest: the pinned product manifest carries
+// the class-change map and census command (the union adds nothing), and the
+// exact manifest is admitted; an object with only one of them, or neither,
+// is refused.
 func TestSharedClassChangeProductManifest(t *testing.T) {
 	n := newSharedProductNode(t)
 	if err := n.admitSharedResources(sharedProductExactManifest()); err != nil {
 		t.Fatalf("pinned manifest: %v", err)
 	}
-	with := sharedProductExactManifest()
-	with.Maps[sharedClassChangeTaintMap] = operators.NativeMapResource{Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 24, MaxEntries: 1}
-	with.Programs[sharedClassChangeCensusCommand] = operators.NativeProgramResource{Type: uint32(ebpf.Syscall)}
-	if err := validateSharedProductManifest(with); err != nil {
-		t.Fatalf("class-change manifest: %v", err)
-	}
 	census := sharedProductExactManifest()
-	census.Programs[sharedClassChangeCensusCommand] = operators.NativeProgramResource{Type: uint32(ebpf.Syscall)}
+	delete(census.Maps, sharedClassChangeTaintMap)
 	if err := validateSharedProductManifest(census); err == nil {
 		t.Fatal("census without the K3 map admitted")
 	}
 	cell := sharedProductExactManifest()
-	cell.Maps[sharedClassChangeTaintMap] = with.Maps[sharedClassChangeTaintMap]
+	delete(cell.Programs, sharedClassChangeCensusCommand)
 	if err := validateSharedProductManifest(cell); err == nil {
 		t.Fatal("K3 map without the census admitted")
+	}
+	neither := sharedProductExactManifest()
+	delete(neither.Maps, sharedClassChangeTaintMap)
+	delete(neither.Programs, sharedClassChangeCensusCommand)
+	if err := validateSharedProductManifest(neither); err == nil {
+		t.Fatal("pre-rotation object (no class change) admitted against the rotated manifest")
 	}
 	if got := sharedSortedUnion([]string{"a", "c"}, []string{"b", "c"}); !slices.Equal(got, []string{"a", "b", "c"}) {
 		t.Fatalf("union %v", got)
