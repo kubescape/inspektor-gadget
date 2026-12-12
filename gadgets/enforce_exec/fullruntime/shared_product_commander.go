@@ -87,6 +87,12 @@ type productCommander struct {
 	starvedSince         map[uint32]time.Time
 	revisionStatus       map[uint32]*SharedRevisionStatus
 
+	// classChange: the object carries the live class change (K1-K3, the
+	// census command; SharedClassChangeAnnotation). classRefusals keeps each
+	// slot's last class-change refusal (ClassChangeEligibility).
+	classChange   bool
+	classRefusals sharedClassRefusals
+
 	// image is the G020 image index (shared_product_image.go); nil: every
 	// publication carries no image (handle 0).
 	image *productImageIndex
@@ -209,6 +215,10 @@ type sharedPublishFields struct {
 	imageDev    uint32
 	// execMap: se_snapshot_metadata.exec_map_flags (sharedExecMapFlags).
 	execMap uint32
+	// flags: OPAQUE_REAL_PUBLISH_F_* (a class change); token: the K3 taint
+	// sequence of the census an Audit -> Strict class change was decided on.
+	flags uint32
+	token uint64
 }
 
 func sharedProductPublishBody(f sharedPublishFields) ([]byte, error) {
@@ -223,6 +233,11 @@ func sharedProductPublishBody(f sharedPublishFields) ([]byte, error) {
 	for i, v := range []uint32{f.slot, f.class, f.object, f.init.TGID, f.bank} {
 		le.PutUint32(b[56+4*i:], v)
 	}
+	if f.flags&^sharedProductPublishFlagClassChange != 0 || (f.token != 0 && f.flags == 0) {
+		return nil, fmt.Errorf("publish flags %#x with taint token %d", f.flags, f.token)
+	}
+	le.PutUint32(b[sharedPublishFlagsOffset:], f.flags)
+	le.PutUint64(b[sharedPublishTokenOffset:], f.token)
 	if (f.imageHandle == 0) != (f.imageDev == 0) || f.imageDev>>sharedKernelMinorBits != 0 {
 		return nil, fmt.Errorf("image handle %d with overlay dev %#x", f.imageHandle, f.imageDev)
 	}
@@ -525,6 +540,8 @@ func (c *productCommander) publishFirst(ctx context.Context, slot uint32, cgroup
 	switch {
 	case err == nil && code == sharedProductOK:
 		record()
+		// A first publication: a new route (new scope) on the slot.
+		c.classRefusals.set(slot, scope, nil)
 		return code, nil
 	case err == nil && code != sharedProductInvariant:
 		// Refused: BPF undid everything it did, the image reference
@@ -581,6 +598,32 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 	if err != nil {
 		return 0, err
 	}
+	// Live class change: only when the caller asked for it (compileLocked
+	// also requires the capability) and the object carries it. Otherwise a
+	// class-changing revision goes out without the flag and the kernel
+	// refuses it as before (ErrSharedClassChange).
+	var flags uint32
+	var token uint64
+	var census SharedClassChangeCensus
+	classChange := c.classChange && policy.AllowClassChange && route.State.Class != compiled.Class &&
+		(route.State.Class == sharedClassAudit || route.State.Class == sharedClassStrict)
+	if classChange {
+		flags = sharedProductPublishFlagClassChange
+		if compiled.Class == sharedClassStrict {
+			// Audit -> Strict: a census before anything is staged, a cheap
+			// pre-check (a tainted route stages nothing). The commit's token
+			// comes from the census right before the first publish.
+			if census, err = c.census(ctx, slot, cgroup); err != nil {
+				return 0, fmt.Errorf("revise slot %d: class-change census: %w", slot, err)
+			}
+			if !census.Eligible() {
+				refusal := &SharedClassChangeTaintedError{Slot: slot, Census: census}
+				c.classRefusals.set(slot, record.scope, refusal)
+				return 0, refusal
+			}
+			token = census.TaintSequence
+		}
+	}
 	// G020: a revision keeps the binding's image set (no refresh: the
 	// container's rootfs is immutable for its lifetime); both records
 	// reference it during the grace period. The mapping gate's flags are
@@ -606,29 +649,83 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 		c.discard(context.WithoutCancel(ctx), object)
 		return 0, fmt.Errorf("revise slot %d (FromImage policy): %w: the binding has no sealed image set", slot, ErrSharedImageIndexUnavailable)
 	}
-	body, err := sharedProductPublishBody(sharedPublishFields{
+	fields := sharedPublishFields{
 		cgroup: cgroup, scope: record.scope, generationExpected: route.State.Generation, objectGeneration: generation,
 		initRole: compiled.RootRole, slot: slot, class: compiled.Class, object: object, bank: slot, policy: compiled, container: policy.Container,
-		imageHandle: imageHandle, imageDev: imageDev, execMap: execMap,
-	})
-	if err != nil {
-		c.discard(context.WithoutCancel(ctx), object)
-		return 0, err
+		imageHandle: imageHandle, imageDev: imageDev, execMap: execMap, flags: flags, token: token,
+	}
+	strictward := classChange && compiled.Class == sharedClassStrict
+	var body []byte
+	if !strictward {
+		// Audit -> Strict encodes in recensus, with the deciding token.
+		if body, err = sharedProductPublishBody(fields); err != nil {
+			c.discard(context.WithoutCancel(ctx), object)
+			return 0, err
+		}
+	}
+	// Audit -> Strict: a census token is good for one commit attempt.
+	// After a busy wait the route is counted again and the request
+	// carries the new token: a task that moved into the cgroup while the
+	// route drained moves no taint sequence (it is unreadable or
+	// untracked), so the old token would not catch it.
+	recensus := func() (uint32, error) {
+		if census, err = c.census(ctx, slot, cgroup); err != nil {
+			c.discard(context.WithoutCancel(ctx), object)
+			return 0, fmt.Errorf("revise slot %d: class-change census: %w", slot, err)
+		}
+		if !census.Eligible() {
+			c.discard(context.WithoutCancel(ctx), object)
+			refusal := &SharedClassChangeTaintedError{Slot: slot, Census: census}
+			c.classRefusals.set(slot, record.scope, refusal)
+			return 0, refusal
+		}
+		fields.token = census.TaintSequence
+		if body, err = sharedProductPublishBody(fields); err != nil {
+			c.discard(context.WithoutCancel(ctx), object)
+			return 0, err
+		}
+		return 0, nil
+	}
+	if strictward {
+		// The census that decides: after staging and encoding, right
+		// before the first publish, so only that one command separates
+		// it from the commit.
+		if code, rerr := recensus(); rerr != nil {
+			return code, rerr
+		}
 	}
 	// G019 gap 3: a retryable refusal while the slot's candidate record is
 	// still RETIRING with holders waits for them (dropping the record as
 	// soon as they are gone), bounded by the drain timeout; on timeout the
 	// staged object is discarded and the slot reported Degraded.
 	deadline := c.clock().Add(c.drainTimeout())
+	backoff := sharedDrainBackoffMin
 	for {
 		code, err := c.control.run(ctx, "opaque_real_route_publish", body)
 		if err == nil && code == sharedProductOK {
 			break
 		}
-		if err == nil && code == sharedProductRetry {
+		if err == nil && code == sharedProductTainted && strictward {
+			// The commit's K3 check: the taint sequence moved after the
+			// census, or the cell is stale. Nothing was committed.
+			c.discard(context.WithoutCancel(ctx), object)
+			refusal := &SharedClassChangeTaintedError{Slot: slot, Census: census, Kernel: true}
+			c.classRefusals.set(slot, record.scope, refusal)
+			return code, refusal
+		}
+		// A class change's holders are BUSY (11); every other refusal,
+		// a generation mismatch or a route not ACTIVE included, is RETRY
+		// and comes back at once, as without a class change.
+		busy := classChange && code == sharedProductBusy
+		if err == nil && (code == sharedProductRetry || busy) {
 			if _, _, _, held, rerr := c.retiring(slot); rerr == nil && held {
 				drained, derr := c.drainForRevision(ctx, slot, deadline)
 				if derr == nil && drained && c.clock().Before(deadline) {
+					if strictward {
+						if code, rerr := recensus(); rerr != nil {
+							return code, rerr
+						}
+					}
 					continue
 				}
 				c.discard(context.WithoutCancel(ctx), object)
@@ -638,12 +735,43 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 				if drained {
 					c.reportRevision(SharedRevisionStatus{Reason: RevisionDrainTimeout, Slot: slot})
 				}
+				if classChange {
+					c.classRefusals.set(slot, record.scope, ErrSharedRevisionDraining)
+				}
 				return code, ErrSharedRevisionDraining
+			}
+			if busy {
+				// K1 drain-then-flip: the route still has holders (an
+				// exec or fork in flight). Retried with the drain backoff
+				// up to the drain timeout; then refused retryably, with
+				// the last-good route kept.
+				if c.clock().Before(deadline) {
+					if werr := c.wait(ctx, backoff); werr != nil {
+						c.discard(context.WithoutCancel(ctx), object)
+						return code, werr
+					}
+					backoff = min(2*backoff, sharedDrainBackoffMax)
+					if strictward {
+						if code, rerr := recensus(); rerr != nil {
+							return code, rerr
+						}
+					}
+					continue
+				}
+				c.discard(context.WithoutCancel(ctx), object)
+				refusal := fmt.Errorf("class change of route slot %d: the route did not drain within %s: %w", slot, c.drainTimeout(), ErrSharedRevisionDraining)
+				c.classRefusals.set(slot, record.scope, refusal)
+				return code, refusal
 			}
 		}
 		c.discard(context.WithoutCancel(ctx), object)
 		return code, err
 	}
+	// Any committed revision clears the route's class-change refusal: the
+	// route now carries the desired state, so no switch is pending (a
+	// drained-out Strict -> Audit followed by a return to Strict commits a
+	// same-class revision and must not leave ExecModeSwitchDraining).
+	c.classRefusals.set(slot, record.scope, nil)
 	c.clearRevision(slot, true)
 	code := uint32(sharedProductOK)
 	c.mu.Lock()
@@ -775,7 +903,12 @@ func (c *productCommander) withdraw(ctx context.Context, slot uint32, cgroup uin
 	if record == nil {
 		return 0, fmt.Errorf("withdraw slot %d: no product route published by this node", slot)
 	}
-	return c.control.run(ctx, "opaque_real_route_withdraw", sharedProductWithdrawBody(cgroup, record.scope, slot))
+	code, err := c.control.run(ctx, "opaque_real_route_withdraw", sharedProductWithdrawBody(cgroup, record.scope, slot))
+	if err == nil && code == sharedProductOK {
+		// The binding is withdrawn: no switch is pending on its route.
+		c.classRefusals.set(slot, record.scope, nil)
+	}
+	return code, err
 }
 
 func (c *productCommander) recycle(ctx context.Context, slot uint32) (uint32, error) {
@@ -783,6 +916,8 @@ func (c *productCommander) recycle(ctx context.Context, slot uint32) (uint32, er
 	if err != nil || code != sharedProductOK {
 		return code, err
 	}
+	// The binding is gone with its route: no switch is pending on the slot.
+	c.classRefusals.set(slot, 0, nil)
 	// Detach the record and take its objects for release in one step, so a
 	// concurrent stage always sees them as releasing (drainPending).
 	c.mu.Lock()

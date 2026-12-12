@@ -84,7 +84,10 @@ type sharedHostState struct {
 	control                                  *sharedControl
 	claimed, operatorClosed, released, ready bool
 	commandsJoined                           bool
-	startAttempted                           bool
+	// classChange: the admitted image advertises the live class change
+	// (SharedClassChangeAnnotation, with the K3 map and census command).
+	classChange    bool
+	startAttempted bool
 	// qualified is set only by startQualifiedSharedNode (qualification build
 	// plus explicit opt-in). It admits the candidate attach set, nothing else.
 	qualified bool
@@ -282,6 +285,17 @@ func sharedCandidateCommandsOf(programs map[string]operators.NativeProgramResour
 	if present != 0 && present != len(sharedProductCommands) {
 		return nil, fmt.Errorf("shared candidate carries %d of the %d product publisher commands", present, len(sharedProductCommands))
 	}
+	// The live class change's census (a product publisher command of
+	// class-change objects only; sharedClassChangeOf pairs it with its
+	// annotation and map).
+	for _, name := range sharedClassChangePrograms {
+		if _, ok := programs[name]; ok {
+			if present == 0 {
+				return nil, fmt.Errorf("shared candidate carries %s without the product publisher", name)
+			}
+			out[name] = ebpf.Syscall
+		}
+	}
 	return out, nil
 }
 
@@ -302,6 +316,12 @@ func validateSharedCandidateGeometry(p SharedProfile, resources *operators.Nativ
 		return fmt.Errorf("shared candidate profile: exit tombstones exceed uint32")
 	}
 	maps.Copy(want, sharedExitCreditGeometry(p))
+	// The K3 cell is optional (sharedClassChangeOf requires it together
+	// with the census command); when present its geometry is exact, as
+	// the image SHA-256 pins it for product images.
+	if _, ok := resources.Maps[sharedClassChangeTaintMap]; ok {
+		want[sharedClassChangeTaintMap] = sharedClassChangeGeometry(p)
+	}
 	for name, shape := range want {
 		if got, ok := resources.Maps[name]; !ok || got != shape {
 			return fmt.Errorf("shared candidate map %s is %+v, profile (tasks %d/%d per binding, work %d/%d, bindings %d) requires %+v",
@@ -322,6 +342,13 @@ func sharedExitCreditGeometry(p SharedProfile) map[string]operators.NativeMapRes
 		"opaque_real_exit_accounts": {Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 8, MaxEntries: uint32(p.Bindings), Flags: unix.BPF_F_RDONLY},
 		"opaque_real_exit_credit":   {Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 8, MaxEntries: ExitCreditCounters, Flags: unix.BPF_F_RDONLY},
 	}
+}
+
+// sharedClassChangeGeometry is the exact se_k3_routes geometry of profile
+// p: one struct se_k3_route (24 bytes) per binding, read-only from user
+// space.
+func sharedClassChangeGeometry(p SharedProfile) operators.NativeMapResource {
+	return operators.NativeMapResource{Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 24, MaxEntries: uint32(p.Bindings), Flags: unix.BPF_F_RDONLY}
 }
 
 // sharedExitCreditCapacity checks the credit-at-exit witness shape
@@ -585,13 +612,26 @@ func validateSharedProductManifest(resources *operators.NativeResources) error {
 	if resources == nil {
 		return fmt.Errorf("missing native resources")
 	}
-	if got := slices.Sorted(maps.Keys(resources.Maps)); !slices.Equal(got, sharedProductManifestMaps) {
-		return fmt.Errorf("map set differs from the product manifest: extra %v, missing %v", sharedSetDiff(got, sharedProductManifestMaps), sharedSetDiff(sharedProductManifestMaps, got))
+	// A class-change object (sharedClassChangeOf: annotation and names
+	// together) adds its map and command to the generated manifest; a
+	// manifest that already lists them is unchanged by the union.
+	wantMaps, wantPrograms := sharedProductManifestMaps, sharedProductManifestPrograms
+	if _, ok := resources.Programs[sharedClassChangeCensusCommand]; ok {
+		wantMaps = sharedSortedUnion(wantMaps, sharedClassChangeMaps)
+		wantPrograms = sharedSortedUnion(wantPrograms, sharedClassChangePrograms)
 	}
-	if got := slices.Sorted(maps.Keys(resources.Programs)); !slices.Equal(got, sharedProductManifestPrograms) {
-		return fmt.Errorf("program set differs from the product manifest: extra %v, missing %v", sharedSetDiff(got, sharedProductManifestPrograms), sharedSetDiff(sharedProductManifestPrograms, got))
+	if got := slices.Sorted(maps.Keys(resources.Maps)); !slices.Equal(got, wantMaps) {
+		return fmt.Errorf("map set differs from the product manifest: extra %v, missing %v", sharedSetDiff(got, wantMaps), sharedSetDiff(wantMaps, got))
+	}
+	if got := slices.Sorted(maps.Keys(resources.Programs)); !slices.Equal(got, wantPrograms) {
+		return fmt.Errorf("program set differs from the product manifest: extra %v, missing %v", sharedSetDiff(got, wantPrograms), sharedSetDiff(wantPrograms, got))
 	}
 	return nil
+}
+
+// sharedSortedUnion is the sorted union of two name sets.
+func sharedSortedUnion(a, b []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(a), b...))))
 }
 
 // sharedSetDiff is a minus b, both sorted.
@@ -691,6 +731,10 @@ func instantiateSharedNode(gc operators.GadgetContext, metadata *viper.Viper, no
 	}
 	value, _ := gc.GetVar(operators.NativeResourcesKey)
 	resources, _ := value.(*operators.NativeResources)
+	classChange, err := sharedClassChangeOf(metadata, resources)
+	if err != nil {
+		return nil, err
+	}
 	// The product node binds the kernel and the image first (kernel
 	// admission, every probe target, the object bytes), before any resource
 	// admission.
@@ -719,6 +763,7 @@ func instantiateSharedNode(gc operators.GadgetContext, metadata *viper.Viper, no
 		return nil, fmt.Errorf("shared native node already claimed")
 	}
 	node.host.claimed = true
+	node.host.classChange = classChange
 	node.host.context = gc
 	return sharedOperatorInstance(node), nil
 }

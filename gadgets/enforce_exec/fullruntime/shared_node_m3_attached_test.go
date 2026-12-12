@@ -431,6 +431,15 @@ func startSharedCandidateNodeE(t *testing.T, object, handlerEnv string, newPubli
 	for key, value := range sharedGeometryAnnotations(nodeConfig.Profile) {
 		merged.Set(key, value)
 	}
+	// The live class change, advertised as the product metadata does
+	// (sharedImageMetadata): from the object.
+	classChange, err := sharedClassChangeShape(sharedObjectShapeOf(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if classChange != "" {
+		merged.Set("annotations."+SharedClassChangeAnnotation, classChange)
+	}
 	// The diagnostic object adds TEST_RUN programs; none may attach. The
 	// pinned commands (the product reaper's opaque_real_reap) stay enabled.
 	manifestPrograms := map[string]operators.NativeProgramResource{}

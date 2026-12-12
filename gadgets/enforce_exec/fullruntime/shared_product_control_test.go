@@ -69,12 +69,15 @@ func (m *sharedFakeAdminMap) Lookup(_, valueOut interface{}) error {
 
 // sharedFakeCommand records the thread and request of each run.
 type sharedFakeCommand struct {
-	mu       sync.Mutex
-	code     uint32
-	respond  func(request []byte) uint32 // overrides code when set
-	runErr   error                       // returned with the code: an unknown outcome (lost reply)
-	requests [][]byte
-	tids     []int
+	mu      sync.Mutex
+	code    uint32
+	respond func(request []byte) uint32 // overrides code when set
+	// respondOut answers a command that writes its reply into its context
+	// (RunOptions.ContextOut, a copy of the request): it edits out.
+	respondOut func(request, out []byte) uint32
+	runErr     error // returned with the code: an unknown outcome (lost reply)
+	requests   [][]byte
+	tids       []int
 }
 
 func (c *sharedFakeCommand) Run(o *ebpf.RunOptions) (uint32, error) {
@@ -83,6 +86,12 @@ func (c *sharedFakeCommand) Run(o *ebpf.RunOptions) (uint32, error) {
 	request := o.Context.([]byte)
 	c.requests = append(c.requests, request)
 	c.tids = append(c.tids, unix.Gettid())
+	if out, ok := o.ContextOut.([]byte); ok && out != nil {
+		copy(out, request)
+		if c.respondOut != nil {
+			return c.respondOut(request, out), c.runErr
+		}
+	}
 	if c.respond != nil {
 		return c.respond(request), c.runErr
 	}

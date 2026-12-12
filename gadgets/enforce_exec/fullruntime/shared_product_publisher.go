@@ -696,6 +696,10 @@ func sharedProductCodeError(op string, code uint32, err error) error {
 		return nil
 	case code == sharedProductRetry:
 		return fmt.Errorf("%s: %w", op, ErrSharedRetryableRefusal)
+	case code == sharedProductBusy:
+		// A class change's holders; the commander waits them out, so
+		// this is only reached past that (retryable).
+		return fmt.Errorf("%s: route busy: %w", op, ErrSharedRevisionDraining)
 	case code == sharedProductLatched:
 		return fmt.Errorf("%s: route latched: %w", op, ErrSharedNativeUnavailable)
 	case code == sharedProductReused:

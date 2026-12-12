@@ -84,6 +84,19 @@ func (n *NodeEnforcer) borrowSharedProductPublisher(gc operators.GadgetContext, 
 		}
 		programs[name] = program
 	}
+	n.mu.Lock()
+	classChange := n.host != nil && n.host.classChange
+	n.mu.Unlock()
+	if classChange {
+		for _, name := range sharedClassChangePrograms {
+			value, _ := gc.GetVar(operators.ProgramPrefix + name)
+			program, _ := value.(*ebpf.Program)
+			if program == nil {
+				return nil, fmt.Errorf("shared product command %s was not published", name)
+			}
+			programs[name] = program
+		}
+	}
 	maps := map[string]*ebpf.Map{}
 	for _, name := range []string{"se_admin", "se_configuration", "se_routes", "se_objects", "opaque_real_adopt_state", "se_bindings", sharedImageBindingsMap, sharedBindingRootsMap} {
 		value, _ := gc.GetVar(operators.MapPrefix + name)
@@ -179,6 +192,11 @@ func (n *NodeEnforcer) buildSharedProductPublisher(ctx context.Context, admitted
 	}
 	cmd := newProductCommander(control, routes, objects, adoptState, n.config.Profile)
 	cmd.revisionDrainTimeout = n.config.RevisionDrainTimeout
+	// The live class change needs both the advertised capability and its
+	// census command.
+	n.mu.Lock()
+	cmd.classChange = n.host != nil && n.host.classChange && programs[sharedClassChangeCensusCommand] != nil
+	n.mu.Unlock()
 	return &sharedLiveProductPublisher{productRoutePublisher: newProductRoutePublisher(cmd, n.slotThreads), closeControl: control.close}, nil
 }
 

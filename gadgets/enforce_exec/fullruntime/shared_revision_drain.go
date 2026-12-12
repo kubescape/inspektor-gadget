@@ -33,7 +33,15 @@ const RevisionDrainTimeout = "RevisionDrainTimeout"
 const RevisionObjectStarved = "RevisionObjectStarved"
 
 // ErrSharedRevisionDraining is the retryable refusal of a revision whose
-// slot's RETIRING record kept holders past the drain timeout.
+// slot's RETIRING record kept holders past the drain timeout, and of a
+// class change whose route kept holders past it (OPAQUE_REAL_CMD_BUSY). A
+// workload can hold its route indefinitely (an exec kept in flight: a
+// ptrace-stopped child, a constant exec stream) and so block a class
+// change indefinitely, by design (DESIGN 3.6): every attempt ends here
+// with the last-good route kept, and the IG revision status stays clean.
+// IG reports it only through this error and the binding's
+// ClassChangeEligibility LastRefusal; the caller must surface it
+// (node-agent reports NotReady, ExecModeSwitchDraining).
 var ErrSharedRevisionDraining = fmt.Errorf("revision: %w: the retiring record still has holders", ErrSharedRetryableRefusal)
 
 // Drain timeout bounds (G019 gap 3): the default, and the largest
