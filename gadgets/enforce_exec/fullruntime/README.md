@@ -1382,11 +1382,14 @@ User-approved G025 capacity thresholds:
     before. The flag has no effect on a first publication or a same-class
     revision. Strict still needs the host pid and time namespaces.
   - Strict → Audit: the revise sends `OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE`
-    with no token. A busy route (`RETRY`, something holds it) is retried
-    with the drain backoff up to the drain timeout
+    with no token. A busy route (`OPAQUE_REAL_CMD_BUSY`, 11: holders on
+    the route) is retried with the drain backoff up to the drain timeout
     (`SharedNodeConfig.RevisionDrainTimeout`); after that the
     staged object is discarded, the last-good route stays, and `Publish`
-    returns `ErrSharedRevisionDraining` (retryable). No census.
+    returns `ErrSharedRevisionDraining` (retryable). Any other refusal
+    (`RETRY`: a generation mismatch, a route not ACTIVE or adopting, a
+    preflight) comes back at once as `ErrSharedRetryableRefusal`, as
+    without a class change; this applies to both directions. No census.
   - Audit → Strict: before anything is staged, `Publish` runs the census
     of the route (`opaque_real_route_census` on the route's slot,
     incarnation and cgroup) and refuses unless it is eligible

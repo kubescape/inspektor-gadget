@@ -45,9 +45,12 @@ const (
 	sharedClassChangeCensusCommand = "opaque_real_route_census"
 	sharedClassChangeTaintMap      = "se_k3_routes"
 
-	// OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE and OPAQUE_REAL_CMD_TAINTED.
+	// OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE, OPAQUE_REAL_CMD_TAINTED and
+	// OPAQUE_REAL_CMD_BUSY (a class change found holders on the route: the
+	// only code the drain waits out; only a flagged request gets it).
 	sharedProductPublishFlagClassChange = 1
 	sharedProductTainted                = 10
+	sharedProductBusy                   = 11
 
 	// struct opaque_real_route_publish_request body offsets (after the
 	// header): flags after bank, taint_sequence after the metadata.

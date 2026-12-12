@@ -674,7 +674,11 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 			c.classRefusals.set(slot, record.scope, refusal)
 			return code, refusal
 		}
-		if err == nil && code == sharedProductRetry {
+		// A class change's holders are BUSY (11); every other refusal,
+		// a generation mismatch or a route not ACTIVE included, is RETRY
+		// and comes back at once, as without a class change.
+		busy := classChange && code == sharedProductBusy
+		if err == nil && (code == sharedProductRetry || busy) {
 			if _, _, _, held, rerr := c.retiring(slot); rerr == nil && held {
 				drained, derr := c.drainForRevision(ctx, slot, deadline)
 				if derr == nil && drained && c.clock().Before(deadline) {
@@ -692,7 +696,7 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 				}
 				return code, ErrSharedRevisionDraining
 			}
-			if classChange {
+			if busy {
 				// K1 drain-then-flip: the route still has holders (an
 				// exec or fork in flight). Retried with the drain backoff
 				// up to the drain timeout; then refused retryably, with

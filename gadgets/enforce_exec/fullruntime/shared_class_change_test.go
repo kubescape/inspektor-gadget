@@ -390,7 +390,7 @@ func TestProductCommanderClassChange(t *testing.T) {
 		k := installSharedClassChangeKernel(t, f, sharedClassStrict)
 		clock := installSharedDrainClock(f.cmd)
 		f.cmd.revisionDrainTimeout = time.Second
-		k.codes = slices.Repeat([]uint32{sharedProductRetry}, 3)
+		k.codes = slices.Repeat([]uint32{sharedProductBusy}, 3)
 		if code, err := strictToAudit(t, f, k, true); err != nil || code != sharedProductOK || k.class != sharedClassAudit {
 			t.Fatalf("drained after 3 busy commits: %d %v class %d", code, err, k.class)
 		}
@@ -402,7 +402,7 @@ func TestProductCommanderClassChange(t *testing.T) {
 		k = installSharedClassChangeKernel(t, f, sharedClassStrict)
 		installSharedDrainClock(f.cmd)
 		f.cmd.revisionDrainTimeout = time.Second
-		k.codes = slices.Repeat([]uint32{sharedProductRetry}, 1000)
+		k.codes = slices.Repeat([]uint32{sharedProductBusy}, 1000)
 		_, err := strictToAudit(t, f, k, true)
 		if !errors.Is(err, ErrSharedRevisionDraining) || !errors.Is(err, ErrSharedRetryableRefusal) || k.class != sharedClassStrict {
 			t.Fatalf("busy past the timeout: %v class %d", err, k.class)
@@ -413,6 +413,46 @@ func TestProductCommanderClassChange(t *testing.T) {
 		e, err := f.cmd.classChangeEligibility(t.Context(), 0, 100)
 		if err != nil || !errors.Is(e.LastRefusal, ErrSharedRevisionDraining) {
 			t.Fatalf("eligibility %+v %v", e, err)
+		}
+	})
+
+	// Review of #77: only OPAQUE_REAL_CMD_BUSY is waited out. A plain
+	// RETRY on a class change (a generation mismatch, a route not ACTIVE
+	// or adopting, a preflight) comes back at once as ErrSharedRetryableRefusal,
+	// as without a class change: no backoff, no draining refusal recorded.
+	// Before, every RETRY was retried until the drain timeout.
+	t.Run("plain retry: at once, not a drain", func(t *testing.T) {
+		f := newSharedCommanderFixture(t)
+		k := installSharedClassChangeKernel(t, f, sharedClassStrict)
+		clock := installSharedDrainClock(f.cmd)
+		f.cmd.revisionDrainTimeout = time.Second
+		k.codes = slices.Repeat([]uint32{sharedProductRetry}, 1000)
+		published := len(k.requests)
+		code, err := strictToAudit(t, f, k, true)
+		if code != sharedProductRetry || err != nil || k.class != sharedClassStrict {
+			t.Fatalf("revise: %d %v class %d", code, err, k.class)
+		}
+		if perr := sharedProductCodeError("revise", code, err); !errors.Is(perr, ErrSharedRetryableRefusal) || errors.Is(perr, ErrSharedRevisionDraining) {
+			t.Fatalf("mapped: %v", perr)
+		}
+		if len(clock.sleeps) != 0 || len(k.requests) != published+1 {
+			t.Fatalf("waited %v over %d publishes", clock.sleeps, len(k.requests)-published)
+		}
+		f.cmd.mu.Lock()
+		staging := len(f.cmd.staging)
+		f.cmd.mu.Unlock()
+		if staging != 0 {
+			t.Fatalf("staging %d after the refusal", staging)
+		}
+		if e, err := f.cmd.classChangeEligibility(t.Context(), 0, 100); err != nil || errors.Is(e.LastRefusal, ErrSharedRevisionDraining) {
+			t.Fatalf("eligibility %+v %v", e, err)
+		}
+	})
+
+	t.Run("busy maps to draining", func(t *testing.T) {
+		err := sharedProductCodeError("revise", sharedProductBusy, nil)
+		if !errors.Is(err, ErrSharedRevisionDraining) || !errors.Is(err, ErrSharedRetryableRefusal) {
+			t.Fatalf("mapped: %v", err)
 		}
 	})
 }
