@@ -1347,7 +1347,7 @@ User-approved G025 capacity thresholds:
       | `fork: missing target` | the source's tail call missed | birth |
       | `fork: target failure` | the target constructed no TASK | birth |
       | `root barrier` | chroot, pivot_root, user namespace, namespace clone, unshare or setns, mount operations | sticky where the class is read (`real_owner_root_barrier_coverage`); a Strict route is covered and denies |
-      | `mapping gate` | an executable mapping the gate denies | `em_k3_would_deny`: re-check, sticky; a Strict re-check denies (`se_k3_refuse_class`) |
+      | `mapping gate` | an executable mapping the gate denies | `em_k3_would_deny`: re-check, sticky; a Strict re-check denies (`se_k3_refuse_class`); a final pass never judges again (the Audit class decides), and both hook exits clamp a positive value to 0, because AL2023 6.12's verifier refuses an LSM exit of 1 that 6.18 proves unreachable |
 
       A terminal that fails before its commit keeps its receipt: the retry
       commits the taint, and meanwhile the task's next exec (`exec: no

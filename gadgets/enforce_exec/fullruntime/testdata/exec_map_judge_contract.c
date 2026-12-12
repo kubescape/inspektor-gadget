@@ -265,6 +265,23 @@ static void k3_unknown_fault(void)
 	assert(em_judge(&f, 0, 0, EM_HOOK_MMAP) == -EM_EACCES);
 	once(EM_UNKNOWN, EM_DENIED, EM_HOOK_MMAP);
 	assert(st.faults[EM_FAULT_UNKNOWN] == 1 && st.emits == 1);
+	/* A final pass whose K3 re-check still asks to judge again (never in
+	 * the kernel; the 6.12 verifier cannot prove it): the incoming Audit
+	 * class decides, em_judge never returns EM_RETRY (an LSM exit of 1).
+	 * Both the final verdict pass and the two-publish tail. */
+	reset();
+	st.image = -1;
+	st.final_verdict = SE_K3_RETRY;
+	st.cover_consistent[0] = 0;
+	assert(em_judge(&f, 0, 0, EM_HOOK_MMAP) == 0);
+	once(EM_UNKNOWN, EM_WOULD_DENY, EM_HOOK_MMAP);
+	assert(!st.faults[EM_FAULT_UNKNOWN] && st.emit_class == AUDIT);
+	reset();
+	st.still[0] = st.still[1] = 0;
+	st.final_verdict = SE_K3_RETRY;
+	assert(em_judge(&f, 0, 0, EM_HOOK_MMAP) == 0);
+	once(EM_UNKNOWN, EM_WOULD_DENY, EM_HOOK_MMAP);
+	assert(!st.faults[EM_FAULT_UNKNOWN] && st.emits == 1);
 	/* A Strict UNKNOWN verdict pass: once, never re-checked. */
 	reset();
 	st.cover_class[0] = STRICT;

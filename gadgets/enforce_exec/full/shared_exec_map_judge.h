@@ -13,7 +13,11 @@
 
 /* The verdict of one judged mapping. cell is the reason. Returns 0,
  * -EACCES, or (an Audit would-deny whose route moved, final 0) EM_RETRY.
- * final: the caller's last pass (no EM_RETRY). The fail-closed fault
+ * final: the caller's last pass, never EM_RETRY: the K3 re-check does not
+ * ask to judge again on a final pass, and should it, the incoming class
+ * (Audit, the only one re-checked) decides, as UNSELECTED does. The 6.12
+ * verifier does not prove the first part, and an LSM exit of 1 is
+ * refused (AL2023 6.12, both arches; 6.18 proves it). The fail-closed fault
  * (EM_FAULT_UNKNOWN: a Strict UNKNOWN) is counted here, against the class
  * this call decided: an Audit UNKNOWN that the K3 re-check turns into a
  * Strict deny is a Strict UNKNOWN too. An Audit UNKNOWN denies nothing; it
@@ -23,9 +27,11 @@ static __always_inline int em_refuse(const struct em_cover *c, int class,
 				     struct file *path_file, int final)
 {
 	if (class != 2) {
-		class = se_k3_refuse_class(em_k3_would_deny(c, final), class);
-		if (class < 0)
+		int k3 = se_k3_refuse_class(em_k3_would_deny(c, final), class);
+		if (k3 < 0 && !final)
 			return EM_RETRY;
+		if (k3 >= 0)
+			class = k3;
 	}
 	em_emit(c, class, cell | hook << 8, file, path_file);
 	if (class == 2 && cell == EM_UNKNOWN)

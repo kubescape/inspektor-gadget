@@ -90,14 +90,19 @@ func TestK3SourcePins(t *testing.T) {
 		"mapping gate faults never deny":                     {gate, "if (!c)\n\t\treturn se_k3_gate_fault(final);", 1},
 		"mapping gate bad slot never denies":                 {gate, "if (slot >= SE_ROUTE_CAPACITY)\n\t\treturn se_k3_gate_fault(final);", 1},
 		"mapping gate missing anchor never denies":           {gate, "if (!a)\n\t\treturn se_k3_gate_fault(final);", 1},
-		"mapping gate refuse uses the re-check":              {judge, "class = se_k3_refuse_class(em_k3_would_deny(c, final), class);\n\t\tif (class < 0)\n\t\t\treturn EM_RETRY;\n\t}\n\tem_emit(c, class, cell | hook << 8, file, path_file);", 1},
-		"mapping gate reports every would-deny":              {judge, "if (k3 == SE_K3_UNSELECTED)\n\t\t\treturn 0;", 0},
-		"terminal taints under the route lock":               {completion, "if (taint)\n\t\tse_k3_taint_locked(k3);", 1},
-		"child inherits the parent's word":                   {inherit, "born->k3_taint = SE_K3_TASK_TAINTED;", 1},
-		"commit checks the cell":                             {product, "return se_k3_tainted_locked(k3, route->incarnation, r->taint_sequence);", 1},
-		"first publication resets the cell":                  {product, "se_k3_reset_locked(k3, route->incarnation);", 1},
-		"census command":                                     {product, "SEC(\"syscall.s\")\nint opaque_real_route_census(struct opaque_real_route_census_request *r)", 1},
-		"census counts a foreign charge unreadable":          {product, "if (!meta || !payload || meta->locator != locator ||\n\t\t    meta->account_slot != slot ||\n\t\t    meta->account_incarnation != incarnation) {\n\t\t\tunreadable++;", 1},
+		"mapping gate refuse uses the re-check":              {judge, "int k3 = se_k3_refuse_class(em_k3_would_deny(c, final), class);\n\t\tif (k3 < 0 && !final)\n\t\t\treturn EM_RETRY;\n\t\tif (k3 >= 0)\n\t\t\tclass = k3;\n\t}\n\tem_emit(c, class, cell | hook << 8, file, path_file);", 1},
+		// The regression guard for a verifier difference no host test sees:
+		// AL2023 6.12 refuses an LSM exit of 1 (EM_RETRY) that 6.18 proves
+		// unreachable. Both mapping gate exits clamp a positive value to 0.
+		"mapping gate exits clamp a positive value": {gate, "return r > 0 ? 0 : r;\n}", 2},
+		"mapping gate mmap exit clamps":             {gate, "\treturn r > 0 ? 0 : r;\n}\n\nSEC(\"lsm/file_mprotect\")", 1},
+		"mapping gate reports every would-deny":     {judge, "if (k3 == SE_K3_UNSELECTED)\n\t\t\treturn 0;", 0},
+		"terminal taints under the route lock":      {completion, "if (taint)\n\t\tse_k3_taint_locked(k3);", 1},
+		"child inherits the parent's word":          {inherit, "born->k3_taint = SE_K3_TASK_TAINTED;", 1},
+		"commit checks the cell":                    {product, "return se_k3_tainted_locked(k3, route->incarnation, r->taint_sequence);", 1},
+		"first publication resets the cell":         {product, "se_k3_reset_locked(k3, route->incarnation);", 1},
+		"census command":                            {product, "SEC(\"syscall.s\")\nint opaque_real_route_census(struct opaque_real_route_census_request *r)", 1},
+		"census counts a foreign charge unreadable": {product, "if (!meta || !payload || meta->locator != locator ||\n\t\t    meta->account_slot != slot ||\n\t\t    meta->account_incarnation != incarnation) {\n\t\t\tunreadable++;", 1},
 	} {
 		if strings.Count(pin.src, squashSpace(pin.text)) != pin.n {
 			t.Errorf("K3 pin %q missing or duplicated", name)
@@ -203,7 +208,7 @@ func TestK3ExitTable(t *testing.T) {
 		},
 		"mapping gate": {
 			{gate, "if (r == SE_K3_AUDIT)\n\t\tse_k3_sticky_locked(k3);", 1},
-			{judge, "class = se_k3_refuse_class(em_k3_would_deny(c, final), class);", 1},
+			{judge, "int k3 = se_k3_refuse_class(em_k3_would_deny(c, final), class);", 1},
 		},
 	}
 	for name, pins := range rows {
