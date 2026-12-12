@@ -65,14 +65,15 @@ func TestSharedProductWireMatchesBPF(t *testing.T) {
 		`__u32 slot, execution_class, object_slot, init_tgid, bank, flags;\s+struct se_snapshot_metadata metadata;\s+__u64 taint_sequence;\s+\};`,
 		`#define OPAQUE_REAL_PUBLISH_F_CLASS_CHANGE 1U\n`,
 		`#define OPAQUE_REAL_CMD_TAINTED 10\n`,
+		`#define OPAQUE_REAL_CMD_BUSY 11\n`,
 		`struct opaque_real_cmd_header header;\s+__u64 cgroup;\s+__u32 slot, incarnation;\s+/\* Out\. \*/\s+__u64 taint_sequence, sticky;\s+__u32 stamped, iterated, untracked, tainted, quarantined, unreadable;\s+\};`,
 	} {
 		if !regexp.MustCompile(layout).Match(src) {
 			t.Errorf("class-change wire changed: %q", layout)
 		}
 	}
-	if sharedPublishFlagsOffset != 56+5*4 || sharedPublishTokenOffset != 80+sharedSnapshotMetadataBytes || sharedProductPublishFlagClassChange != 1 || sharedProductTainted != 10 {
-		t.Errorf("publish flags at %d, token at %d (metadata %d B)", sharedPublishFlagsOffset, sharedPublishTokenOffset, sharedSnapshotMetadataBytes)
+	if sharedPublishFlagsOffset != 56+5*4 || sharedPublishTokenOffset != 80+sharedSnapshotMetadataBytes || sharedProductPublishFlagClassChange != 1 || sharedProductTainted != 10 || sharedProductBusy != 11 {
+		t.Errorf("publish flags at %d, token at %d (metadata %d B), tainted %d, busy %d", sharedPublishFlagsOffset, sharedPublishTokenOffset, sharedSnapshotMetadataBytes, sharedProductTainted, sharedProductBusy)
 	}
 	census := sharedProductCensusBody(3, 7, 0x1122334455667788)
 	if len(census)+sharedProductHeaderBytes != sharedProductCensusRequestBytes || binary.LittleEndian.Uint64(census) != 0x1122334455667788 ||

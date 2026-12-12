@@ -316,6 +316,12 @@ func validateSharedCandidateGeometry(p SharedProfile, resources *operators.Nativ
 		return fmt.Errorf("shared candidate profile: exit tombstones exceed uint32")
 	}
 	maps.Copy(want, sharedExitCreditGeometry(p))
+	// The K3 cell is optional (sharedClassChangeOf requires it together
+	// with the census command); when present its geometry is exact, as
+	// the image SHA-256 pins it for product images.
+	if _, ok := resources.Maps[sharedClassChangeTaintMap]; ok {
+		want[sharedClassChangeTaintMap] = sharedClassChangeGeometry(p)
+	}
 	for name, shape := range want {
 		if got, ok := resources.Maps[name]; !ok || got != shape {
 			return fmt.Errorf("shared candidate map %s is %+v, profile (tasks %d/%d per binding, work %d/%d, bindings %d) requires %+v",
@@ -336,6 +342,13 @@ func sharedExitCreditGeometry(p SharedProfile) map[string]operators.NativeMapRes
 		"opaque_real_exit_accounts": {Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 8, MaxEntries: uint32(p.Bindings), Flags: unix.BPF_F_RDONLY},
 		"opaque_real_exit_credit":   {Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 8, MaxEntries: ExitCreditCounters, Flags: unix.BPF_F_RDONLY},
 	}
+}
+
+// sharedClassChangeGeometry is the exact se_k3_routes geometry of profile
+// p: one struct se_k3_route (24 bytes) per binding, read-only from user
+// space.
+func sharedClassChangeGeometry(p SharedProfile) operators.NativeMapResource {
+	return operators.NativeMapResource{Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 24, MaxEntries: uint32(p.Bindings), Flags: unix.BPF_F_RDONLY}
 }
 
 // sharedExitCreditCapacity checks the credit-at-exit witness shape

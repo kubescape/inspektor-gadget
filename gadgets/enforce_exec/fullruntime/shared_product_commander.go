@@ -654,10 +654,14 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 		initRole: compiled.RootRole, slot: slot, class: compiled.Class, object: object, bank: slot, policy: compiled, container: policy.Container,
 		imageHandle: imageHandle, imageDev: imageDev, execMap: execMap, flags: flags, token: token,
 	}
-	body, err := sharedProductPublishBody(fields)
-	if err != nil {
-		c.discard(context.WithoutCancel(ctx), object)
-		return 0, err
+	strictward := classChange && compiled.Class == sharedClassStrict
+	var body []byte
+	if !strictward {
+		// Audit -> Strict encodes in recensus, with the deciding token.
+		if body, err = sharedProductPublishBody(fields); err != nil {
+			c.discard(context.WithoutCancel(ctx), object)
+			return 0, err
+		}
 	}
 	// Audit -> Strict: a census token is good for one commit attempt.
 	// After a busy wait the route is counted again and the request
@@ -682,7 +686,6 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 		}
 		return 0, nil
 	}
-	strictward := classChange && compiled.Class == sharedClassStrict
 	if strictward {
 		// The census that decides: after staging and encoding, right
 		// before the first publish, so only that one command separates
@@ -702,7 +705,7 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 		if err == nil && code == sharedProductOK {
 			break
 		}
-		if err == nil && code == sharedProductTainted && classChange && compiled.Class == sharedClassStrict {
+		if err == nil && code == sharedProductTainted && strictward {
 			// The commit's K3 check: the taint sequence moved after the
 			// census, or the cell is stale. Nothing was committed.
 			c.discard(context.WithoutCancel(ctx), object)

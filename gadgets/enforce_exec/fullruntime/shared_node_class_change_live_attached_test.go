@@ -44,7 +44,9 @@ func sharedClassChangePolicy(name string, mode fullpolicy.Mode) SharedBindingPol
 // and back on the running container, without a new binding. The census of
 // the real cgroup counts the adopted init (iterated, tracked, not tainted)
 // and is eligible before the Audit -> Strict commit; the verdicts follow
-// the committed class; slot, scope and incarnation are kept.
+// the committed class (Strict denies the euid 1000 exec, Audit runs it, and
+// its short-lived process leaves no taint once reaped); slot, scope and
+// incarnation are kept.
 func TestSharedNodeClassChangeLiveAttached(t *testing.T) {
 	e := sharedClassChangeStart(t)
 	init := startSharedPipeInit(t, e.cgroup("live"), "ig15-g019-m4-live-init")
@@ -85,6 +87,25 @@ func TestSharedNodeClassChangeLiveAttached(t *testing.T) {
 	eligibility, err := s.ClassChangeEligibility(e.ctx)
 	if err != nil || !eligibility.Eligible || eligibility.Census.Iterated == 0 || eligibility.Census.Untracked != 0 || eligibility.LastRefusal != nil {
 		t.Fatalf("eligibility of the clean Audit route: %+v %v", eligibility, err)
+	}
+	// The verdicts follow the committed class: under Audit the euid 1000
+	// exec runs. Its process exits at once, so the taint it left goes with
+	// it (K3 counts live tasks only): the route is eligible again once the
+	// smoke's children are reaped, bounded.
+	smoke("Audit", "r0=0 r1000=0")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		eligibility, err = s.ClassChangeEligibility(e.ctx)
+		if err == nil && eligibility.Eligible {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("eligibility after the Audit smoke: %+v %v", eligibility, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if eligibility.Census.Tainted != 0 || eligibility.Census.Sticky != 0 || eligibility.LastRefusal != nil {
+		t.Fatalf("census after the Audit smoke: %+v", eligibility)
 	}
 	back, err := s.Publish(e.ctx, sharedClassChangePolicy("live", fullpolicy.Enforce))
 	if err != nil {

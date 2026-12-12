@@ -1220,6 +1220,26 @@ func TestSharedCandidateRefusesGeometryMismatch(t *testing.T) {
 	if err := validateSharedCandidateGeometry(sharedCandidateQualificationProfile(), short); err == nil {
 		t.Error("missing WORK charge map admitted")
 	}
+	// The K3 cell, when the object carries it: exact geometry.
+	k3 := sharedCandidateFakeManifest()
+	k3.Maps[sharedClassChangeTaintMap] = sharedClassChangeGeometry(sharedCandidateQualificationProfile())
+	if err := validateSharedCandidateGeometry(sharedCandidateQualificationProfile(), k3); err != nil {
+		t.Errorf("exact K3 cell refused: %v", err)
+	}
+	for name, mutate := range map[string]func(*operators.NativeMapResource){
+		"value size": func(m *operators.NativeMapResource) { m.ValueSize = 16 },
+		"entries":    func(m *operators.NativeMapResource) { m.MaxEntries-- },
+		"writable":   func(m *operators.NativeMapResource) { m.Flags = 0 },
+		"hash":       func(m *operators.NativeMapResource) { m.Type = uint32(ebpf.Hash) },
+	} {
+		bad := sharedCandidateFakeManifest()
+		shape := sharedClassChangeGeometry(sharedCandidateQualificationProfile())
+		mutate(&shape)
+		bad.Maps[sharedClassChangeTaintMap] = shape
+		if err := validateSharedCandidateGeometry(sharedCandidateQualificationProfile(), bad); err == nil || !strings.Contains(err.Error(), sharedClassChangeTaintMap) {
+			t.Errorf("K3 cell with a wrong %s admitted: %v", name, err)
+		}
+	}
 	// Through StartNode: the mismatched image is refused at admission and
 	// nothing is attached.
 	sharedEnableQualification(t)
