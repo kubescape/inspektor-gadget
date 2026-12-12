@@ -575,6 +575,65 @@ func TestProductCommanderClassChange(t *testing.T) {
 		}
 	})
 
+	// Review of #77: a refusal is cleared by any committed revision of the
+	// route, not only by a committed class change. A Strict -> Audit switch
+	// drains out, the operator returns to Strict: the same-class revision
+	// commits and no switch is pending any more. Before, LastRefusal stayed
+	// ErrSharedRevisionDraining for the container's life.
+	t.Run("drain refusal, then a same-class commit: no refusal", func(t *testing.T) {
+		f := newSharedCommanderFixture(t)
+		k := installSharedClassChangeKernel(t, f, sharedClassStrict)
+		installSharedDrainClock(f.cmd)
+		f.cmd.revisionDrainTimeout = time.Second
+		k.codes = slices.Repeat([]uint32{sharedProductBusy}, 1000)
+		if _, err := strictToAudit(t, f, k, true); !errors.Is(err, ErrSharedRevisionDraining) {
+			t.Fatalf("switch: %v", err)
+		}
+		k.codes = nil
+		if code, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassStrict, 1, true)); err != nil || code != sharedProductOK || k.class != sharedClassStrict {
+			t.Fatalf("same-class revise: %d %v class %d", code, err, k.class)
+		}
+		if flags, _ := k.last(t); flags&sharedProductPublishFlagClassChange != 0 {
+			t.Fatal("the same-class revision sent the class-change flag")
+		}
+		if e, err := f.cmd.classChangeEligibility(t.Context(), 0, 100); err != nil || e.LastRefusal != nil {
+			t.Fatalf("eligibility after the same-class commit %+v %v", e, err)
+		}
+	})
+
+	t.Run("tainted refusal, then a same-class commit: no refusal", func(t *testing.T) {
+		f := newSharedCommanderFixture(t)
+		k := installSharedClassChangeKernel(t, f, sharedClassAudit)
+		k.census.Untracked, k.census.Sticky = 2, 1
+		if _, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassStrict, 1, true)); !errors.Is(err, ErrSharedClassChangeTainted) {
+			t.Fatalf("switch: %v", err)
+		}
+		if code, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassAudit, 1, true)); err != nil || code != sharedProductOK || k.class != sharedClassAudit {
+			t.Fatalf("same-class revise: %d %v class %d", code, err, k.class)
+		}
+		if e, err := f.cmd.classChangeEligibility(t.Context(), 0, 100); err != nil || e.LastRefusal != nil {
+			t.Fatalf("eligibility after the same-class commit %+v %v", e, err)
+		}
+	})
+
+	t.Run("refusal, then withdraw: no refusal", func(t *testing.T) {
+		f := newSharedCommanderFixture(t)
+		k := installSharedClassChangeKernel(t, f, sharedClassAudit)
+		k.census.Untracked = 1
+		if _, err := f.cmd.revise(t.Context(), 0, 100, sharedClassChangeTestPolicy(t, sharedClassStrict, 1, true)); !errors.Is(err, ErrSharedClassChangeTainted) {
+			t.Fatalf("switch: %v", err)
+		}
+		f.cmd.mu.Lock()
+		scope := f.cmd.slots[0].scope
+		f.cmd.mu.Unlock()
+		if code, err := f.cmd.withdraw(t.Context(), 0, 100); err != nil || code != sharedProductOK {
+			t.Fatalf("withdraw: %d %v", code, err)
+		}
+		if err := f.cmd.classRefusals.get(0, scope); err != nil {
+			t.Fatalf("refusal after the withdraw: %v", err)
+		}
+	})
+
 	t.Run("busy maps to draining", func(t *testing.T) {
 		err := sharedProductCodeError("revise", sharedProductBusy, nil)
 		if !errors.Is(err, ErrSharedRevisionDraining) || !errors.Is(err, ErrSharedRetryableRefusal) {

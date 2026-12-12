@@ -1423,7 +1423,9 @@ User-approved G025 capacity thresholds:
   - Eligibility: `BindingSession.ClassChangeEligibility` runs the same
     census on the binding's published route and returns it, its verdict
     and the route's last class-change refusal (`ErrSharedClassChangeTainted`
-    or `ErrSharedRevisionDraining`, cleared by a committed class change;
+    or `ErrSharedRevisionDraining`, cleared by any committed revision of
+    the route (no switch is then pending), a new route on the slot or its
+    recycle;
     kept per slot and route scope, so a recycled slot never reports the
     previous binding's). It is advisory and read-only, for node-agent to
     read before it prepares a switch. The census that decides is the one

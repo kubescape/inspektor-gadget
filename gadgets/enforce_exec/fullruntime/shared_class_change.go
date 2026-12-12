@@ -132,7 +132,9 @@ type SharedClassChangeEligibility struct {
 	Eligible bool
 	// LastRefusal is the last class-change refusal of this binding's route
 	// (an ErrSharedClassChangeTainted or ErrSharedRevisionDraining error),
-	// cleared by a committed class change; nil if none. A draining refusal
+	// cleared by any committed revision of the route (the route then
+	// carries the desired state: no switch is pending), by a new route on
+	// the slot and by the slot's recycle; nil if none. A draining refusal
 	// can repeat for as long as the workload holds its route: IG reports it
 	// nowhere else (the revision status stays clean), so the caller must
 	// surface it.

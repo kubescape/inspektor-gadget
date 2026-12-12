@@ -540,6 +540,8 @@ func (c *productCommander) publishFirst(ctx context.Context, slot uint32, cgroup
 	switch {
 	case err == nil && code == sharedProductOK:
 		record()
+		// A first publication: a new route (new scope) on the slot.
+		c.classRefusals.set(slot, scope, nil)
 		return code, nil
 	case err == nil && code != sharedProductInvariant:
 		// Refused: BPF undid everything it did, the image reference
@@ -762,9 +764,11 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 		c.discard(context.WithoutCancel(ctx), object)
 		return code, err
 	}
-	if classChange {
-		c.classRefusals.set(slot, record.scope, nil)
-	}
+	// Any committed revision clears the route's class-change refusal: the
+	// route now carries the desired state, so no switch is pending (a
+	// drained-out Strict -> Audit followed by a return to Strict commits a
+	// same-class revision and must not leave ExecModeSwitchDraining).
+	c.classRefusals.set(slot, record.scope, nil)
 	c.clearRevision(slot, true)
 	code := uint32(sharedProductOK)
 	c.mu.Lock()
@@ -896,7 +900,12 @@ func (c *productCommander) withdraw(ctx context.Context, slot uint32, cgroup uin
 	if record == nil {
 		return 0, fmt.Errorf("withdraw slot %d: no product route published by this node", slot)
 	}
-	return c.control.run(ctx, "opaque_real_route_withdraw", sharedProductWithdrawBody(cgroup, record.scope, slot))
+	code, err := c.control.run(ctx, "opaque_real_route_withdraw", sharedProductWithdrawBody(cgroup, record.scope, slot))
+	if err == nil && code == sharedProductOK {
+		// The binding is withdrawn: no switch is pending on its route.
+		c.classRefusals.set(slot, record.scope, nil)
+	}
+	return code, err
 }
 
 func (c *productCommander) recycle(ctx context.Context, slot uint32) (uint32, error) {
@@ -904,6 +913,8 @@ func (c *productCommander) recycle(ctx context.Context, slot uint32) (uint32, er
 	if err != nil || code != sharedProductOK {
 		return code, err
 	}
+	// The binding is gone with its route: no switch is pending on the slot.
+	c.classRefusals.set(slot, 0, nil)
 	// Detach the record and take its objects for release in one step, so a
 	// concurrent stage always sees them as releasing (drainPending).
 	c.mu.Lock()
