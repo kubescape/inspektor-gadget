@@ -1222,9 +1222,11 @@ User-approved G025 capacity thresholds:
     its commit additionally requires, under the route lock
     (`se_route_class_change_drained_locked`): the route ACTIVE and not
     adopting, no early claim and no source pin on the route, no reader of
-    either record, no RETIRING record, no unresolved source. A busy route
-    is 1 (retryable: the agent's `RevisionDrainTimeout` loop and
-    `ErrSharedRevisionDraining`). The commit copies the new class into the
+    either record, no RETIRING record, no unresolved source. A route with
+    holders is `OPAQUE_REAL_CMD_BUSY` (11): the only code the agent waits
+    out (its `RevisionDrainTimeout` loop, then `ErrSharedRevisionDraining`).
+    A route not ACTIVE or still adopting, a generation mismatch and every
+    other refusal stay 1 and come back at once. The commit copies the new class into the
     anchor; the old record has no holder and is dropped at once. Toward
     Strict the K3 taint check runs next (`real_owner_class_change_tainted_
     locked`; its code is `OPAQUE_REAL_CMD_TAINTED`, 10, not retryable).
