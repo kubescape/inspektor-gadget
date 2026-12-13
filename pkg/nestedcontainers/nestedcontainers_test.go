@@ -239,11 +239,14 @@ func TestTracker(t *testing.T) {
 		require.NotNil(t, Map(), "the first user still needs the tracker")
 	})
 
+	var st syscall.Stat_t
+	require.NoError(t, syscall.Stat("/proc/1/ns/net", &st))
 	vars := fakeVarSetter{}
 	SetFilterVars(vars)
 	require.Equal(t, fakeVarSetter{
 		gadgets.NestedMntNsMapName: Map(),
 		gadgets.FilterNestedName:   true,
+		gadgets.HostNetnsName:      uint32(st.Ino),
 	}, vars)
 
 	// The runner is a thread in a mount namespace of its own. It plays the
