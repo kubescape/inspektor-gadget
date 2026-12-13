@@ -180,16 +180,24 @@ FE_INLINE int fe_stage_finish(void *blob_context, struct fe_scratch *s,
 				cursor->allow_mode = p->mode;
 		}
 	}
-	if (fe_foreign_default_deny(blob_context, cursor->policies,
-				    cursor->matched, cursor->allow_mode,
-				    &s->decision.deny,
-				    &cursor->deny_mode) < 0) {
+	int foreign = fe_foreign_default_deny(blob_context, cursor->policies,
+					      cursor->matched, cursor->allow_mode,
+					      &s->decision.deny,
+					      &cursor->deny_mode
+#ifdef FE_AUDIT_ISOLATION
+					      ,
+					      cursor->uncertain_allow,
+					      s->decision.audit_unknown
+#endif
+	);
+	if (foreign < 0) {
 		s->decision.error = FE_INVALID;
 		return -1;
 	}
 #ifdef FE_AUDIT_ISOLATION
-	if (!cursor->matched && cursor->uncertain_allow && s->decision.deny &&
-	    cursor->deny_mode == 1) {
+	if (foreign > 0 ||
+	    (!cursor->matched && cursor->uncertain_allow && s->decision.deny &&
+	     cursor->deny_mode == 1)) {
 		cursor->uncertain_deny = 1;
 		s->decision.audit_unknown |= FE_AUDIT_UNCERTAIN_FALLBACK |
 					     FE_AUDIT_GLOBAL_SUPPRESS;

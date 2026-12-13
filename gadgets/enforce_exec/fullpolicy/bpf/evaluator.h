@@ -1549,9 +1549,18 @@ FE_INLINE int fe_rule_match(struct fe_eval_context *e, const struct fe_rule *r,
  * A policy's own matching rule still replaces its own default. */
 FE_INLINE int fe_foreign_default_deny(void *blob_context, fm_u32 policies,
 				      fm_u32 matched, fm_u32 allow_mode,
-				      fm_u32 *deny, fm_u32 *deny_mode)
+				      fm_u32 *deny, fm_u32 *deny_mode
+#ifdef FE_AUDIT_ISOLATION
+				      ,
+				      fm_u32 uncertain_allow,
+				      fm_u32 audit_unknown
+#endif
+)
 {
 	fm_u32 allow = matched & FE_MATCHED_ALLOW;
+#ifdef FE_AUDIT_ISOLATION
+	fm_u32 uncertain = 0;
+#endif
 	if (!matched || (allow && allow_mode != 1) || *deny_mode != 1)
 		return 0;
 	for (fm_u32 i = 0; i < 8; i++) {
@@ -1567,8 +1576,19 @@ FE_INLINE int fe_foreign_default_deny(void *blob_context, fm_u32 policies,
 		*deny = 1;
 		if (p->mode > *deny_mode)
 			*deny_mode = p->mode;
+#ifdef FE_AUDIT_ISOLATION
+		/* The default only stands because this policy's own rules did not
+		 * match. An UNKNOWN audit allow in it could still have replaced the
+		 * default, so the applied would-deny is uncertain. */
+		if (uncertain_allow && (audit_unknown & (1U << i)))
+			uncertain = 1;
+#endif
 	}
+#ifdef FE_AUDIT_ISOLATION
+	return uncertain;
+#else
 	return 0;
+#endif
 }
 #ifdef FE_RULE_STEP_INLINE_DIAGNOSTIC
 __attribute__((always_inline))
@@ -1769,15 +1789,23 @@ FE_INLINE int fe_evaluate(void *blob_context, const struct fe_facts *f,
 				e.allow_mode = p->mode;
 		}
 	}
-	if (fe_foreign_default_deny(blob_context, h->policies, e.matched,
-				    e.allow_mode, &s->decision.deny,
-				    &e.deny_mode) < 0) {
+	int foreign = fe_foreign_default_deny(blob_context, h->policies,
+					      e.matched, e.allow_mode,
+					      &s->decision.deny, &e.deny_mode
+#ifdef FE_AUDIT_ISOLATION
+					      ,
+					      e.uncertain_allow,
+					      s->decision.audit_unknown
+#endif
+	);
+	if (foreign < 0) {
 		s->decision.error = FE_INVALID;
 		return -1;
 	}
 #ifdef FE_AUDIT_ISOLATION
-	if (!e.matched && e.uncertain_allow && s->decision.deny &&
-	    e.deny_mode == 1) {
+	if (foreign > 0 ||
+	    (!e.matched && e.uncertain_allow && s->decision.deny &&
+	     e.deny_mode == 1)) {
 		e.uncertain_deny = 1;
 		s->decision.audit_unknown |= FE_AUDIT_UNCERTAIN_FALLBACK |
 					     FE_AUDIT_GLOBAL_SUPPRESS;

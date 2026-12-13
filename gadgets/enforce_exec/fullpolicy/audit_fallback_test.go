@@ -75,6 +75,46 @@ func TestAuditUncertainFallbackDecision(t *testing.T) {
 	}
 }
 
+// Rule 4 applies a policy's own default deny when no enforced rule decided the
+// exec. If that policy's own allow is UNKNOWN, the UNKNOWN allow could still
+// have matched and replaced the default, so the would-deny is uncertain. A
+// known audit allow in another policy decides the exec but must not make the
+// default certain.
+func TestAuditUncertainOwnDefaultDeny(t *testing.T) {
+	unknownGrant := Policy{
+		ID: "owner", Revision: "owner-revision", Mode: Audit, RootRole: "agent", Default: Deny,
+		Rules: []Rule{{Name: "maybe-allow", Action: Allow, Actor: Actor{FromImage: ptr(true)}, Target: Target{SetRole: "maybe-role"}}},
+	}
+	known := Policy{
+		ID: "known", Revision: "known-revision", Mode: Audit, RootRole: "agent",
+		Rules: []Rule{{Name: "known-allow", Action: Allow, Target: Target{SetRole: "known-role"}}},
+	}
+	for _, policies := range [][]Policy{{unknownGrant, known}, {known, unknownGrant}} {
+		got, err := compile(t, policies...).Evaluate(Facts{})
+		if err != nil {
+			t.Fatalf("audit-only uncertainty became an evaluation error: %v", err)
+		}
+		if got.Action != Deny || got.Mode != Audit || got.Block {
+			t.Fatalf("decision = %+v, want a nonblocking audit deny", got)
+		}
+		if !got.UncertainFallback || !got.UncertainDeny {
+			t.Fatalf("uncertainty = fallback:%v deny:%v, want both set: %+v", got.UncertainFallback, got.UncertainDeny, got)
+		}
+		if !got.SuppressRoles || len(got.SetRoles) != 0 {
+			t.Fatalf("deny kept role proposals: %+v", got)
+		}
+		if !got.AuditUnknown["owner"] || !got.UncertainRoles["owner"] {
+			t.Fatalf("own unknown allow lost: %+v", got)
+		}
+		if !got.RoleWrites["owner"] || !got.RoleWrites["known"] {
+			t.Fatalf("role writes = %v, want owner and known", got.RoleWrites)
+		}
+		if len(got.Matches) != 2 {
+			t.Fatalf("matches = %+v, want the default deny and the known allow", got.Matches)
+		}
+	}
+}
+
 func TestAuditUncertainFallbackMergedPolicyOrder(t *testing.T) {
 	unknown := Policy{
 		ID: "unknown", Revision: "unknown-revision", Mode: Audit, RootRole: "agent",

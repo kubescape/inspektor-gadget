@@ -116,7 +116,10 @@ default deny. Each policy without a matching rule still applies its default deny
 when no enforced rule matched: an audit deny or an audit allow in one policy never
 turns off another policy's default deny, it only reports. So an enforced default
 deny still blocks, and an audit default deny is still reported as a would-deny. An
-enforced allow from any policy still beats another policy's default deny.
+enforced allow from any policy still beats another policy's default deny. When that
+applied default deny belongs to a policy whose own audit allow is UNKNOWN, the
+reported would-deny is uncertain: the UNKNOWN allow could still have replaced the
+default if it had matched.
 Unsupported predicates, duplicate selectors, oversized input or excess rules fail before loading.
 
 Paths refer to resolved executable destinations. Check `readlink -f /usr/bin/sh`

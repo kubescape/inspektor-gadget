@@ -158,6 +158,18 @@
       ]
     },
     {
+      "name": "rule-4-uncertain-own-default",
+      "policies": [
+        {"ID": "owner", "Revision": "r1", "Mode": "audit", "RootRole": "agent", "Default": "deny", "Rules": [{"Name": "maybe-allow", "Origin": "authored", "Action": "allow", "Actor": {"FromImage": true}, "Target": {"SetRole": "maybe-role"}}]},
+        {"ID": "known", "Revision": "r1", "Mode": "audit", "RootRole": "agent", "Rules": [{"Name": "known-allow", "Origin": "authored", "Action": "allow", "Target": {"SetRole": "known-role"}}]}
+      ],
+      "cases": [
+        {"name": "unknown-own-allow",
+         "facts": {},
+         "want": {"decision": {"Action": "deny", "Mode": "audit", "Block": false, "Matches": [{"PolicyID": "known", "Revision": "r1", "Rule": "known-allow", "Origin": "authored", "Action": "allow", "Mode": "audit"}, {"PolicyID": "owner", "Revision": "r1", "Rule": "", "Origin": "", "Action": "deny", "Mode": "audit"}], "SetRoles": {}, "AuditUnknown": {"owner": true}, "UncertainRoles": {"known": true, "owner": true}, "RoleWrites": {"known": true, "owner": true}, "SuppressRoles": true, "UncertainFallback": true, "UncertainDeny": true}, "evaluationError": false}}
+      ]
+    },
+    {
       "name": "enforced-default-with-unknown-audit-allow",
       "policies": [
         {"ID": "p", "Revision": "r1", "Mode": "enforce", "RootRole": "agent", "Default": "deny", "Rules": [{"Name": "image-allow", "Origin": "authored", "Action": "allow", "Target": {"FromImage": true, "SetRole": "tool"}, "Mode": "audit"}]}

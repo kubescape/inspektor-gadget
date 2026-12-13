@@ -979,6 +979,66 @@ func TestAuditFallbackDenyUncertaintyParity(t *testing.T) {
 	}
 }
 
+// Rule 4 applies a policy's own default deny when no enforced rule decided the
+// exec. The applied default is uncertain when that policy's own audit allow is
+// UNKNOWN, even when another policy's known audit allow decides the exec.
+func TestAuditFallbackOwnDefaultDenyUncertaintyParity(t *testing.T) {
+	yes, no := true, false
+	policies := []Policy{
+		{ID: "owner", Revision: "r", Mode: Audit, RootRole: "root", Default: Deny, Rules: []Rule{{Name: "maybe", Action: Allow, Actor: Actor{FromImage: &yes}}}},
+		{ID: "known", Revision: "r", Mode: Audit, RootRole: "root", Rules: []Rule{{Name: "known-allow", Action: Allow}}},
+	}
+	for _, fixed := range []bool{false, true} {
+		flags := []string{}
+		if fixed {
+			flags = append(flags, "-DFE_FIXED_MAP_TEST")
+		}
+		runner := buildEvaluatorRunner(t, flags...)
+		for _, observed := range []*bool{nil, &no} {
+			name := "unknown"
+			if observed != nil {
+				name = "known-false"
+			}
+			t.Run(fmt.Sprintf("%v/%s", fixed, name), func(t *testing.T) {
+				facts := Facts{ActorFromImage: observed}
+				wantUncertain := observed == nil
+				oracle, err := Compile(policies)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := oracle.Evaluate(facts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want.Action != Deny || want.Mode != Audit || want.Block {
+					t.Fatalf("oracle decision: %+v", want)
+				}
+				if want.UncertainFallback != wantUncertain || want.UncertainDeny != wantUncertain {
+					t.Fatalf("oracle uncertainty = fallback:%v deny:%v, want %v: %+v", want.UncertainFallback, want.UncertainDeny, wantUncertain, want)
+				}
+				program, err := CompileKernel(policies, 7, "app")
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := runCEvaluator(t, runner, program, evaluatorFactBytes(t, program, policies, facts))
+				if wantUncertain {
+					if got[16]&(1<<30) == 0 {
+						t.Errorf("C lost the uncertain fallback flag: %#x", got[16])
+					}
+					if got[16]&(1<<31) == 0 {
+						t.Error("uncertain fallback did not suppress earlier proposals")
+					}
+				} else if got[16]&(1<<30) != 0 {
+					t.Errorf("C marked a certain default deny uncertain: %#x", got[16])
+				}
+				if got[1] != 1 || got[2] != 1 {
+					t.Errorf("C decision: %v; oracle %+v", got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestEvaluatorKnownRolesSurvivePolicyReorder(t *testing.T) {
 	policies := []Policy{
 		{ID: "z", Revision: "r", Mode: Audit, RootRole: "zroot", Rules: []Rule{{Name: "allow-z", Action: Allow, Actor: Actor{Role: []string{"zroot"}}}}},

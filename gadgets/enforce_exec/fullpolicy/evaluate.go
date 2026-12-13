@@ -120,6 +120,7 @@ func (p *Program) evaluate(f Facts, metadata *ReferenceMetadata) (Decision, erro
 	d := Decision{Action: Allow, Mode: Audit, SetRoles: map[string]string{}, AuditUnknown: map[string]bool{}, UncertainRoles: map[string]bool{}, RoleWrites: map[string]bool{}}
 	var evaluationError error
 	uncertainDeny, uncertainAllow := false, false
+	uncertainFallback := false
 	matched := false
 	policyMatched := make([]bool, len(p.policies))
 	allowMode, denyMode := Audit, Audit
@@ -275,6 +276,14 @@ func (p *Program) evaluate(f Facts, metadata *ReferenceMetadata) (Decision, erro
 				denyMode = Enforce
 				d.Block = true
 			}
+			// This policy's own default deny only stands because none of its
+			// rules matched. An UNKNOWN audit allow in it could still have
+			// matched and replaced the default, so the would-deny is not
+			// certain.
+			if uncertainAllow && d.AuditUnknown[ps.ID] {
+				uncertainFallback = true
+				uncertainDeny = true
+			}
 			d.Matches = append(d.Matches, Match{PolicyID: ps.ID, Revision: ps.Revision, Action: Deny, Mode: mode})
 		}
 		if metadata != nil {
@@ -285,7 +294,7 @@ func (p *Program) evaluate(f Facts, metadata *ReferenceMetadata) (Decision, erro
 		}
 	}
 	if !matched && uncertainAllow && d.Action == Deny && denyMode == Audit {
-		d.UncertainFallback = true
+		uncertainFallback = true
 		uncertainDeny = true
 	}
 	if d.Action == Deny {
@@ -308,6 +317,7 @@ func (p *Program) evaluate(f Facts, metadata *ReferenceMetadata) (Decision, erro
 			return strings.Compare(a.Rule, b.Rule)
 		})
 	}
+	d.UncertainFallback = uncertainFallback
 	d.UncertainDeny = uncertainDeny
 	d.SuppressRoles = uncertainDeny || d.Action == Deny || evaluationError != nil
 	if d.SuppressRoles {
