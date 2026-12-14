@@ -141,7 +141,9 @@ reads the network namespace of the host when it starts,
 `nestedcontainers.SetFilterVars()` gives it to the gadget in the variable
 `gadget_host_netns` (`gadgets.HostNetnsName`), and the filter compares it with
 the network namespace the gadget runs in. When the variable is not set, the
-packet is dropped too.
+packet is dropped too. A tracker that cannot read the network namespace of the
+host logs a warning and still starts: only the packets without socket record
+are lost, the other events of nested containers are kept.
 
 For a selected container that uses the network namespace of the host (a pod
 with `hostNetwork`), a nested container with a network namespace of its own

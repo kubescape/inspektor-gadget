@@ -128,8 +128,10 @@ func hostMntns() (uint64, error) {
 }
 
 // hostNamespace returns the id of a namespace of the host, read from
-// process 1.
-func hostNamespace(kind string) (uint64, error) {
+// process 1. Tests replace it.
+var hostNamespace = readHostNamespace
+
+func readHostNamespace(kind string) (uint64, error) {
 	var st syscall.Stat_t
 	path := filepath.Join(host.HostProcFs, "1", "ns", kind)
 	if err := syscall.Stat(path, &st); err != nil {
@@ -192,7 +194,8 @@ func load(hostNs uint64) (*tracker, error) {
 // process 1, and the processes of the host tell which namespaces are in use.
 //
 // When it returns an error nothing is loaded, and gadgets filter by the mount
-// namespaces of the known containers only.
+// namespaces of the known containers only. A network namespace of the host
+// that cannot be read is not an error: see hostNetns.
 func Start() error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -206,9 +209,13 @@ func Start() error {
 	if err != nil {
 		return err
 	}
+	// Only the network gadgets need the network namespace of the host. Without
+	// it they drop the packets that have no socket record, and the tracker
+	// still serves the other gadgets.
 	netns, err := hostNamespace("net")
 	if err != nil {
-		return err
+		log.Warnf("nested containers: no network events for nested containers that have a network namespace of their own: %v", err)
+		netns = 0
 	}
 	t, err := load(hostNs)
 	if err != nil {
@@ -350,7 +357,7 @@ func SetFilterVars(vars VarSetter) {
 }
 
 // hostNetns returns the network namespace of the host, or 0 when the tracker
-// does not run.
+// does not run or could not read it.
 func hostNetns() uint32 {
 	mu.RLock()
 	defer mu.RUnlock()
