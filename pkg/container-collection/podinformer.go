@@ -13,6 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build linux
+
 /* Code based on the official client-go example:
  * https://github.com/kubernetes/client-go/blob/master/examples/workqueue/main.go
  */
