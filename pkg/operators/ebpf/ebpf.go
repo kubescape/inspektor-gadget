@@ -450,6 +450,7 @@ func (i *ebpfInstance) init(gadgetCtx operators.GadgetContext) error {
 	if err != nil {
 		return fmt.Errorf("initializing: %w", err)
 	}
+	i.omitNativePrograms(gadgetCtx)
 
 	// Snapshot only administrator configuration; image metadata and request
 	// parameters never supply or override the BPF admission policy.

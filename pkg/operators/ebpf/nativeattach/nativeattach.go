@@ -99,7 +99,8 @@ func TrampolineTarget(p *ebpf.ProgramSpec) string {
 // runs without task_free; then task_alloc, so no allocation is recorded
 // without its release. Then the proc_ns_file fexit (the setns target
 // stash the root barrier's capable hook reads: before every root barrier
-// hook, so a setns it judges noted its own target). Movement, cgroup
+// hook, so a setns it judges noted its own target), with the fentry that
+// settles a private procfs fsmount. Movement, cgroup
 // and other observer hooks come next.
 // Decision hooks come last, outermost first: the bprm_execve fexit terminal
 // before its fentry, then creds_for_exec, then bprm_check_security, so a
@@ -144,7 +145,7 @@ func Rank(p *ebpf.ProgramSpec) int {
 			return rankExecExit
 		}
 		return rankExecEntry
-	case "proc_ns_file":
+	case "proc_ns_file", "mount_too_revealing":
 		return rankNsFile
 	case "bpf_lsm_bprm_committed_creds":
 		// D1: the success terminal is an exit path of the exec frame too.

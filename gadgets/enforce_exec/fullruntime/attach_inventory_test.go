@@ -5,6 +5,7 @@ package fullruntime
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -329,6 +330,14 @@ func checkCandidateAttachSetObject(t *testing.T, path string, disabled map[strin
 		}
 		attached[name] = target
 		need[target]++
+	}
+	// The optional programs are attached too, where the kernel has their hook.
+	for name, target := range sharedCandidateOptionalSet {
+		if attached[name] == target {
+			delete(attached, name)
+			need[target]--
+			maps.DeleteFunc(need, func(_ string, n int) bool { return n == 0 })
+		}
 	}
 	if fmt.Sprint(attached) != fmt.Sprint(candidateAttachSet) {
 		t.Errorf("%s: attach set %v, pinned %v", path, attached, candidateAttachSet)

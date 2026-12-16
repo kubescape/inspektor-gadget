@@ -235,6 +235,15 @@ var sharedCandidateAttachSet = map[string]string{
 	sharedSetnsStashProgram: "proc_ns_file",
 }
 
+// sharedCandidateOptionalSet is the part of the trampoline attach set a
+// kernel may lack: the program is then omitted from the load
+// (operators.NativeOmitProgramsKey) and the node starts without it. Only a
+// program whose absence refuses more, never less, belongs here.
+var sharedCandidateOptionalSet = map[string]string{
+	// Absent: every fsmount of a runtime exec entry stays sticky history.
+	sharedFsmountSettleProgram: "mount_too_revealing",
+}
+
 // sharedCandidateProbeSet is the pinned non-trampoline part of the steady
 // state, D1: stable tracepoints only (no kprobe): the exec frame's two
 // terminals on the syscall-exit raw tracepoint (the failure terminal and
@@ -371,8 +380,9 @@ func sharedExitCreditCapacity(resources *operators.NativeResources) (uint64, err
 
 func sharedCandidateAttached(name string) bool {
 	_, trampoline := sharedCandidateAttachSet[name]
+	_, optional := sharedCandidateOptionalSet[name]
 	_, probe := sharedCandidateProbeSet[name]
-	return trampoline || probe
+	return trampoline || optional || probe
 }
 
 const sharedProgramDisabled = "gadget_program_disabled"
@@ -390,6 +400,11 @@ func validateSharedCandidateAttachSet(resources *operators.NativeResources) erro
 			if !ok || p.Target == "" || p.Target == sharedProgramDisabled {
 				return fmt.Errorf("shared candidate attach program %s missing or disabled", name)
 			}
+		}
+	}
+	for name, target := range sharedCandidateOptionalSet {
+		if p, ok := resources.Programs[name]; ok && p.Target != target {
+			return fmt.Errorf("shared candidate optional program %s targets %q, want %q", name, p.Target, target)
 		}
 	}
 	commands, err := sharedCandidateCommandsOf(resources.Programs)
@@ -446,6 +461,10 @@ func WithNodeEnforcer(node *NodeEnforcer) gadgetcontext.Option {
 		// lock. A capacity refusal fails Start at once (rolled back) and
 		// StartNode retries the whole host start outside the lock.
 		gc.SetVar(operators.NativeAttachRetryKey, false)
+		if err := sharedFsmountSettleAvailable(); err != nil {
+			gc.Logger().Warnf("shared node: %s is not used on this kernel, so a runtime exec entry that mounts a private procfs (runc) keeps an Audit container from a live switch to Strict until it restarts: %v", sharedFsmountSettleProgram, err)
+			gc.SetVar(operators.NativeOmitProgramsKey, []string{sharedFsmountSettleProgram})
+		}
 		if node != nil && node.config.RecoveryDevelopment {
 			gc.SetVar(operators.NativeRecoveryTestRunKey, true)
 		}
@@ -619,6 +638,12 @@ func validateSharedProductManifest(resources *operators.NativeResources) error {
 	// together) adds its map and command to the generated manifest; a
 	// manifest that already lists them is unchanged by the union.
 	wantMaps, wantPrograms := sharedProductManifestMaps, sharedProductManifestPrograms
+	// An optional program may have been omitted on this kernel.
+	wantPrograms = slices.DeleteFunc(slices.Clone(wantPrograms), func(name string) bool {
+		_, optional := sharedCandidateOptionalSet[name]
+		_, loaded := resources.Programs[name]
+		return optional && !loaded
+	})
 	if _, ok := resources.Programs[sharedClassChangeCensusCommand]; ok {
 		wantMaps = sharedSortedUnion(wantMaps, sharedClassChangeMaps)
 		wantPrograms = sharedSortedUnion(wantPrograms, sharedClassChangePrograms)
@@ -1187,6 +1212,11 @@ func (n *NodeEnforcer) startLiveCandidate(gc operators.GadgetContext, admitted *
 		return fmt.Errorf("shared candidate was not admitted")
 	}
 	want := len(sharedCandidateAttachSet) + len(sharedCandidateProbeSet)
+	for name := range sharedCandidateOptionalSet {
+		if _, ok := admitted.Programs[name]; ok {
+			want++
+		}
+	}
 	receipts := make(map[string]*operators.NativeAttachment, want)
 	for name := range admitted.Programs {
 		value, _ := gc.GetVar(operators.NativeAttachmentPrefix + name)

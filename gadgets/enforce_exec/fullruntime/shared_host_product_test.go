@@ -90,6 +90,21 @@ func TestSharedProductAdmissionExactManifest(t *testing.T) {
 			}
 		})
 	}
+	// The optional settle program may be absent (omitted on this kernel), but
+	// never disabled or on another hook.
+	programs := sharedProductManifestPrograms
+	t.Cleanup(func() { sharedProductManifestPrograms = programs })
+	sharedProductManifestPrograms = sharedSortedUnion(programs, []string{sharedFsmountSettleProgram})
+	for target, ok := range map[string]bool{"mount_too_revealing": true, "": true, sharedProgramDisabled: false, "do_mount": false} {
+		r := sharedProductExactManifest()
+		delete(r.Programs, sharedFsmountSettleProgram)
+		if target != "" {
+			r.Programs[sharedFsmountSettleProgram] = operators.NativeProgramResource{Type: uint32(ebpf.Tracing), Target: target}
+		}
+		if err := newSharedProductNode(t).admitSharedResources(r); (err == nil) != ok {
+			t.Errorf("settle program target %q: %v, want admitted %v", target, err, ok)
+		}
+	}
 	// The same exact manifest is refused by a product node in a
 	// qualification build (mutual exclusion).
 	n := newSharedProductNode(t)

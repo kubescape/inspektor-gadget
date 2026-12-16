@@ -32,6 +32,19 @@ func recordNativeProgramDigest(gc operators.GadgetContext, program []byte) {
 	gc.SetVar(operators.NativeProgramDigestKey, hex.EncodeToString(sum[:]))
 }
 
+// omitNativePrograms removes the programs the native owner declared optional
+// and unavailable on this kernel (operators.NativeOmitProgramsKey).
+func (i *ebpfInstance) omitNativePrograms(gc operators.GadgetContext) {
+	if owner, _ := gc.GetVar(operators.NativeOwnerRequiredKey); owner != true {
+		return
+	}
+	value, _ := gc.GetVar(operators.NativeOmitProgramsKey)
+	names, _ := value.([]string)
+	for _, name := range names {
+		delete(i.collectionSpec.Programs, name)
+	}
+}
+
 func (i *ebpfInstance) publishNativeResources(gc operators.GadgetContext) {
 	if _, exists := gc.GetVar(operators.NativeResourcesKey); exists {
 		// Native ownership supports one collection only. Keep this invalidation

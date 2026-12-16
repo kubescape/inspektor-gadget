@@ -711,7 +711,9 @@ and without the high bit.
   ([Scope, runtime helpers and operator consent](#scope-runtime-helpers-and-operator-consent)).
 - **Programs.** Seven `rb_*` programs are in the pinned attach set
   (`sharedCandidateAttachSet`, 16 trampoline links in all, with the
-  `proc_ns_file` fexit of the K3 setns target). The barrier's
+  `proc_ns_file` fexit of the K3 setns target; one more where the kernel has
+  it, the optional `mount_too_revealing` fentry, `sharedCandidateOptionalSet`).
+  The barrier's
   `task_alloc` body runs inline in `opaque_real_owner_child_source_candidate`,
   right after the previous verdict check and before the birth claim: a
   denied clone takes no birth claim, TASK or WORK (only the D1 witness mark,
@@ -738,7 +740,11 @@ and without the high bit.
   `bool proc_ns_file(const struct file *)` (`KernelCheckTraceTarget`): the
   product object cannot load there, and the gate says why before any load.
   It is a function of `fs/nsfs.c`, present on AL2023 6.1, 6.12 and 6.18
-  for x86_64 and aarch64. After start,
+  for x86_64 and aarch64. `mount_too_revealing` is not part of the gate: before
+  the load the agent checks its BTF prototype and the fields the program
+  reads, and attaches an empty fentry to it (`sharedFsmountSettleAvailable`); on failure it logs a warning and starts
+  without `real_owner_fsmount_settle` (`operators.NativeOmitProgramsKey`).
+  After start,
   each `rb_*` link is an attach receipt, checked on every `Ready`, and the
   ftrace and livepatch re-read at every `Ready` covers the barrier too.
   The start check adds preconditions to a product node: the agent needs
@@ -1464,7 +1470,27 @@ User-approved G025 capacity thresholds:
       container's), into a user namespace, through a pidfd, or of a kind
       that is not known stays sticky. The switch
       is refused while such a task lives and allowed after the last one
-      exits. Every other root barrier operation (mount, unshare, a
+      exits.
+      The private procfs of an exec entry is live history too. runc mounts
+      one in the container's PID namespace before it starts the command
+      (`fsopen`, `fsconfig`, `fsmount` of a procfs with `subset=pid`). For an
+      untracked task `fsopen` and `fsconfig(FSCONFIG_CMD_CREATE)` mount
+      nothing and move the sequence. `fsmount` moves both the sequence and
+      sticky and leaves a one-use mark of the task
+      (`real_owner_fsmount_marks`: route slot and incarnation). `fsmount` then
+      calls `mount_too_revealing(sb, flags)` with the superblock it is about
+      to mount; the fentry `real_owner_fsmount_settle` takes the mark and, under
+      the route lock and only in the same incarnation, takes that one sticky
+      count back if the superblock is a procfs with `subset=pid` of a PID
+      namespace other than the host's. Such a mount shows the tasks of the
+      container's own PID namespace and no sysctl or sysrq file. A whole
+      procfs, a procfs of the host's PID namespace, any other filesystem,
+      every other `fsconfig` command (after `fsmount` the same context can
+      reconfigure the mounted superblock) and `move_mount` stay sticky. So
+      does every `fsmount` where the program does not run: the function is
+      missing, inlined or has another prototype, or the run was skipped as a
+      recursion on its CPU.
+      Every other root barrier operation (mount, unshare, a
       namespace clone, chroot, pivot_root, a new user namespace) and every
       event of a tracked task stays sticky. `TestK3ExitTable` pins each row's code and checks that this
       table names it.
@@ -1513,7 +1539,7 @@ User-approved G025 capacity thresholds:
       | `fork: source refusal` | birth admission fault, terminal fault, ENTRY, failed prepare, failed birth receipt or park | birth |
       | `fork: missing target` | the source's tail call missed | birth |
       | `fork: target failure` | the target constructed no TASK | birth |
-      | `root barrier` | chroot, pivot_root, user namespace, namespace clone, unshare or setns, mount operations | sticky where the class is read (`real_owner_root_barrier_coverage`), the sequence for a setns by an untracked task into the route's own mount namespace, or with nstype 0 into one that is neither a mount nor a user namespace (`se_k3_setns_own_locked`); a Strict route is covered and denies |
+      | `root barrier` | chroot, pivot_root, user namespace, namespace clone, unshare or setns, mount operations | sticky where the class is read (`real_owner_root_barrier_coverage`), the sequence for a setns by an untracked task into the route's own mount namespace, or with nstype 0 into one that is neither a mount nor a user namespace (`se_k3_setns_own_locked`), or for its `fsopen`, `fsconfig(FSCONFIG_CMD_CREATE)` and settled private procfs `fsmount` (`se_k3_settle_locked`); a Strict route is covered and denies |
       | `mapping gate` | an executable mapping the gate denies | `em_k3_would_deny`: re-check, sticky; a Strict re-check denies (`se_k3_refuse_class`); a final pass never judges again (the Audit class decides), and both hook exits clamp a positive value to 0, because AL2023 6.12's verifier refuses an LSM exit of 1 that 6.18 proves unreachable |
 
       A terminal that fails before its commit keeps its receipt: the retry
@@ -2213,7 +2239,7 @@ link).
   `pkg/operators/ebpf/nativeattach`: in a fixed order (`nativeattach.Rank`:
   task_free first (the release and the exec capsule's death retire), then the
   `sched_process_exit` tp_btf, task_alloc, the `proc_ns_file`
-  fexit (the K3 setns target, before the root barrier), movement/cgroup/other hooks, then
+  fexit and the `mount_too_revealing` fentry (K3, before the root barrier), movement/cgroup/other hooks, then
   decision hooks: bprm_execve fexit, fentry, creds_for_exec,
   bprm_check_security), all-or-nothing. Stop closes the links in exact
   reverse, so every "attached before" also holds as "detached after": the

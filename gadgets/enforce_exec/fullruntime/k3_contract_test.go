@@ -25,7 +25,7 @@ func TestK3Contract(t *testing.T) {
 	scenarios := []string{
 		"recheck", "admission-entry", "admission-fault-tracked",
 		"admission-fault-untracked", "admission-fault-fallback", "admission-fault-flip", "admission-fault-frozen", "exec-fault-moved",
-		"mapping-gate-publish-between", "mapping-gate-fault", "unevaluated-birth", "untracked-event", "setns-own", "setns-kind", "ns-stash", "commit-check",
+		"mapping-gate-publish-between", "mapping-gate-fault", "unevaluated-birth", "untracked-event", "setns-own", "setns-kind", "ns-stash", "fsmount-settle", "commit-check",
 	}
 	for _, optimization := range []string{"-O0", "-O2"} {
 		t.Run(optimization, func(t *testing.T) {
@@ -165,8 +165,18 @@ func TestK3ExitTable(t *testing.T) {
 	// operation; every other operation and every tracked task is sticky.
 	k3h := read("../full/shared_k3.h")
 	rootBarrier := []pin{
-		{verdict, "int untracked = setns && !bpf_map_lookup_elem(&se_opaque_keys, &key);\n\t__u64 target = untracked && setns == 2 ? REAL_OWNER_SETNS_TARGET() : 0;\n\tint coverage = 0;\n\tbpf_spin_lock(&a->lock);", 1},
-		{verdict, "se_k3_untracked_locked(\n\t\t\tk3, untracked && se_k3_setns_own_locked(\n\t\t\t\t\t\t k3, a->incarnation,\n\t\t\t\t\t\t target >> 32, (__u32)target));", 1},
+		{verdict, "int untracked = how && !bpf_map_lookup_elem(&se_opaque_keys, &key);\n\t__u64 target = untracked && how == REAL_OWNER_HOW_SETNS_TARGET ?\n REAL_OWNER_SETNS_TARGET() :\n 0;\n\tint coverage = 0, mark = 0;\n\tbpf_spin_lock(&a->lock);", 1},
+		{verdict, "else if (untracked && how == REAL_OWNER_HOW_FSMOUNT)\n mark = se_k3_fsmount_locked(k3);\n else", 1},
+		{verdict, "se_k3_untracked_locked(\n\t\t\tk3, untracked && (how == REAL_OWNER_HOW_LIVE ||\n se_k3_setns_own_locked(\n k3, a->incarnation,\n target >> 32, (__u32)target)));", 1},
+		// The new mount API of a runtime exec entry: every command that is
+		// not named is sticky, a mark is cleared before every fsmount, and
+		// the settle hook takes a count back only for a procfs with
+		// subset=pid of a PID namespace that is not the host's.
+		{verdict, "if (how == REAL_OWNER_HOW_FSMOUNT)\n\t\tREAL_OWNER_FSMOUNT_MARK(0, 0);\n\t__u64 cgroup = bpf_get_current_cgroup_id();", 1},
+		{verdict, "if (op != ROOT_BARRIER_NEW_MOUNT)\n return REAL_OWNER_HOW_STICKY;\n switch (root_barrier_syscall_nr()) {\n case 430: // fsopen\n return REAL_OWNER_HOW_LIVE;\n case 431: // fsconfig, FSCONFIG_CMD_CREATE\n return (__u32)root_barrier_syscall_arg(1) == 6 ?\n REAL_OWNER_HOW_LIVE :\n REAL_OWNER_HOW_STICKY;\n case 432: // fsmount\n return REAL_OWNER_HOW_FSMOUNT;\n }\n return REAL_OWNER_HOW_STICKY;", 1},
+		{verdict, "__u64 mark = se_k3_ns_target(v, faults);\n v->kind = 0;\n v->inum = 0;", 1},
+		{verdict, "root_barrier_compat() ||\n root_barrier_syscall_nr() != 432 ||\n BPF_CORE_READ(sb, s_magic) != 0x9fa0) /* PROC_SUPER_MAGIC */\n return 0;", 1},
+		{verdict, "BPF_CORE_READ(info, pidonly) != SE_SETTLE_PIDONLY_ON ||\n !BPF_CORE_READ(info, pid_ns, level)) /* the host's, or unread */\n return 0;", 1},
 		// The target is the namespace of the file setns holds, noted by
 		// proc_ns_file's fexit on every call (no syscall filter: a compat
 		// setns overwrites it too), read only under the fault count it
@@ -178,7 +188,8 @@ func TestK3ExitTable(t *testing.T) {
 		{k3h, "\tif (!v || v->faults != se_k3_ns_faults(faults))\n\t\treturn 0;\n\treturn (__u64)v->kind << 32 | v->inum;", 1},
 		{verdict, "0x6e736673", 0},
 		{verdict, "count.counter", 0},
-		{verdict, "#define ROOT_BARRIER_COVERED(task)                                      \\\n\treal_owner_root_barrier_coverage(op != ROOT_BARRIER_SETNS ? 0 : \\\n\t\t\t\t\t !arg || arg == 0x20000\t  ? 2 : \\\n\t\t\t\t\t\t\t\t    1)", 1},
+		{verdict, "#define ROOT_BARRIER_COVERED(task) \\\n\treal_owner_root_barrier_coverage(real_owner_barrier_how(op, arg))", 1},
+		{verdict, "if (op == ROOT_BARRIER_SETNS)\n return !arg || arg == ROOT_BARRIER_CLONE_NEWNS ?\n REAL_OWNER_HOW_SETNS_TARGET :\n REAL_OWNER_HOW_SETNS;", 1},
 		{barrier, "root_barrier_judge(void *ctx, enum root_barrier_op op, __u64 arg)\n{\n\t// A prefixed name: the predicate expands here, in this scope. 64 bits,\n\t// so that a wide value is a fault and not truncated to \"not covered\".\n\t__u64 root_barrier_coverage_value =\n\t\tROOT_BARRIER_COVERED(bpf_get_current_task_btf());", 1},
 		{barrier, "return root_barrier_judge(ctx, ROOT_BARRIER_SETNS,", 1},
 	}

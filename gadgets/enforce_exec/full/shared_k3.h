@@ -28,7 +28,10 @@
  *                   the incarnation (the container's life). An
  *                   unevaluated birth, or a root barrier setns into the
  *                   route's own mount namespace, by an untracked task moves
- *                   the sequence instead (se_k3_untracked_locked).
+ *                   the sequence instead (se_k3_untracked_locked); so do its
+ *                   fsopen, its fsconfig(CMD_CREATE) and an fsmount of a
+ *                   private procfs with subset=pid, whose one count the
+ *                   settle hook takes back (se_k3_settle_locked).
  *   mntns           the inum of the route init's mount namespace (the
  *                   first publication's init_mntns, which the adoption
  *                   verifies); stamped with the incarnation. */
@@ -87,6 +90,30 @@ se_k3_untracked_locked(struct se_k3_route *k, int untracked)
 		se_k3_taint_locked(k);
 	else
 		se_k3_sticky_locked(k);
+}
+
+/* An untracked task's fsmount under Audit, route lock held: 1 when it was
+ * counted. Both counters move: the mount is sticky until the settle hook
+ * has seen what it mounts (se_k3_settle_locked), and the sequence refuses a
+ * commit whose census ran before the settle. */
+static __attribute__((always_inline)) inline int
+se_k3_fsmount_locked(struct se_k3_route *k)
+{
+	if (!k)
+		return 0;
+	k->taint_sequence++;
+	k->sticky++;
+	return 1;
+}
+/* The settle hook, route lock held: takes back the one sticky count of the
+ * fsmount it runs in (the caller proved the mark is this call's and the
+ * mount is the runtime's private procfs). Never below zero and never on a
+ * cell of another incarnation. */
+static __attribute__((always_inline)) inline void
+se_k3_settle_locked(struct se_k3_route *k, __u32 incarnation)
+{
+	if (k && incarnation && k->incarnation == incarnation && k->sticky)
+		k->sticky--;
 }
 
 /* A root barrier setns by an untracked task, route lock held: 1 when it is

@@ -343,6 +343,11 @@ func TestSharedCandidateMergedMetadataObjects(t *testing.T) {
 		if fmt.Sprint(commands) != fmt.Sprint(pinned) {
 			t.Errorf("%s: enabled commands %v, pinned %v", path, commands, pinned)
 		}
+		for name, target := range sharedCandidateOptionalSet {
+			if trampolines[name] == target {
+				delete(trampolines, name)
+			}
+		}
 		if fmt.Sprint(trampolines) != fmt.Sprint(sharedCandidateAttachSet) {
 			t.Errorf("%s: enabled trampolines %v, pinned %v", path, trampolines, sharedCandidateAttachSet)
 		}

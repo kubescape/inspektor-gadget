@@ -2907,13 +2907,43 @@ static __attribute__((noinline)) __u64 real_owner_setns_target(void)
 	return faults ? se_k3_ns_target(v, faults) : 0;
 }
 #define REAL_OWNER_SETNS_TARGET() real_owner_setns_target()
+/* K3: the fsmount whose sticky count real_owner_fsmount_settle may take
+ * back: kind is the route slot + 1, inum its incarnation (se_k3_ns_note,
+ * with the setns stash's fault count). Every fsmount the barrier judges
+ * clears it first, so a mark is always this call's. */
+struct {
+	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, int);
+	__type(value, struct se_k3_ns_stash);
+} real_owner_fsmount_marks SEC(".maps");
+static __attribute__((noinline)) int real_owner_fsmount_mark(__u32 slot1,
+							     __u32 incarnation)
+{
+	__u64 *faults = real_owner_ns_fault_count();
+	struct se_k3_ns_stash *v = bpf_task_storage_get(
+		&real_owner_fsmount_marks, bpf_get_current_task_btf(), 0,
+		BPF_LOCAL_STORAGE_GET_F_CREATE);
+	if (faults)
+		se_k3_ns_note(v, faults, slot1, incarnation);
+	return 0;
+}
+#define REAL_OWNER_FSMOUNT_MARK(slot1, incarnation) \
+	real_owner_fsmount_mark(slot1, incarnation)
 #else
+#define REAL_OWNER_FSMOUNT_MARK(slot1, incarnation) ((void)0)
 #define REAL_OWNER_SETNS_TARGET() 0
 #endif
-/* setns: 0 for another operation, 1 for a setns, 2 for a setns with
- * nstype 0 or CLONE_NEWNS (the only ones that read the target). */
-static __attribute__((noinline)) int real_owner_root_barrier_coverage(int setns)
+/* How an untracked task's operation counts under Audit (K3). */
+#define REAL_OWNER_HOW_STICKY 0
+#define REAL_OWNER_HOW_SETNS 1 /* names a type the target is not read for */
+#define REAL_OWNER_HOW_SETNS_TARGET 2 /* nstype 0 or CLONE_NEWNS */
+#define REAL_OWNER_HOW_LIVE 3 /* fsopen, fsconfig(CMD_CREATE): no mount */
+#define REAL_OWNER_HOW_FSMOUNT 4
+static __attribute__((noinline)) int real_owner_root_barrier_coverage(int how)
 {
+	if (how == REAL_OWNER_HOW_FSMOUNT)
+		REAL_OWNER_FSMOUNT_MARK(0, 0);
 	__u64 cgroup = bpf_get_current_cgroup_id();
 	if (!cgroup)
 		return 0; /* ROOT_BARRIER_TASK_NOT_COVERED */
@@ -2933,9 +2963,11 @@ static __attribute__((noinline)) int real_owner_root_barrier_coverage(int setns)
 	/* K3: looked up before the lock (never under it). */
 	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
 	__u64 key = (__u64)bpf_get_current_task_btf();
-	int untracked = setns && !bpf_map_lookup_elem(&se_opaque_keys, &key);
-	__u64 target = untracked && setns == 2 ? REAL_OWNER_SETNS_TARGET() : 0;
-	int coverage = 0;
+	int untracked = how && !bpf_map_lookup_elem(&se_opaque_keys, &key);
+	__u64 target = untracked && how == REAL_OWNER_HOW_SETNS_TARGET ?
+			       REAL_OWNER_SETNS_TARGET() :
+			       0;
+	int coverage = 0, mark = 0;
 	bpf_spin_lock(&a->lock);
 	if ((__u32)loc != a->payload_slot ||
 	    (__u32)(loc >> 32) != a->incarnation || !a->incarnation ||
@@ -2945,6 +2977,8 @@ static __attribute__((noinline)) int real_owner_root_barrier_coverage(int setns)
 		coverage = 1; /* ROOT_BARRIER_TASK_COVERED */
 	else if (a->execution_class != 1)
 		coverage = 2;
+	else if (untracked && how == REAL_OWNER_HOW_FSMOUNT)
+		mark = se_k3_fsmount_locked(k3);
 	else
 		/* Live mode switch K3: the barrier judges only an operation it
 		 * would deny, so an Audit route here is a root or mount
@@ -2953,24 +2987,100 @@ static __attribute__((noinline)) int real_owner_root_barrier_coverage(int setns)
 		 * route's own mount namespace, or with nstype 0 into a
 		 * namespace that is neither a mount nor a user one. */
 		se_k3_untracked_locked(
-			k3, untracked && se_k3_setns_own_locked(
-						 k3, a->incarnation,
-						 target >> 32, (__u32)target));
+			k3, untracked && (how == REAL_OWNER_HOW_LIVE ||
+					  se_k3_setns_own_locked(
+						  k3, a->incarnation,
+						  target >> 32, (__u32)target)));
 	bpf_spin_unlock(&a->lock);
+	if (mark)
+		REAL_OWNER_FSMOUNT_MARK(slot + 1, (__u32)(loc >> 32));
 	return coverage;
 }
 /* Expanded only in root_barrier_judge, whose parameters `op` and `arg` name
- * the operation and, for a setns, its nstype (TestK3SourcePins pins both;
- * 0x20000 is CLONE_NEWNS). */
-#define ROOT_BARRIER_COVERED(task)                                      \
-	real_owner_root_barrier_coverage(op != ROOT_BARRIER_SETNS ? 0 : \
-					 !arg || arg == 0x20000	  ? 2 : \
-								    1)
+ * the operation and, for a setns, its nstype (TestK3SourcePins pins both). */
+static __always_inline int real_owner_barrier_how(__u32 op, __u64 arg);
+#define ROOT_BARRIER_COVERED(task) \
+	real_owner_root_barrier_coverage(real_owner_barrier_how(op, arg))
 /* The task_alloc body runs inline in
  * opaque_real_owner_child_source_candidate, before the product allocates
  * any state for the child. */
 #define ROOT_BARRIER_NO_TASK_ALLOC_PROGRAM
 #include "../../../common/root_barrier.h"
+/* fsconfig: only FSCONFIG_CMD_CREATE. A successful fsmount leaves its fs fd
+ * ready for FSCONFIG_CMD_RECONFIGURE (no fspick needed), which could turn
+ * the mounted subset=pid procfs into a whole one: sticky. */
+static __always_inline int real_owner_barrier_how(__u32 op, __u64 arg)
+{
+	if (op == ROOT_BARRIER_SETNS)
+		return !arg || arg == ROOT_BARRIER_CLONE_NEWNS ?
+			       REAL_OWNER_HOW_SETNS_TARGET :
+			       REAL_OWNER_HOW_SETNS;
+	if (op != ROOT_BARRIER_NEW_MOUNT)
+		return REAL_OWNER_HOW_STICKY;
+	switch (root_barrier_syscall_nr()) {
+	case 430: // fsopen
+		return REAL_OWNER_HOW_LIVE;
+	case 431: // fsconfig, FSCONFIG_CMD_CREATE
+		return (__u32)root_barrier_syscall_arg(1) == 6 ?
+			       REAL_OWNER_HOW_LIVE :
+			       REAL_OWNER_HOW_STICKY;
+	case 432: // fsmount
+		return REAL_OWNER_HOW_FSMOUNT;
+	}
+	return REAL_OWNER_HOW_STICKY;
+}
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* The private procfs of a runtime exec entry (runc's subset=pid mount). An
+ * fsmount by an untracked task was counted sticky at its capability check
+ * (se_k3_fsmount_locked). fsmount then calls mount_too_revealing(sb, flags)
+ * with the superblock it is about to mount, before the mount exists: the
+ * count is taken back here only if that is a procfs with subset=pid, whose
+ * PID namespace is not the host's. Whole procfs (writable sysctl and
+ * sysrq-trigger), a procfs of the host and every other filesystem stay
+ * sticky. So does everything when this program does not run: it is missing
+ * on this kernel (optional: sharedFsmountSettleProgram), inlined, or skipped
+ * on a same-CPU recursion. The mark is consumed on every run. */
+/* An enum, as in the kernel: CO-RE does not match an int field to one. */
+enum proc_pidonly___se_settle { SE_SETTLE_PIDONLY_ON = 1 };
+struct proc_fs_info___se_settle {
+	struct pid_namespace *pid_ns;
+	enum proc_pidonly___se_settle pidonly;
+} __attribute__((preserve_access_index));
+SEC("fentry/mount_too_revealing")
+int BPF_PROG(real_owner_fsmount_settle, const struct super_block *sb)
+{
+	__u64 *faults = real_owner_ns_fault_count();
+	struct se_k3_ns_stash *v =
+		bpf_task_storage_get(&real_owner_fsmount_marks,
+				     bpf_get_current_task_btf(), 0, 0);
+	if (!v || !faults)
+		return 0;
+	__u64 mark = se_k3_ns_target(v, faults);
+	v->kind = 0;
+	v->inum = 0;
+	__u32 slot = (__u32)(mark >> 32) - 1;
+	if (!mark || slot >= SE_ROUTE_CAPACITY || root_barrier_compat() ||
+	    root_barrier_syscall_nr() != 432 ||
+	    BPF_CORE_READ(sb, s_magic) != 0x9fa0) /* PROC_SUPER_MAGIC */
+		return 0;
+	struct proc_fs_info___se_settle *info = NULL;
+	if (BPF_CORE_READ_INTO(&info, sb, s_fs_info) || !info)
+		return 0;
+	if (!bpf_core_field_exists(info->pidonly) ||
+	    !bpf_core_field_exists(info->pid_ns) ||
+	    BPF_CORE_READ(info, pidonly) != SE_SETTLE_PIDONLY_ON ||
+	    !BPF_CORE_READ(info, pid_ns, level)) /* the host's, or unread */
+		return 0;
+	struct se_route_anchor *a = se_opaque_real_route_anchor(&slot);
+	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
+	if (!a)
+		return 0;
+	bpf_spin_lock(&a->lock);
+	se_k3_settle_locked(k3, (__u32)mark);
+	bpf_spin_unlock(&a->lock);
+	return 0;
+}
+#endif
 /* The barrier's task_alloc body, off the source program's frame: inline,
  * its locals would push that program's combined stack past 512 bytes.
  * Returns nonzero when the barrier denies the clone. */

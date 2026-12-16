@@ -144,8 +144,12 @@ func TestSharedNodeM2Attached(t *testing.T) {
 		}
 	}()
 	receipts := node.host.live.receipts
-	if len(receipts) != 21 { // S1: 6 BPF LSM links + 5 tracepoint links (+ the sched_process_fork witness, the two sys_exit programs merged into one), the 7 root barrier links, the 2 mapping gate links and the 2 mntns_install links (K3 setns target)
-		t.Fatalf("receipts %d, want 16 trampoline + 5 probe links", len(receipts))
+	trampolines := 16
+	if sharedFsmountSettleAvailable() == nil {
+		trampolines++ // the optional mount_too_revealing fentry
+	}
+	if len(receipts) != trampolines+5 { // S1: 6 BPF LSM links + 5 tracepoint links (+ the sched_process_fork witness, the two sys_exit programs merged into one), the 7 root barrier links, the 2 mapping gate links and the 2 mntns_install links (K3 setns target)
+		t.Fatalf("receipts %d, want %d trampoline + 5 probe links", len(receipts), trampolines)
 	}
 	// The capsule's death retire (lsm/task_free) attaches before the capsule
 	// terminal, so no capsule exists without its retire.
@@ -170,6 +174,9 @@ func TestSharedNodeM2Attached(t *testing.T) {
 	var expected []nativeattach.Expected
 	for name, r := range receipts {
 		target := sharedCandidateAttachSet[name]
+		if target == "" {
+			target = sharedCandidateOptionalSet[name]
+		}
 		if target == "" {
 			target = sharedCandidateProbeSet[name]
 		}
