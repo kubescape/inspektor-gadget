@@ -374,8 +374,8 @@ func TestEnrichNestedMntns(t *testing.T) {
 }
 
 // TestEnrichNestedMntnsRemovedContainer: a removed container stays in the
-// cache for late events, and holds its mount namespace until it leaves the
-// cache. The late events of its nested containers are enriched like its own.
+// cache for late events. The late events of its nested containers are
+// enriched like its own.
 func TestEnrichNestedMntnsRemovedContainer(t *testing.T) {
 	cc := newNestedTestCollection(t)
 	cc.cachedContainers = &sync.Map{}

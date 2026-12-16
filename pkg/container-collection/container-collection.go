@@ -202,6 +202,10 @@ func (cc *ContainerCollection) removeContainer(id string, container *Container) 
 			// a cache whose cleanup goroutine has stopped.
 			container.close()
 		} else {
+			// The cache only needs the container's metadata. Keeping its mount
+			// namespace alive would keep its volumes mounted after the
+			// container is gone.
+			container.releaseMntNs()
 			container.deletionTimestamp = time.Now()
 			cc.cachedContainers.Store(id, container)
 		}
@@ -358,8 +362,8 @@ func (cc *ContainerCollection) LookupContainerByMntns(mntnsid uint64) *Container
 // not run.
 //
 // A container that was removed is still found while it is kept for late
-// events (WithTracerCollection): it holds its mount namespace until then, so
-// the id cannot belong to another container yet.
+// events (WithTracerCollection). It no longer holds its mount namespace then,
+// so the id can be reused; a live container that has it is found first.
 //
 // It is kept apart from LookupContainerByMntns, whose callers act on the
 // container that owns the namespace.

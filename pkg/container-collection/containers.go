@@ -72,6 +72,8 @@ type Container struct {
 	// kernel doesn't reuse the inode id before we get rid of this container. This logic avoids
 	// a race condition when the ns inode id is reused by a new container and we erroneously
 	// pick events from it or enrich data using it.
+	// The mount namespace reference is released as soon as the container is removed (see
+	// releaseMntNs), the net namespace one when the container leaves the cache.
 	// These are only used when cachedContainers are enabled through WithTracerCollection().
 	mntNsFd int
 	netNsFd int
@@ -115,16 +117,41 @@ func NewSettledContainerForTest() *Container {
 
 // close releases any resources (like  file descriptors) the container is using.
 func (c *Container) close() {
-	// we run this in a goroutine to avoid blocking the caller as it can happen
-	// if the container has an NFS mount
+	closeFds(takeFd(&c.mntNsFd), takeFd(&c.netNsFd))
+}
+
+// releaseMntNs closes the reference to the container's mount namespace.
+//
+// It is called when the container is removed, before it is kept in the cache
+// for late events. A mount namespace keeps all of its mounts alive, the
+// container's volumes included, for as long as anything references it. Once
+// the container's processes are gone, this reference would be the last one:
+// kubelet and the CSI driver would unmount and detach a volume whose
+// filesystem is still mounted here, and the writes it still had to flush would
+// be lost when the reference is finally closed.
+//
+// Enriching late events only needs the mount namespace id, which the container
+// keeps. Lookups prefer live containers, so once the id is reused by a new
+// container, its events are enriched with the new container.
+func (c *Container) releaseMntNs() {
+	closeFds(takeFd(&c.mntNsFd))
+}
+
+// takeFd returns the file descriptor in fd and clears it, so that it is closed once.
+func takeFd(fd *int) int {
+	v := *fd
+	*fd = 0
+	return v
+}
+
+// closeFds closes the non-zero file descriptors in a goroutine, to avoid
+// blocking the caller as it can happen if the container has an NFS mount.
+func closeFds(fds ...int) {
 	go func() {
-		if c.mntNsFd != 0 {
-			unix.Close(c.mntNsFd)
-			c.mntNsFd = 0
-		}
-		if c.netNsFd != 0 {
-			unix.Close(c.netNsFd)
-			c.netNsFd = 0
+		for _, fd := range fds {
+			if fd != 0 {
+				unix.Close(fd)
+			}
 		}
 	}()
 }
