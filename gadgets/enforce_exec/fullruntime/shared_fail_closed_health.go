@@ -48,8 +48,8 @@ const (
 	SharedFailClosedUnknown SharedFailClosedState = iota
 	SharedFailClosedHealthy
 	// SharedFailClosedDegraded: a fail-closed refusal (Strict) or an
-	// unevaluated child (Audit), or an ADMISSION fault, within the last
-	// FailClosedRateDegradedWindow.
+	// unevaluated child (Audit), an ADMISSION fault or an ADOPTION refusal,
+	// within the last FailClosedRateDegradedWindow.
 	SharedFailClosedDegraded
 	// SharedFailClosedNotReady: the rate exceeds
 	// FailClosedRateNotReadyThreshold over FailClosedRateNotReadyWindow.
@@ -79,7 +79,7 @@ var (
 // SharedFailClosedHealth is the fail-closed rate witness of the live node.
 type SharedFailClosedHealth struct {
 	State SharedFailClosedState
-	// Product: the 13-cell witness with opaque_real_attempts (a product
+	// Product: the 14-cell witness with opaque_real_attempts (a product
 	// publisher object). A legacy 11-cell witness has no denominator: its
 	// counts are reported and its State is Unknown.
 	Product bool
@@ -195,7 +195,8 @@ type sharedFailClosedSample struct {
 //   - Degraded: the FailClosedRateDegradedWindow verdict (threshold 0) is
 //     Degraded, i.e. a refusal, an unevaluated child, an ADMISSION fault or
 //     a root barrier fault (FailClosedRootBarrier, product objects) within
-//     60 s (ENTRY never degrades). It clears after a quiet window;
+//     60 s (ENTRY never degrades), or an ADOPTION refusal within them, which
+//     is never more than Degraded. It clears after a quiet window;
 //   - NotReady: the FailClosedRateNotReadyWindow verdict (0.1%) is Degraded;
 //   - Unknown, sticky until node teardown like sharedLiveCapsule's: an
 //     unreadable witness, a counter that moved backwards, or counts that
@@ -445,7 +446,7 @@ func (f *sharedLiveFailClosed) evaluate() {
 		f.last.State = SharedFailClosedUnknown
 	case h.Sustained.Degraded:
 		f.last.State = SharedFailClosedNotReady
-	case h.Recent.Degraded:
+	case h.Recent.Degraded, h.Recent.Adoption > 0:
 		f.last.State = SharedFailClosedDegraded
 	default:
 		f.last.State = SharedFailClosedHealthy
@@ -476,8 +477,8 @@ func (f *sharedLiveFailClosed) report() (SharedFailClosedHealth, error) {
 			100*max(v.Rate, v.AdmissionRate, v.BarrierRate, v.ExecMapRate), v.Total, v.Admission, v.Barrier, v.ExecMap, v.Failures, h.SustainedSpan.Round(time.Millisecond), 100*FailClosedRateNotReadyThreshold, ErrSharedFailClosedNotReady)
 	case SharedFailClosedDegraded:
 		v := h.Recent
-		return h, fmt.Errorf("shared candidate fail-closed refusals within %s (total=%d admission=%d barrier=%d execmap=%d, %v), node degraded: %w",
-			h.RecentSpan.Round(time.Millisecond), v.Total, v.Admission, v.Barrier, v.ExecMap, v.Failures, ErrSharedFailClosedDegraded)
+		return h, fmt.Errorf("shared candidate fail-closed refusals within %s (total=%d admission=%d adoption=%d barrier=%d execmap=%d, %v), node degraded: %w",
+			h.RecentSpan.Round(time.Millisecond), v.Total, v.Admission, v.Adoption, v.Barrier, v.ExecMap, v.Failures, ErrSharedFailClosedDegraded)
 	}
 	return h, fmt.Errorf("shared candidate legacy fail-closed witness has no attempts denominator (failures within %s: %d): %w",
 		h.RecentSpan.Round(time.Millisecond), h.Recent.Total, ErrSharedFailClosedUnknown)
@@ -506,7 +507,7 @@ func (f *sharedLiveFailClosed) stickyFault() error {
 
 // newLiveFailClosed builds the node's fail-closed witness poller (not yet
 // started): gated for a product object on its own product publisher, which
-// must carry the 13-cell witness; reported only for any other object that
+// must carry the 14-cell witness; reported only for any other object that
 // carries a witness; nil without one.
 func (n *NodeEnforcer) newLiveFailClosed(gc operators.GadgetContext, admitted *operators.NativeResources) (*sharedLiveFailClosed, error) {
 	cells, err := sharedFailClosedShape(admitted)

@@ -74,7 +74,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 				"\tif (kind == SE_COMMAND_RELEASE && s->claims)\n\t\treturn -1;\n#endif\n\ts->commands = 1;",
 		},
 		{"route marker fields", route, "finish requires to be 0. Both under the route lock. */\n" +
-			"\t__u32 adopting, adopting_faults;\n\t/* G019 gap 3: holders per snapshot record (se_route_rec). */\n" +
+			"\t__u32 adopting, adopting_faults;\n" +
+			"#define SE_ROUTE_ADOPTING 1 /* the adoption runs, or was refused otherwise */\n" +
+			"#define SE_ROUTE_ADOPTION_IDENTITY 2 /* refused: the tasks are not the init's */\n\t/* G019 gap 3: holders per snapshot record (se_route_rec). */\n" +
 			"\tstruct se_route_rec rec[2];\n#endif\n};"},
 		{
 			"marker only on the source-pinned route", route,
@@ -89,6 +91,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 				"\t/* Adoption in progress: no fork or exec of this cgroup is admitted, and\n" +
 				"\t * each attempt fails the adoption (saturating: it never wraps to 0). */\n" +
 				"\tif (a->adopting) {\n\t\tif (a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
+				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;\n" +
 				"\t\treturn a->execution_class == 1 ? SE_ROUTE_AUDIT_FAULT :\n\t\t\t\t\t\t SE_ROUTE_STRICT_FAULT;\n\t}\n#endif\n" +
 				"\tif (c->owned || a->reserved",
 		},
@@ -96,9 +99,19 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"source claim faults while adopting", route,
 			"\t * pins); a pinned claim during adoption is a fault all the same. */\n" +
 				"\tif (a->adopting) {\n\t\tif (a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
+				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;\n" +
 				"\t\treturn frozen_class == 1 ? SE_ROUTE_AUDIT_FAULT :\n\t\t\t\t\t   SE_ROUTE_STRICT_FAULT;\n\t}\n#endif\n" +
 				"\tconst struct se_source_mode_token *t = &owner->token;",
 		},
+		// SUB-10760: only a verify that saw the tasks (not the iterator's
+		// failure, not exiting tasks alone) marks the refusal AdoptionIdentity,
+		// and only on the route it verified.
+		{"identity refusal marks the route", product, "real_owner_adopt_fail(state);\n" +
+			"/* Not the iterator's own failure, nor only exiting tasks\n * (AdoptionThreadExited). */\n" +
+			"if (started && state->iterated &&\n !(state->bad && state->bad == state->exiting))\n" +
+			"real_owner_adopt_mark_identity(slot, r->cgroup);\n return OPAQUE_REAL_CMD_REFUSED;"},
+		{"identity mark", product, "if (route->phase == SE_ROUTE_ACTIVE &&\n route->adopting == SE_ROUTE_ADOPTING &&\n" +
+			"route->cgroup_identity == cgroup && route->payload_slot == slot)\n route->adopting = SE_ROUTE_ADOPTION_IDENTITY;"},
 		{
 			"product composition", verdict,
 			"#if defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE) && \\\n" +
@@ -254,7 +267,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	// attempts; non-product objects keep 11 classes and the old reader.
 	for _, pin := range []string{
 		"#define REAL_OWNER_RATE_WORK_RETRY 10\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-			"#define REAL_OWNER_RATE_ENTRY 11\n#define REAL_OWNER_RATE_ADMISSION 12\n#define REAL_OWNER_RATE_CLASSES 13\n#else\n#define REAL_OWNER_RATE_CLASSES 11\n#endif",
+			"#define REAL_OWNER_RATE_ENTRY 11\n#define REAL_OWNER_RATE_ADMISSION 12\n#define REAL_OWNER_RATE_ADOPTION 13\n#define REAL_OWNER_RATE_CLASSES 14\n#else\n#define REAL_OWNER_RATE_CLASSES 11\n#endif",
 		"SE_RATE_ATTEMPT(1);\n\tint good = 0;\n\tif (!terminal_fault && !pending_terminal) {\n" +
 			"\t\tgood = !SE_FC_EXEC_OPEN_PARENT_FAULT(key) &&\n\t\t       real_owner_child_open_parent(&owner) == SE_OL_OK;\n\t\tif (!good)\n\t\t\tSE_FAIL_CLOSED_RATE(\n" +
 			"\t\t\t\tbpf_map_lookup_elem(&se_opaque_keys, &key) ?\n\t\t\t\t\tREAL_OWNER_RATE_OPEN_PARENT :\n" +
@@ -312,7 +325,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		"if (admission != SE_ROUTE_OWNED) {\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
 			"/* G019 M4: every admission fault is a counted attempt and a\n\t\t * counted ADMISSION; Audit faults too (never silent). */\n" +
 			"if (admission == SE_ROUTE_STRICT_FAULT ||\n\t\t    admission == SE_ROUTE_AUDIT_FAULT ||\n\t\t    admission == SE_ROUTE_INVARIANT_FAULT) {\n" +
-			"\t\t\tSE_RATE_ATTEMPT(1);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n\t\t}\n#endif\n" +
+			"if (admission != SE_ROUTE_INVARIANT_FAULT &&\n se_route_claim_refused_adoption(&claim)) {\n" +
+			"SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);\n} else {\n" +
+			"\t\t\tSE_RATE_ATTEMPT(1);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n}\n\t\t}\n#endif\n" +
 			"\t\treturn admission == SE_ROUTE_STRICT_FAULT ||\n\t\t\t\t       admission == SE_ROUTE_INVARIANT_FAULT ?\n\t\t\t       1 :\n\t\t\t       0;\n\t}",
 	} {
 		if !strings.Contains(verdict, squashSpace(pin)) {
@@ -334,7 +349,8 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
 		"/* G019 M4: a fork admission fault (adopting, reserved,\n\t\t * saturated or invariant route) is a counted attempt and a\n\t\t * counted ADMISSION, Audit too; outside Total. */\n" +
 		"if (admission == SE_ROUTE_STRICT_FAULT ||\n\t\t    admission == SE_ROUTE_AUDIT_FAULT ||\n\t\t    admission == SE_ROUTE_INVARIANT_FAULT) {\n" +
-		"\t\t\tSE_RATE_ATTEMPT(0);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n\t\t}\n#endif\n" +
+		"if (se_route_claim_refused_adoption(&claim)) {\nSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);\n} else {\n" +
+		"\t\t\tSE_RATE_ATTEMPT(0);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n}\n\t\t}\n#endif\n" +
 		"\t\t*mode_out = admission == SE_ROUTE_STRICT_FAULT ||"; !strings.Contains(verdict, squashSpace(pin)) {
 		t.Errorf("fork ADMISSION pin missing: %q", pin)
 	}

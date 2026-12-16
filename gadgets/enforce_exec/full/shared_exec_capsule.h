@@ -678,6 +678,7 @@ se_cap_degrade(__u64 cgroup, struct se_route_claim *claim, __u32 *frozen_class)
 		se_cap_drop_claim(claim);
 		r = cls == 2 ? SE_ROUTE_STRICT_FAULT : SE_ROUTE_AUDIT_FAULT;
 	}
+	claim->reserved = 0; /* the capsule's fault, whatever the route */
 	*frozen_class = r == SE_ROUTE_AUDIT_FAULT  ? 1 :
 			r == SE_ROUTE_STRICT_FAULT ? 2 :
 						     0;
@@ -860,6 +861,7 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 		SE_CAP_STAT(SE_CAP_STAT_FAULT);
 		if (claim->owned)
 			se_cap_drop_claim(claim);
+		claim->reserved = 0; /* the capsule's fault */
 		return cls == 2 ? SE_ROUTE_STRICT_FAULT : SE_ROUTE_AUDIT_FAULT;
 	}
 	SE_CAP_STAT(SE_CAP_STAT_FROZEN);

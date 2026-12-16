@@ -137,6 +137,7 @@ func TestFailClosedRateLayoutMatchesWitness(t *testing.T) {
 		"WORK_RETRY":  FailClosedRateWorkRetry,
 		"ENTRY":       FailClosedRateEntry,
 		"ADMISSION":   FailClosedRateAdmission,
+		"ADOPTION":    FailClosedRateAdoption,
 		"CLASSES":     FailClosedRateCounters,
 	} {
 		define := fmt.Sprintf("#define REAL_OWNER_RATE_%s %d\n", name, index)
@@ -146,15 +147,16 @@ func TestFailClosedRateLayoutMatchesWitness(t *testing.T) {
 	}
 	if FailClosedRateWorkRetry != FailClosedRateClasses || FailClosedRateEntry != FailClosedRateClasses+1 ||
 		FailClosedRateAdmission != FailClosedRateClasses+2 ||
-		FailClosedRateCounters != FailClosedRateClasses+3 || FailClosedRateLegacyCounters != FailClosedRateClasses+1 {
+		FailClosedRateAdoption != FailClosedRateClasses+3 ||
+		FailClosedRateCounters != FailClosedRateClasses+4 || FailClosedRateLegacyCounters != FailClosedRateClasses+1 {
 		t.Fatalf("witness layout %d classes, retry %d, entry %d, counters %d/%d", FailClosedRateClasses, FailClosedRateWorkRetry,
 			FailClosedRateEntry, FailClosedRateCounters, FailClosedRateLegacyCounters)
 	}
-	// ENTRY, ADMISSION and the 13-cell witness exist only with the product publisher;
+	// ENTRY, ADMISSION, ADOPTION and the 14-cell witness exist only with the product publisher;
 	// other objects keep 11 cells. attempts has births [0] and execs [1].
 	squashed := squashSpace(source)
 	for _, want := range []string{
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n#define REAL_OWNER_RATE_ENTRY 11\n#define REAL_OWNER_RATE_ADMISSION 12\n#define REAL_OWNER_RATE_CLASSES 13\n#else\n#define REAL_OWNER_RATE_CLASSES 11\n#endif",
+		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n#define REAL_OWNER_RATE_ENTRY 11\n#define REAL_OWNER_RATE_ADMISSION 12\n#define REAL_OWNER_RATE_ADOPTION 13\n#define REAL_OWNER_RATE_CLASSES 14\n#else\n#define REAL_OWNER_RATE_CLASSES 11\n#endif",
 		"__uint(max_entries, 2); __uint(map_flags, BPF_F_RDONLY); __type(key, __u32); __type(value, __u64); } opaque_real_attempts SEC(\".maps\");",
 	} {
 		if !strings.Contains(squashed, squashSpace(want)) {
@@ -215,6 +217,28 @@ func TestFailClosedProductRate(t *testing.T) {
 	}
 	if _, err := FailClosedProductRate(onlyEntry, zero, [2]uint64{}, [2]uint64{1, 1}, 0); err == nil {
 		t.Error("entry moving backwards accepted")
+	}
+}
+
+// TestFailClosedProductRateAdoption: ADOPTION is reported, is no attempt and
+// in no rate, and a real fault beside it keeps its full rate.
+func TestFailClosedProductRateAdoption(t *testing.T) {
+	var zero, after [FailClosedRateCounters]uint64
+	after[FailClosedRateAdoption] = 9000
+	if v, err := FailClosedProductRate(zero, after, [2]uint64{}, [2]uint64{}, 0); err != nil || v.Adoption != 9000 || v.Degraded || v.Total != 0 || v.Admission != 0 {
+		t.Fatalf("ADOPTION with no attempt: %+v %v", v, err)
+	}
+	after[FailClosedRateAdmission] = 1
+	if v, err := FailClosedProductRate(zero, after, [2]uint64{}, [2]uint64{0, 500}, FailClosedRateNotReadyThreshold); err != nil || !v.Degraded || v.AdmissionRate != 0.002 {
+		t.Fatalf("ADMISSION beside ADOPTION: %+v %v", v, err)
+	}
+	if _, err := FailClosedProductRate(after, zero, [2]uint64{}, [2]uint64{0, 500}, 0); err == nil {
+		t.Fatal("counters moving backwards accepted")
+	}
+	back := zero
+	back[FailClosedRateAdoption] = 1
+	if _, err := FailClosedProductRate(back, zero, [2]uint64{}, [2]uint64{0, 500}, 0); err == nil {
+		t.Fatal("ADOPTION moving backwards accepted")
 	}
 }
 

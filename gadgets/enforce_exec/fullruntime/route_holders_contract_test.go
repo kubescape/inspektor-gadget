@@ -19,7 +19,8 @@ import (
 // source pin on the RETIRING record (pinned re-claim allowed, identity
 // re-claim refused), saturation, and the live mode switch's class-change
 // commit (K1: the flagless refusal, the drain per holder kind and its
-// backstops), at -O0 and -O2.
+// backstops), and the claims of a route whose adoption was refused, at -O0 and
+// -O2.
 func TestRouteHoldersContract(t *testing.T) {
 	cc, err := exec.LookPath("cc")
 	if err != nil {
@@ -29,7 +30,7 @@ func TestRouteHoldersContract(t *testing.T) {
 		"commit-while-held", "drop-and-third-revision", "reader-holds-retiring", "reused-record-refused", "source-pin-on-retiring", "saturation",
 		"class-change-flagless", "class-change-drained", "class-change-busy-early-claim",
 		"class-change-busy-source-pin", "class-change-busy-reader", "class-change-drain-backstops",
-		"class-change-verdict", "k3-sequence-moved", "k3-sticky", "k3-strict-to-audit-and-stale",
+		"class-change-verdict", "adoption-identity", "k3-sequence-moved", "k3-sticky", "k3-strict-to-audit-and-stale",
 	}
 	for _, optimization := range []string{"-O0", "-O2"} {
 		t.Run(optimization, func(t *testing.T) {

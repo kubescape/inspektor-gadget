@@ -637,7 +637,12 @@ static __always_inline void real_owner_storage_refused(__u32 index)
  * (design 13.20) counts ADMISSION too, against the birth attempt the source
  * already counted (one class per attempt: never also CONSTRUCT); a target
  * re-admission that is not a fault (UNSELECTED) stays CONSTRUCT [5].
- * Another LSM's earlier deny is not ours to count. */
+ * Another LSM's earlier deny is not ours to count.
+ * [13] ADOPTION (product publisher only), outside Total: a fork (source) or
+ * exec refused only because its route's adoption was refused as
+ * AdoptionIdentity (a container that outlived its agent). The verdict is the
+ * ADMISSION fault's; it is no engine fault and NOT counted as an attempt, so
+ * it neither raises the node's rate nor dilutes a real fault's. */
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_RATE_CANDIDATE
 #ifndef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
 #error "fail-closed rate witness requires the real-policy verdict candidate"
@@ -656,7 +661,8 @@ static __always_inline void real_owner_storage_refused(__u32 index)
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 #define REAL_OWNER_RATE_ENTRY 11
 #define REAL_OWNER_RATE_ADMISSION 12
-#define REAL_OWNER_RATE_CLASSES 13
+#define REAL_OWNER_RATE_ADOPTION 13
+#define REAL_OWNER_RATE_CLASSES 14
 #else
 #define REAL_OWNER_RATE_CLASSES 11
 #endif
@@ -4195,8 +4201,12 @@ real_owner_child_prepare_claimed(struct task_struct *child,
 		if (admission == SE_ROUTE_STRICT_FAULT ||
 		    admission == SE_ROUTE_AUDIT_FAULT ||
 		    admission == SE_ROUTE_INVARIANT_FAULT) {
-			SE_RATE_ATTEMPT(0);
-			SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);
+			if (se_route_claim_refused_adoption(&claim)) {
+				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);
+			} else {
+				SE_RATE_ATTEMPT(0);
+				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);
+			}
 		}
 #endif
 		*mode_out = admission == SE_ROUTE_STRICT_FAULT ||
@@ -8348,8 +8358,13 @@ real_owner_reader_begin_core(struct linux_binprm *bprm, int terminal_fault,
 		if (admission == SE_ROUTE_STRICT_FAULT ||
 		    admission == SE_ROUTE_AUDIT_FAULT ||
 		    admission == SE_ROUTE_INVARIANT_FAULT) {
-			SE_RATE_ATTEMPT(1);
-			SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);
+			if (admission != SE_ROUTE_INVARIANT_FAULT &&
+			    se_route_claim_refused_adoption(&claim)) {
+				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);
+			} else {
+				SE_RATE_ATTEMPT(1);
+				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);
+			}
 		}
 #endif
 		return admission == SE_ROUTE_STRICT_FAULT ||

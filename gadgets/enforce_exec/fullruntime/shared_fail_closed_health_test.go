@@ -168,6 +168,36 @@ func TestSharedFailClosedEntryAdmission(t *testing.T) {
 	requireFailClosedState(t, g, SharedFailClosedHealthy, "WorkRetry only")
 }
 
+// TestSharedFailClosedAdoption: a busy container whose adoption was refused
+// degrades the node and never makes it NotReady, also as the only thing that
+// runs (no attempt at all); a real ADMISSION fault beside it still does.
+func TestSharedFailClosedAdoption(t *testing.T) {
+	f, w := newSharedFailClosedTest(t, true, true)
+	orphan := func(w *sharedFailClosedFake) { w.rates[FailClosedRateAdoption] += 500 }
+	for end := w.clock().Add(2 * FailClosedRateNotReadyWindow); w.clock().Before(end); {
+		w.tick(f, orphan)
+		h := requireFailClosedState(t, f, SharedFailClosedDegraded, "only the orphan runs")
+		if h.Recent.Adoption == 0 || h.Recent.Total != 0 || h.Recent.Admission != 0 {
+			t.Fatalf("ADOPTION: %+v", h)
+		}
+	}
+	if _, err := f.report(); err == nil || !strings.Contains(err.Error(), "adoption=") {
+		t.Fatalf("Degraded does not name the count: %v", err)
+	}
+	w.tick(f, func(w *sharedFailClosedFake) {
+		orphan(w)
+		w.attempts[1] += 100
+		w.rates[FailClosedRateAdmission]++
+	})
+	requireFailClosedState(t, f, SharedFailClosedNotReady, "1 ADMISSION of 100 attempts beside the orphan")
+	g, v := newSharedFailClosedTest(t, true, true)
+	v.tick(g, orphan)
+	for end := v.clock().Add(2 * FailClosedRateDegradedWindow); v.clock().Before(end); {
+		v.tick(g, sharedFailClosedQuiet(5))
+	}
+	requireFailClosedState(t, g, SharedFailClosedHealthy, "after a quiet window")
+}
+
 // TestSharedFailClosedInFlightAttempt: an attempt counted in one sample and
 // its failure in the next (with no new attempt) is a refusal, not an
 // inconsistent witness: the window's attempts start one sample earlier.
@@ -402,7 +432,7 @@ func TestSharedNodeFailClosedLive(t *testing.T) {
 }
 
 // TestSharedNodeFailClosedSelection: a product object on its product
-// publisher is gated and must carry the 13-cell witness; an object without
+// publisher is gated and must carry the 14-cell witness; an object without
 // a witness runs no poller; a publisher override is reported only; the poll
 // interval is bounded.
 func TestSharedNodeFailClosedSelection(t *testing.T) {

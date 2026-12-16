@@ -264,10 +264,10 @@ func sharedRestartRequireAdopted(t *testing.T, gc *gadgetcontext.GadgetContext, 
 //     second one, Q, while no node ran. Node 2's adoption is refused
 //     (AdoptionIdentity: every task of the cgroup must be a thread of the
 //     init), so the route never becomes OWNED and no task of the cgroup can
-//     count as ENTRY: the forks and execs of P and Q add no ENTRY. The test
-//     logs, and does not assert, what they get instead (measured on 6.12:
-//     Strict, the latched route refuses their forks as ADMISSION faults;
-//     Audit, the route is withdrawn and they run unevaluated).
+//     count as ENTRY: the forks and execs of P and Q add no ENTRY. Strict, the
+//     latched route refuses their forks as ADOPTION, never ADMISSION, and the
+//     node is not NotReady; Audit, the route is withdrawn and they run
+//     unevaluated.
 //
 // So no managed task reaches an OWNED route without its TASK. Strict and
 // Audit. Environment: as TestSharedNodeFailClosedHealthAttached
@@ -414,7 +414,11 @@ func TestSharedNodeRestartLineageAttached(t *testing.T) {
 					t.Fatalf("node 2: ENTRY +%d from tasks of a refused adoption, want 0", d)
 				}
 				admission := after.Counters[FailClosedRateAdmission] - before.Counters[FailClosedRateAdmission]
-				t.Logf("RESTART-LINEAGE %s/%s: adoption refused (AdoptionIdentity), ENTRY +0, ADMISSION +%d, state %v", name, shape, admission, after.State)
+				adoption := after.Counters[FailClosedRateAdoption] - before.Counters[FailClosedRateAdoption]
+				if admission != 0 || after.State == SharedFailClosedNotReady || tc.mode == fullpolicy.Enforce && adoption == 0 {
+					t.Fatalf("node 2: ADMISSION +%d, ADOPTION +%d, state %v after a refused adoption; want no ADMISSION, not NotReady, and ADOPTION under Strict", admission, adoption, after.State)
+				}
+				t.Logf("RESTART-LINEAGE %s/%s: adoption refused (AdoptionIdentity), ENTRY +0, ADMISSION +0, ADOPTION +%d, state %v", name, shape, adoption, after.State)
 				return
 			}
 			if err != nil {

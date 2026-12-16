@@ -60,7 +60,8 @@ const (
 // FailClosedRateCounters is the witness map size of a product-publisher
 // object: the classes, then FailClosedRateWorkRetry, the WORK start
 // retry-bound exhaustions (SE_PROFILE_WORK_RETRIES), then (G019 M4, U2)
-// FailClosedRateEntry, then (G019 chain16) FailClosedRateAdmission. Objects
+// FailClosedRateEntry, then (G019 chain16) FailClosedRateAdmission, then
+// (SUB-10760) FailClosedRateAdoption. Objects
 // built without the product publisher have neither (FailClosedRateLegacyCounters).
 //
 // WorkRetry is a subset already counted as a source or evaluation refusal
@@ -81,22 +82,30 @@ const (
 // the birth attempt the source counted: one class per attempt. ENTRY and
 // ADMISSION are reported apart and never added to a verdict's Total;
 // ADMISSION degrades the node by its own rate.
+// ADOPTION counts an exec or a fork refused only because its route's adoption
+// was refused as AdoptionIdentity: a container that outlived its agent and
+// whose tasks are no longer only its init's. The verdict is the ADMISSION
+// fault's, but nothing in the engine failed: it is no attempt (so it dilutes
+// no rate), is part of no rate and never makes the node NotReady. It keeps the
+// node Degraded while it happens.
 const (
 	FailClosedRateWorkRetry      = FailClosedRateClasses
 	FailClosedRateEntry          = FailClosedRateClasses + 1
 	FailClosedRateAdmission      = FailClosedRateClasses + 2
+	FailClosedRateAdoption       = FailClosedRateClasses + 3
 	FailClosedRateLegacyCounters = FailClosedRateClasses + 1
-	FailClosedRateCounters       = FailClosedRateClasses + 3
+	FailClosedRateCounters       = FailClosedRateClasses + 4
 )
 
 // FailClosedRateAttempts is the opaque_real_attempts witness of a
 // product-publisher object: every OWNED birth claim [0] and every exec
-// admission [1] (OWNED, or an ADMISSION fault). Their sum is the
+// admission [1] (OWNED, or an ADMISSION fault; never ADOPTION). Their sum is the
 // denominator of Total, ENTRY and ADMISSION.
 const FailClosedRateAttempts = 2
 
-// FailClosedRateCells validates a fail-closed rate witness map size: 13
-// with the product publisher (ENTRY and ADMISSION present), 11 without.
+// FailClosedRateCells validates a fail-closed rate witness map size: 14
+// with the product publisher (ENTRY, ADMISSION and ADOPTION present), 11
+// without.
 func FailClosedRateCells(maxEntries uint32) (int, error) {
 	switch maxEntries {
 	case FailClosedRateCounters, FailClosedRateLegacyCounters:
@@ -207,6 +216,10 @@ type FailClosedRateVerdict struct {
 	// Total; an AdmissionRate above the threshold sets Degraded.
 	Admission     uint64
 	AdmissionRate float64
+	// Adoption is the ADOPTION delta (FailClosedProductRate only). It has no
+	// rate and never sets Degraded: the live node reports it as Degraded
+	// (sharedLiveFailClosed).
+	Adoption uint64
 	// Barrier and BarrierRate are the root barrier's predicate faults
 	// (root_barrier_faults, Strict denied plus Audit allowed) and their rate
 	// per attempt (FailClosedRootBarrier, product objects only). Like
@@ -261,13 +274,14 @@ func FailClosedRate(before, after [FailClosedRateClasses]uint64, attempts uint64
 }
 
 // FailClosedProductRate is FailClosedRate over two snapshots of a
-// product-publisher object's witnesses: the 13-cell rate witness and the
+// product-publisher object's witnesses: the 14-cell rate witness and the
 // opaque_real_attempts births/execs. attempts is births + execs, the shared
 // denominator of Total, ENTRY and ADMISSION. Every counted failure is
 // exactly one attempt (an ADMISSION fault never also counts another class),
 // so Total + Entry + Admission > attempts (or any counter moving backwards)
-// is an error: the verdict is unknown, never zero. Degraded: Total above
-// the threshold, or ADMISSION above it.
+// is an error: the verdict is unknown, never zero. ADOPTION is no attempt and
+// not part of that bound. Degraded: Total above the threshold, or ADMISSION
+// above it.
 func FailClosedProductRate(before, after [FailClosedRateCounters]uint64, attemptsBefore, attemptsAfter [FailClosedRateAttempts]uint64, threshold float64) (FailClosedRateVerdict, error) {
 	var attempts uint64
 	for i := range attemptsAfter {
@@ -288,6 +302,9 @@ func FailClosedProductRate(before, after [FailClosedRateCounters]uint64, attempt
 		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed admission counter moved backwards (%d -> %d)", before[FailClosedRateAdmission], after[FailClosedRateAdmission])
 	}
 	admission := after[FailClosedRateAdmission] - before[FailClosedRateAdmission]
+	if after[FailClosedRateAdoption] < before[FailClosedRateAdoption] {
+		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed adoption counter moved backwards (%d -> %d)", before[FailClosedRateAdoption], after[FailClosedRateAdoption])
+	}
 	if entry > attempts || admission > attempts-entry {
 		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed entry %d + admission %d exceed %d attempts", entry, admission, attempts)
 	}
@@ -301,6 +318,7 @@ func FailClosedProductRate(before, after [FailClosedRateCounters]uint64, attempt
 	// FailClosedRate checked Total <= attempts - entry - admission; rates
 	// are per attempt, ENTRY and ADMISSION included.
 	v.Entry, v.Admission = entry, admission
+	v.Adoption = after[FailClosedRateAdoption] - before[FailClosedRateAdoption]
 	if attempts > 0 {
 		v.Rate = float64(v.Total) / float64(attempts)
 		v.EntryRate = float64(entry) / float64(attempts)

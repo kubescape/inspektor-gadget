@@ -1832,7 +1832,7 @@ thresholds in `fail_closed_rate.go`):
 - **NotReady** when the fail-closed rate is above 0.1% over 5 min.
 - An unreadable or missing witness, or a counter that moved backwards, is
   **unknown**, never a zero rate.
-- Product-publisher objects (G019 M4) have a 13-cell witness:
+- Product-publisher objects (G019 M4) have a 14-cell witness:
   - cell 11 is **ENTRY**: an exec or a fork on an OWNED route by a task
     that has no TASK at all, such as a runtime exec entry (`kubectl exec`)
     or a migration into the cgroup. It is reported apart, like the WORK
@@ -1857,6 +1857,17 @@ thresholds in `fail_closed_rate.go`):
     (one birth attempt [0] plus ADMISSION), or at the constructor target's
     re-admission (ADMISSION against the birth attempt the source counted;
     a non-fault target re-admission stays CONSTRUCT). One class per attempt.
+  - cell 13 is **ADOPTION**: an exec or a fork refused only because the
+    adoption of its route was refused as `AdoptionIdentity`: a container that
+    outlived its agent and whose tasks are no longer only its init's
+    (`opaque_real_adopt_verify` sets the route's `adopting` to
+    `SE_ROUTE_ADOPTION_IDENTITY`). The verdict is the ADMISSION fault's: Strict
+    denies, Audit allows. It is not an engine fault, so it is no attempt and
+    in no rate: one busy container that waits for its restart neither makes
+    the node NotReady nor dilutes a real fault of its neighbours. The node is
+    Degraded while it happens. A capsule or frozen-class fault on such a route
+    stays ADMISSION, and so does every other adoption refusal, and one that
+    only the agent found (the kernel's verify did not see it).
   - `opaque_real_attempts` counts OWNED birth claims [0] and exec admissions
     [1] (OWNED or ADMISSION faults); their sum is the shared denominator
     (`FailClosedProductRate`).
@@ -2426,13 +2437,14 @@ through `FailClosedProductRate`:
 | State | Rule | Node health |
 |---|---|---|
 | Healthy | none of the below | - |
-| Degraded (`ErrSharedFailClosedDegraded`) | any fail-closed refusal (Strict), unevaluated child (Audit), ADMISSION fault or root barrier fault within 60 s (threshold 0); clears after a quiet window | `Ready`, `Inspect` (binding `Fault`), qualified operator readiness |
+| Degraded (`ErrSharedFailClosedDegraded`) | any fail-closed refusal (Strict), unevaluated child (Audit), ADMISSION fault, ADOPTION refusal or root barrier fault within 60 s (threshold 0); clears after a quiet window | `Ready`, `Inspect` (binding `Fault`), qualified operator readiness |
 | NotReady (`ErrSharedFailClosedNotReady`) | Total, ADMISSION or root barrier rate above 0.1% over 5 min (over the node's age while it is younger) | as Degraded |
 | Unknown (wraps NotReady) | unreadable witness, a counter moving backwards, or counts `FailClosedProductRate` refuses (ENTRY + ADMISSION + Total above the attempts); sticky until node teardown. A poller with no sample for 3 intervals is Unknown while stalled | as Degraded, and the `StopNode` result |
 
 ENTRY [11] and ADMISSION [12] are outside Total; the denominator of Total is
 the attempts minus ENTRY minus ADMISSION, and every rate is per attempt.
-ENTRY never degrades. The root barrier class (`FailClosedRootBarrier`,
+ENTRY never degrades. ADOPTION [13] is no attempt and in no rate: it keeps the
+node Degraded and never makes it NotReady. The root barrier class (`FailClosedRootBarrier`,
 `root_barrier_faults`, both cells) is outside Total too and degrades by its
 own rate per attempt; a barrier fault is judged on a root or mount operation,
 not on an attempt, so with no attempt in the window each fault counts as a
@@ -2443,7 +2455,7 @@ it (a fork's target re-admission) never reads as an inconsistent witness; the
 rate is diluted by at most one interval per window. `NodeEnforcer.FailClosedHealth`
 reports the state, both window verdicts and the counters since node start.
 Only a product object served by its own product publisher is gated (it must
-carry the 13-cell witness with `opaque_real_attempts`, or startup is
+carry the 14-cell witness with `opaque_real_attempts`, or startup is
 refused). An object behind a qualification publisher override (the bootstrap
 publisher, whose untracked tasks are refused by design) is reported only, and
 a legacy 11-cell witness has no denominator: its failures are reported and its
