@@ -28,34 +28,20 @@ import (
 
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/cachedmap"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/k8sutil"
+	"github.com/inspektor-gadget/inspektor-gadget/pkg/operators/common/slimtypes"
 )
 
-type SlimObjectMeta struct {
-	Name            string                  `json:"name"`
-	Namespace       string                  `json:"namespace"`
-	ResourceVersion string                  `json:"resourceVersion"`
-	Labels          map[string]string       `json:"labels"`
-	OwnerReferences []metav1.OwnerReference `json:"ownerReferences"`
-}
-
-// SlimPod is a reduced version of v1.Pod, it only contains the fields that are
-// needed to enrich events.
-type SlimPod struct {
-	metav1.TypeMeta `json:",inline"`
-	SlimObjectMeta  `json:",inline"`
-	Spec            SlimPodSpec   `json:"spec"`
-	Status          SlimPodStatus `json:"status"`
-}
-
-type SlimPodSpec struct {
-	HostNetwork bool   `json:"hostNetwork"`
-	NodeName    string `json:"nodeName"`
-}
-
-type SlimPodStatus struct {
-	HostIP string `json:"hostIP"`
-	PodIP  string `json:"podIP"`
-}
+// The Slim* types live in pkg/operators/common/slimtypes, which does not import
+// the Kubernetes client. These aliases keep every existing importer compiling.
+type (
+	SlimObjectMeta  = slimtypes.SlimObjectMeta
+	SlimPod         = slimtypes.SlimPod
+	SlimPodSpec     = slimtypes.SlimPodSpec
+	SlimPodStatus   = slimtypes.SlimPodStatus
+	SlimService     = slimtypes.SlimService
+	SlimServiceSpec = slimtypes.SlimServiceSpec
+	SlimNode        = slimtypes.SlimNode
+)
 
 func NewSlimPod(p *v1.Pod) *SlimPod {
 	return &SlimPod{
@@ -78,19 +64,6 @@ func NewSlimPod(p *v1.Pod) *SlimPod {
 	}
 }
 
-// SlimService is a reduced version of v1.Service, it only contains the fields
-// that are needed to enrich events.
-type SlimService struct {
-	metav1.TypeMeta `json:",inline"`
-	SlimObjectMeta  `json:",inline"`
-	Spec            SlimServiceSpec `json:"spec"`
-}
-
-type SlimServiceSpec struct {
-	ClusterIP string            `json:"clusterIP"`
-	Selector  map[string]string `json:"selector,omitempty"`
-}
-
 func NewSlimService(s *v1.Service) *SlimService {
 	return &SlimService{
 		TypeMeta: s.TypeMeta,
@@ -106,11 +79,6 @@ func NewSlimService(s *v1.Service) *SlimService {
 			Selector:  s.Spec.Selector,
 		},
 	}
-}
-
-// SlimNode contains the node metadata needed to enrich network endpoints.
-type SlimNode struct {
-	Name string
 }
 
 // nodeAddresses returns every address (InternalIP and ExternalIP) that

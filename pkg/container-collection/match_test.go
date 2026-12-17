@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sTypes "k8s.io/apimachinery/pkg/types"
 
+	"github.com/inspektor-gadget/inspektor-gadget/pkg/container-collection/internal/containerdef"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/types"
 )
 
@@ -905,7 +906,7 @@ func TestContainerResolver(t *testing.T) {
 
 	// Add 3 Containers
 	for i := 0; i < 3; i++ {
-		cc.AddContainer(&Container{
+		c := &Container{
 			Runtime: RuntimeMetadata{
 				BasicRuntimeMetadata: types.BasicRuntimeMetadata{
 					ContainerID:  fmt.Sprintf("abcde%d", i),
@@ -921,11 +922,12 @@ func TestContainerResolver(t *testing.T) {
 					PodName:       "my-pod",
 					ContainerName: fmt.Sprintf("container%d", i),
 				},
-				ownerReference: &metav1.OwnerReference{
-					UID: k8sTypes.UID(fmt.Sprintf("abcde%d", i)),
-				},
 			},
+		}
+		containerdef.SetOwnerReference(c, &metav1.OwnerReference{
+			UID: k8sTypes.UID(fmt.Sprintf("abcde%d", i)),
 		})
+		cc.AddContainer(c)
 	}
 
 	// Remove 1 Container
