@@ -2502,10 +2502,14 @@ node Degraded and never makes it NotReady. The root barrier class (`FailClosedRo
 own rate per attempt; a barrier fault is judged on a root or mount operation,
 not on an attempt, so with no attempt in the window each fault counts as a
 whole attempt. A gated product object must carry the barrier's fault counter,
-or startup is refused. A window's attempts start one sample before its base
-sample, so an attempt counted before the base read whose failure lands after
-it (a fork's target re-admission) never reads as an inconsistent witness; the
-rate is diluted by at most one interval per window. `NodeEnforcer.FailClosedHealth`
+or startup is refused. A window's attempts, and the QUOTA and UNSUPPORTED
+taken out of them, start one sample before its base sample, so an attempt
+counted before the base read whose failure lands after it (a fork's target
+re-admission) never reads as an inconsistent witness; the rate is diluted by
+at most one interval of other attempts per window, never by own-share or
+unsupported refusals. When a refusal in flight at that earlier sample makes
+QUOTA and UNSUPPORTED exceed the attempts, the denominator keeps Total, ENTRY
+and ADMISSION. `NodeEnforcer.FailClosedHealth`
 reports the state, both window verdicts and the counters since node start.
 Only a product object served by its own product publisher is gated (it must
 carry the 16-cell witness with `opaque_real_attempts`, or startup is
@@ -2527,7 +2531,9 @@ refusals land in CONSTRUCT [5], QUALIFY [6] and OPEN_PARENT [8], not in
 GAP.
 
 **Exec slot leak check.** The leak check counts an exec slot as held when its
-owning task is gone. It does not track which cgroup a live owner runs in: see
+owning task is gone. A poll that sees a held TASK slot while the binding's exit
+gauge cannot be read is unreadable: the check then reports Unreadable, never a
+leak count. It does not track which cgroup a live owner runs in: see
 gap 5 (migration relabel) below.
 
 **Ancestor membership is node-wide (accepted residual, G020 re-review).** The

@@ -355,15 +355,15 @@ func TestSharedLeakAgree(t *testing.T) {
 	notDue := sharedLeakPoll{kind: sharedPollNotDue}
 	unread := sharedLeakPoll{kind: sharedPollUnreadable}
 
-	if _, _, _, ok := sharedLeakAgree([]sharedLeakPoll{readable(nil, nil), readable(nil, nil)}); ok {
+	if _, _, _, _, ok := sharedLeakAgree([]sharedLeakPoll{readable(nil, nil), readable(nil, nil)}); ok {
 		t.Error("two polls must not agree")
 	}
 	// Same ownerless TASK cookie {9} and unnamed WORK cookie {40} in all 3
 	// polls -> held 1, workLeak 1.
 	p := readable([]uint64{9}, []uint64{40})
-	st, held, work, ok := sharedLeakAgree([]sharedLeakPoll{p, p, p})
-	if !ok || st != SharedLeakChecked || held != 1 || work != 1 {
-		t.Errorf("same cookies 3x: state %v held %d work %d ok %v, want Checked 1 1 true", st, held, work, ok)
+	st, held, work, anyHeld, ok := sharedLeakAgree([]sharedLeakPoll{p, p, p})
+	if !ok || st != SharedLeakChecked || held != 1 || work != 1 || !anyHeld {
+		t.Errorf("same cookies 3x: state %v held %d work %d anyHeld %v ok %v, want Checked 1 1 true true", st, held, work, anyHeld, ok)
 	}
 	// Different unnamed WORK cookie each poll (a charge finishing, another
 	// starting): intersection empty -> no WORK leak. TASK turnover likewise.
@@ -372,19 +372,19 @@ func TestSharedLeakAgree(t *testing.T) {
 		readable([]uint64{2}, []uint64{42}),
 		readable([]uint64{3}, []uint64{43}),
 	}
-	if st, held, work, ok := sharedLeakAgree(turnover); !ok || st != SharedLeakChecked || held != 0 || work != 0 {
-		t.Errorf("turnover: state %v held %d work %d, want Checked 0 0", st, held, work)
+	if st, held, work, anyHeld, ok := sharedLeakAgree(turnover); !ok || st != SharedLeakChecked || held != 0 || work != 0 || !anyHeld {
+		t.Errorf("turnover: state %v held %d work %d anyHeld %v, want Checked 0 0 true", st, held, work, anyHeld)
 	}
 	// A failed read among readable polls restarts the count: no agreement.
-	if _, _, _, ok := sharedLeakAgree([]sharedLeakPoll{p, unread, p}); ok {
+	if _, _, _, _, ok := sharedLeakAgree([]sharedLeakPoll{p, unread, p}); ok {
 		t.Error("readable, unreadable, readable must not agree (count restarts)")
 	}
 	// Three unreadable in a row agree -> Unreadable.
-	if st, _, _, ok := sharedLeakAgree([]sharedLeakPoll{unread, unread, unread}); !ok || st != SharedLeakUnreadable {
+	if st, _, _, _, ok := sharedLeakAgree([]sharedLeakPoll{unread, unread, unread}); !ok || st != SharedLeakUnreadable {
 		t.Errorf("three unreadable: state %v ok %v, want Unreadable true", st, ok)
 	}
 	// Three not-due in a row clear to NotDue.
-	if st, _, _, ok := sharedLeakAgree([]sharedLeakPoll{notDue, notDue, notDue}); !ok || st != SharedLeakNotDue {
+	if st, _, _, _, ok := sharedLeakAgree([]sharedLeakPoll{notDue, notDue, notDue}); !ok || st != SharedLeakNotDue {
 		t.Errorf("three not-due: state %v ok %v, want NotDue true", st, ok)
 	}
 }
@@ -450,26 +450,33 @@ func TestApplyUnreapedShare(t *testing.T) {
 	// Latch set (the per-tick gauge read saw a full share): held TASKs are
 	// unreaped processes (ExecTaskLimit), only WORK is a suspected leak.
 	r := sharedLeakReport{state: SharedLeakChecked, unreapedLatch: true}
-	applyUnreapedShare(&r, 3, 1)
+	applyUnreapedShare(&r, 3, 1, true)
 	if r.unreaped != 3 || r.suspected != 1 {
 		t.Errorf("latched: unreaped %d suspected %d, want 3 1", r.unreaped, r.suspected)
 	}
 	// No latch: every held identity is a suspected leak.
 	r = sharedLeakReport{state: SharedLeakChecked}
-	applyUnreapedShare(&r, 3, 1)
+	applyUnreapedShare(&r, 3, 1, true)
 	if r.unreaped != 0 || r.suspected != 4 {
 		t.Errorf("no latch: unreaped %d suspected %d, want 0 4", r.unreaped, r.suspected)
 	}
-	// An agreed readable held-0 clears the latch (they were reaped).
+	// An agreed readable result in which no poll held a TASK clears the latch
+	// (they were reaped).
 	r = sharedLeakReport{state: SharedLeakChecked, unreapedLatch: true}
-	applyUnreapedShare(&r, 0, 0)
+	applyUnreapedShare(&r, 0, 0, false)
 	if r.unreapedLatch {
-		t.Error("agreed readable held-0 must clear the latch")
+		t.Error("agreed readable, no held TASK in any poll, must clear the latch")
+	}
+	// An empty intersection while some poll still held a TASK keeps it.
+	r = sharedLeakReport{state: SharedLeakChecked, unreapedLatch: true}
+	applyUnreapedShare(&r, 0, 0, true)
+	if !r.unreapedLatch {
+		t.Error("a held TASK in some poll of the agreement must keep the latch")
 	}
 	// An Unreadable result must NOT clear the latch: held reads 0 only
 	// because the check could not run.
 	r = sharedLeakReport{state: SharedLeakUnreadable, unreapedLatch: true}
-	applyUnreapedShare(&r, 0, 0)
+	applyUnreapedShare(&r, 0, 0, false)
 	if !r.unreapedLatch {
 		t.Error("Unreadable must keep the standing unreaped latch")
 	}
@@ -551,5 +558,46 @@ func TestRunLeakChecksOwnerMatch(t *testing.T) {
 	}
 	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakChecked || rep.suspected != 1 {
 		t.Fatalf("one owned, one ownerless: state %v suspected %d, want Checked 1", rep.state, rep.suspected)
+	}
+}
+
+// TestRunLeakChecksLatchKeptWhileLatestPollHolds: the unreaped latch clears
+// only when every poll of the agreement saw no held TASK. A TASK first seen on
+// the third poll leaves the 3-poll intersection empty but must keep the latch,
+// so once the gauge falls the held TASK still reads as unreaped, not as a leak.
+func TestRunLeakChecksLatchKeptWhileLatestPollHolds(t *testing.T) {
+	const scope = 0x700
+	c := readableLeakCommander(scope, nil, 2, 2) // share 2, gauge at share
+	t0 := time.Unix(7_000_000, 0)
+	c.leaks = map[uint32]*sharedLeakWatch{0: {scope: scope, taskPrev: 5, taskAt: t0}}
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 5, 0)}
+	tick := func(i int) { c.runLeakChecks(context.Background(), t0.Add(time.Duration(i)*time.Second)) }
+	tick(1)
+	tick(2)
+	c.taskCharges.(sharedFakeMap)[0] = sharedTaskChargeRaw(1, scope) // first seen on poll 3
+	tick(3)
+	c.exitAccounts = sharedFakeMap{0: sharedU64(0)} // the gauge falls on poll 4
+	tick(4)
+	tick(5)
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakChecked || rep.unreaped != 1 || rep.suspected != 0 {
+		t.Fatalf("poll 5: state %v unreaped %d suspected %d, want Checked 1 0 (latch kept, not a leak)", rep.state, rep.unreaped, rep.suspected)
+	}
+}
+
+// TestRunLeakChecksUnknownGaugeIsUnreadable: a poll with held TASK charges
+// whose exit gauge cannot be read cannot tell an unreaped process from a leak,
+// so it is unreadable: three such polls agree Unreadable, never a leak count.
+func TestRunLeakChecksUnknownGaugeIsUnreadable(t *testing.T) {
+	const scope = 0x800
+	c := readableLeakCommander(scope, []uint64{1, 2}, 10, 0)
+	c.exitAccounts = nil // the gauge is unknown
+	t0 := time.Unix(8_000_000, 0)
+	c.leaks = map[uint32]*sharedLeakWatch{0: {scope: scope, taskPrev: 5, taskAt: t0}}
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 5, 0)}
+	for i := 1; i <= 3; i++ {
+		c.runLeakChecks(context.Background(), t0.Add(time.Duration(i)*time.Second))
+	}
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakUnreadable || rep.suspected != 0 || rep.unreaped != 0 {
+		t.Fatalf("unknown gauge: state %v suspected %d unreaped %d, want Unreadable 0 0", rep.state, rep.suspected, rep.unreaped)
 	}
 }

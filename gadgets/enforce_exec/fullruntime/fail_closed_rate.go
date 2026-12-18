@@ -307,34 +307,46 @@ func FailClosedRate(before, after [FailClosedRateClasses]uint64, attempts uint64
 // unknown, never zero. ADOPTION is no attempt and not part of that bound.
 // Degraded: Total above the threshold, or ADMISSION above it.
 func FailClosedProductRate(before, after [FailClosedRateCounters]uint64, attemptsBefore, attemptsAfter [FailClosedRateAttempts]uint64, threshold float64) (FailClosedRateVerdict, error) {
+	v, _, err := failClosedProductRate(before, before, after, attemptsBefore, attemptsAfter, threshold)
+	return v, err
+}
+
+// failClosedProductRate is FailClosedProductRate when the attempts start
+// earlier than the failures (the live window allows for work in flight at its
+// base): ownBefore is the rate witness at the attempts' start. QUOTA and
+// UNSUPPORTED are taken out of the denominator over that same interval, so
+// own-share refusals before the base cannot dilute the window; the bounds and
+// the reported Quota and Unsupported stay over before..after. It also returns
+// the denominator, for the root barrier and exec-map rates of the same window.
+func failClosedProductRate(ownBefore, before, after [FailClosedRateCounters]uint64, attemptsBefore, attemptsAfter [FailClosedRateAttempts]uint64, threshold float64) (FailClosedRateVerdict, uint64, error) {
 	var attempts uint64
 	for i := range attemptsAfter {
 		if attemptsAfter[i] < attemptsBefore[i] {
-			return FailClosedRateVerdict{}, fmt.Errorf("fail-closed attempts[%d] moved backwards (%d -> %d)", i, attemptsBefore[i], attemptsAfter[i])
+			return FailClosedRateVerdict{}, 0, fmt.Errorf("fail-closed attempts[%d] moved backwards (%d -> %d)", i, attemptsBefore[i], attemptsAfter[i])
 		}
 		d := attemptsAfter[i] - attemptsBefore[i]
 		if attempts+d < attempts {
-			return FailClosedRateVerdict{}, fmt.Errorf("fail-closed attempts overflow")
+			return FailClosedRateVerdict{}, 0, fmt.Errorf("fail-closed attempts overflow")
 		}
 		attempts += d
 	}
 	if after[FailClosedRateEntry] < before[FailClosedRateEntry] {
-		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed entry counter moved backwards (%d -> %d)", before[FailClosedRateEntry], after[FailClosedRateEntry])
+		return FailClosedRateVerdict{}, 0, fmt.Errorf("fail-closed entry counter moved backwards (%d -> %d)", before[FailClosedRateEntry], after[FailClosedRateEntry])
 	}
 	entry := after[FailClosedRateEntry] - before[FailClosedRateEntry]
 	if after[FailClosedRateAdmission] < before[FailClosedRateAdmission] {
-		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed admission counter moved backwards (%d -> %d)", before[FailClosedRateAdmission], after[FailClosedRateAdmission])
+		return FailClosedRateVerdict{}, 0, fmt.Errorf("fail-closed admission counter moved backwards (%d -> %d)", before[FailClosedRateAdmission], after[FailClosedRateAdmission])
 	}
 	admission := after[FailClosedRateAdmission] - before[FailClosedRateAdmission]
 	if after[FailClosedRateAdoption] < before[FailClosedRateAdoption] {
-		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed adoption counter moved backwards (%d -> %d)", before[FailClosedRateAdoption], after[FailClosedRateAdoption])
+		return FailClosedRateVerdict{}, 0, fmt.Errorf("fail-closed adoption counter moved backwards (%d -> %d)", before[FailClosedRateAdoption], after[FailClosedRateAdoption])
 	}
 	if after[FailClosedRateQuota] < before[FailClosedRateQuota] {
-		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed quota counter moved backwards (%d -> %d)", before[FailClosedRateQuota], after[FailClosedRateQuota])
+		return FailClosedRateVerdict{}, 0, fmt.Errorf("fail-closed quota counter moved backwards (%d -> %d)", before[FailClosedRateQuota], after[FailClosedRateQuota])
 	}
 	quota := after[FailClosedRateQuota] - before[FailClosedRateQuota]
 	if after[FailClosedRateUnsupported] < before[FailClosedRateUnsupported] {
-		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed unsupported counter moved backwards (%d -> %d)", before[FailClosedRateUnsupported], after[FailClosedRateUnsupported])
+		return FailClosedRateVerdict{}, 0, fmt.Errorf("fail-closed unsupported counter moved backwards (%d -> %d)", before[FailClosedRateUnsupported], after[FailClosedRateUnsupported])
 	}
 	unsupported := after[FailClosedRateUnsupported] - before[FailClosedRateUnsupported]
 	// Each QUOTA (own-share refusal) and UNSUPPORTED (a fork IG does not support)
@@ -342,20 +354,34 @@ func FailClosedProductRate(before, after [FailClosedRateCounters]uint64, attempt
 	// Take both out of the denominator so one container's own-share or
 	// unsupported forks cannot dilute a neighbour's real fault.
 	if entry > attempts || admission > attempts-entry || quota > attempts-entry-admission || unsupported > attempts-entry-admission-quota {
-		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed entry %d + admission %d + quota %d + unsupported %d exceed %d attempts", entry, admission, quota, unsupported, attempts)
+		return FailClosedRateVerdict{}, 0, fmt.Errorf("fail-closed entry %d + admission %d + quota %d + unsupported %d exceed %d attempts", entry, admission, quota, unsupported, attempts)
 	}
 	var b, a [FailClosedRateClasses]uint64
 	copy(b[:], before[:])
 	copy(a[:], after[:])
 	v, err := FailClosedRate(b, a, attempts-entry-admission-quota-unsupported, threshold)
 	if err != nil {
-		return FailClosedRateVerdict{}, err
+		return FailClosedRateVerdict{}, 0, err
 	}
 	// FailClosedRate checked Total <= attempts - entry - admission - quota -
 	// unsupported; rates are per attempt with ENTRY and ADMISSION included but
 	// QUOTA and UNSUPPORTED taken out, so a container at its own share or
-	// doing unsupported forks cannot dilute a neighbour's fault.
-	denom := attempts - quota - unsupported
+	// doing unsupported forks cannot dilute a neighbour's fault. They are taken
+	// out from ownBefore, where the attempts start. A refusal in flight there
+	// (its attempt read before it, its count after) can make them exceed the
+	// attempts: the denominator then keeps every attempt that failed or was
+	// admitted (Total + ENTRY + ADMISSION), which the bound above allows.
+	for _, i := range []int{FailClosedRateQuota, FailClosedRateUnsupported} {
+		if before[i] < ownBefore[i] {
+			return FailClosedRateVerdict{}, 0, fmt.Errorf("fail-closed counter %d moved backwards (%d -> %d)", i, ownBefore[i], before[i])
+		}
+	}
+	own := after[FailClosedRateQuota] - ownBefore[FailClosedRateQuota] + after[FailClosedRateUnsupported] - ownBefore[FailClosedRateUnsupported]
+	floor := v.Total + entry + admission
+	denom := floor
+	if attempts > own && attempts-own > floor {
+		denom = attempts - own
+	}
 	v.Entry, v.Admission = entry, admission
 	v.Adoption = after[FailClosedRateAdoption] - before[FailClosedRateAdoption]
 	v.Quota, v.Unsupported = quota, unsupported
@@ -365,7 +391,7 @@ func FailClosedProductRate(before, after [FailClosedRateCounters]uint64, attempt
 		v.AdmissionRate = float64(admission) / float64(denom)
 	}
 	v.Degraded = (v.Total > 0 && v.Rate > threshold) || (admission > 0 && v.AdmissionRate > threshold)
-	return v, nil
+	return v, denom, nil
 }
 
 // FailClosedRootBarrier adds the root barrier class to a product verdict v

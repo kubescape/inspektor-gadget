@@ -112,31 +112,36 @@ type sharedLeakPoll struct {
 // their identity sets, three unreadable give SharedLeakUnreadable, three not-due
 // give SharedLeakNotDue. Any mix (a failed read among readable polls, a poll
 // that became not-due) does not agree: ok is false and the last agreed report
-// stands. heldTask and workLeak are meaningful only for SharedLeakChecked.
-func sharedLeakAgree(polls []sharedLeakPoll) (state SharedLeakState, heldTask, workLeak uint64, ok bool) {
+// stands. heldTask and workLeak are meaningful only for SharedLeakChecked;
+// anyHeld is true when any poll of the agreement saw a held TASK (the union,
+// not the intersection, is non-empty).
+func sharedLeakAgree(polls []sharedLeakPoll) (state SharedLeakState, heldTask, workLeak uint64, anyHeld, ok bool) {
 	if len(polls) < sharedRefusalPolls {
-		return SharedLeakNotDue, 0, 0, false
+		return SharedLeakNotDue, 0, 0, false, false
 	}
 	last := polls[len(polls)-sharedRefusalPolls:]
 	for _, p := range last[1:] {
 		if p.kind != last[0].kind {
-			return SharedLeakNotDue, 0, 0, false
+			return SharedLeakNotDue, 0, 0, false, false
 		}
 	}
 	switch last[0].kind {
 	case sharedPollNotDue:
-		return SharedLeakNotDue, 0, 0, true
+		return SharedLeakNotDue, 0, 0, false, true
 	case sharedPollUnreadable:
-		return SharedLeakUnreadable, 0, 0, true
+		return SharedLeakUnreadable, 0, 0, false, true
 	}
 	// Readable: intersect the identity sets.
 	taskCookies := last[0].taskCookies
 	work := last[0].unnamedWork
+	for _, p := range last {
+		anyHeld = anyHeld || len(p.taskCookies) > 0
+	}
 	for _, p := range last[1:] {
 		taskCookies = sharedIntersectU64(taskCookies, p.taskCookies)
 		work = sharedIntersectU64(work, p.unnamedWork)
 	}
-	return SharedLeakChecked, uint64(len(taskCookies)), uint64(len(work)), true
+	return SharedLeakChecked, uint64(len(taskCookies)), uint64(len(work)), anyHeld, true
 }
 
 func sharedIntersectU64(a, b map[uint64]struct{}) map[uint64]struct{} {
@@ -269,6 +274,12 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	}
 	due := sharedLeakDue(lastRefusalAt, now, prev.report.suspected, prev.report.state)
 	poll := c.pollBindingLeak(slot, route, due)
+	gauge, gaugeKnown := c.exitAccount(slot)
+	if poll.kind == sharedPollReadable && len(poll.taskCookies) > 0 && !gaugeKnown {
+		// Without the exit gauge a held TASK cannot be told from an unreaped
+		// process: the poll is unreadable, never a confident leak.
+		poll = sharedLeakPoll{kind: sharedPollUnreadable}
+	}
 
 	polls := append(prev.polls, poll)
 	if len(polls) > sharedRefusalPolls {
@@ -283,15 +294,15 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	// Read the exit gauge every tick of this ACTIVE route and latch when it is at
 	// its share, so a child reaped between a full share and the 3-poll agreement
 	// does not make the held unreaped processes read as a leak (applyUnreapedShare clears the
-	// latch only on an agreed readable held-0).
-	if gauge, known := c.exitAccount(slot); known {
+	// latch only when no poll of an agreed readable result saw a held TASK).
+	if gaugeKnown {
 		if share := c.perBindingExitShare(); share > 0 && gauge >= share {
 			report.unreapedLatch = true
 		}
 	}
-	if state, heldTask, workLeak, ok := sharedLeakAgree(polls); ok {
+	if state, heldTask, workLeak, anyHeld, ok := sharedLeakAgree(polls); ok {
 		report.state = state
-		applyUnreapedShare(&report, heldTask, workLeak)
+		applyUnreapedShare(&report, heldTask, workLeak, anyHeld)
 	}
 
 	c.leakMu.Lock()
@@ -361,9 +372,10 @@ func (c *productCommander) perBindingExitShare() uint64 {
 
 // applyUnreapedShare splits an agreed readable result into unreaped processes and
 // suspected leaks using the latch set per tick (observeBindingLeak reads the
-// gauge). The latch clears only on an agreed readable held-0, so an Unreadable
-// or not-due tick never drops a standing unreaped classification.
-func applyUnreapedShare(report *sharedLeakReport, heldTask, workLeak uint64) {
+// gauge). The latch clears only on an agreed readable result in which no poll
+// saw a held TASK (anyHeld false), so a TASK first seen on the latest poll, an
+// Unreadable or a not-due tick never drops a standing unreaped classification.
+func applyUnreapedShare(report *sharedLeakReport, heldTask, workLeak uint64, anyHeld bool) {
 	if report.state == SharedLeakChecked && heldTask > 0 && report.unreapedLatch {
 		report.unreaped = heldTask
 		report.suspected = workLeak
@@ -371,7 +383,7 @@ func applyUnreapedShare(report *sharedLeakReport, heldTask, workLeak uint64) {
 		report.unreaped = 0
 		report.suspected = heldTask + workLeak
 	}
-	if report.state == SharedLeakChecked && heldTask == 0 {
+	if report.state == SharedLeakChecked && !anyHeld {
 		report.unreapedLatch = false
 	}
 }

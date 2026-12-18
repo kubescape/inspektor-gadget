@@ -679,3 +679,53 @@ func TestSharedFailClosedWindowOwnLimitNoDilute(t *testing.T) {
 		t.Fatalf("a 0.2%% barrier/exec-map fault must set Degraded (NotReady): %+v", v)
 	}
 }
+
+// TestSharedFailClosedWindowOwnLimitBeforeBase: the window's attempts start one
+// sample before its base (the allowance for in-flight work), so QUOTA and
+// UNSUPPORTED must be taken out over that same interval. 1000 own-share
+// refusals in the sample before the base, then one SOURCE failure on the only
+// attempt inside the window: the rate is 1 of 1 attempt, far above 0.1%, and
+// the root barrier fault in the same window is judged on that one attempt
+// too. An own-share refusal that started before the base sample and lands
+// after it never makes the window Unknown.
+func TestSharedFailClosedWindowOwnLimitBeforeBase(t *testing.T) {
+	nz := func() (uint64, error) { return 0, nil }
+	f, err := newSharedLiveFailClosed((&sharedFailClosedFake{}).read, nz, nil, true, true, SharedFailClosedPollInterval, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_000_000, 0)
+	mk := func(dt time.Duration, attempts, quota, source, barrier uint64) sharedFailClosedSample {
+		s := sharedFailClosedSample{at: t0.Add(dt), barrier: barrier}
+		s.attempts[0] = attempts
+		s.rates[FailClosedRateQuota] = quota
+		s.rates[1] = source
+		return s
+	}
+	w := FailClosedRateNotReadyWindow
+	f.samples = []sharedFailClosedSample{
+		mk(0, 0, 0, 0, 0),
+		mk(10*time.Second, 1000, 1000, 0, 0), // base: the 1000 QUOTA landed before it
+		mk(10*time.Second+w, 1001, 1000, 1, 1),
+	}
+	v, _, err := f.window(w, FailClosedRateNotReadyThreshold)
+	if err != nil {
+		t.Fatalf("window: %v", err)
+	}
+	if v.Total != 1 || v.Rate <= FailClosedRateNotReadyThreshold || !v.Degraded {
+		t.Fatalf("rate %.6f (total %d): QUOTA before the base diluted the window's attempts; want 1 failure of 1 attempt, Degraded", v.Rate, v.Total)
+	}
+	if v.BarrierRate <= FailClosedRateNotReadyThreshold {
+		t.Fatalf("barrier rate %.6f: QUOTA before the base diluted the barrier denominator", v.BarrierRate)
+	}
+	// In flight at the sample before the base: its attempt is read there, its
+	// QUOTA after it. That is no inconsistent witness.
+	f.samples = []sharedFailClosedSample{
+		mk(0, 1, 0, 0, 0),
+		mk(10*time.Second, 1, 1, 0, 0),
+		mk(10*time.Second+w, 1, 1, 0, 0),
+	}
+	if v, _, err := f.window(w, FailClosedRateNotReadyThreshold); err != nil || v.Degraded {
+		t.Fatalf("an in-flight own-share refusal: verdict %+v err %v, want healthy and no error", v, err)
+	}
+}

@@ -399,21 +399,18 @@ func (f *sharedLiveFailClosed) window(w time.Duration, threshold float64) (FailC
 		}
 		return v, span, nil
 	}
-	before := f.samples[max(base-1, 0)].attempts
-	v, err := FailClosedProductRate(f.samples[base].rates, latest.rates, before, latest.attempts, threshold)
+	// The attempts, and the QUOTA and UNSUPPORTED taken out of them, start
+	// one sample before the base: an attempt counted before the base read
+	// whose failure lands after it (a fork's target re-admission) never reads
+	// as an inconsistent witness. The failures start at the base.
+	start := f.samples[max(base-1, 0)]
+	v, attempts, err := failClosedProductRate(start.rates, f.samples[base].rates, latest.rates, start.attempts, latest.attempts, threshold)
 	if err != nil {
 		return v, span, fmt.Errorf("%s window: %w", w, err)
 	}
-	// The same denominator as FailClosedProductRate: QUOTA and UNSUPPORTED
-	// taken out, so one container's own-share or unsupported-fork refusals
-	// cannot dilute a neighbour's real root-barrier or exec-map fault.
-	// FailClosedProductRate already checked none moved backwards, there is no
-	// overflow, and quota+unsupported <= attempts (so this cannot underflow).
-	var attempts uint64
-	for i := range latest.attempts {
-		attempts += latest.attempts[i] - before[i]
-	}
-	attempts -= v.Quota + v.Unsupported
+	// The root barrier and exec-map rates use the same denominator, so one
+	// container's own-share or unsupported-fork refusals cannot dilute a
+	// neighbour's real fault.
 	if f.barrier != nil {
 		if err := FailClosedRootBarrier(&v, f.samples[base].barrier, latest.barrier, attempts, threshold); err != nil {
 			return v, span, fmt.Errorf("%s window: %w", w, err)
