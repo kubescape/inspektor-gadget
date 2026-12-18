@@ -33,6 +33,11 @@ enum se_ol_result {
 	SE_OL_CONTENDED,
 	SE_OL_LIMIT,
 	SE_OL_CORRUPT,
+	SE_OL_QUOTA,
+	/* A lost race inside the caller's own WORK account: another WORK of the
+	 * same account took the chosen slot. Retried like CONTENDED; only the WORK
+	 * start returns it. */
+	SE_OL_OWN_RACE,
 };
 enum se_ol_phase {
 	SE_OL_FREE = 0,

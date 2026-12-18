@@ -18,7 +18,7 @@ const (
 	sharedProductRecycleRequestBytes  = 32  // struct opaque_real_route_recycle_request
 	sharedProductAdoptRequestBytes    = 40  // struct opaque_real_adopt_request
 	sharedProductAdoptStateBytes      = 128 // struct opaque_real_adopt_state
-	sharedProductBindingRootBytes     = 48  // struct se_binding_root
+	sharedProductBindingRootBytes     = 64  // struct se_binding_root
 	sharedProductDropRequestBytes     = 48  // struct opaque_real_route_drop_request
 )
 
@@ -91,10 +91,14 @@ func decodeSharedProductAdoptState(raw []byte) (sharedProductAdoptState, error) 
 }
 
 // sharedBindingRoot is the part of struct se_binding_root the binding
-// status reads: the binding scope the record is for and its root mismatch
-// count (passes whose root was not the anchor: every path fact UNKNOWN).
+// status reads: the binding scope the record is for, its root mismatch
+// count (passes whose root was not the anchor: every path fact UNKNOWN),
+// and its own-limit QUOTA refusal counts (a full TASK share, a full WORK
+// share). All three are zeroed by the finish that records the anchor, so
+// they restart per container; a reader compares only samples of one scope.
 type sharedBindingRoot struct {
-	Scope, RootMismatches uint64
+	Scope, RootMismatches    uint64
+	RefusedTask, RefusedWork uint64
 }
 
 func decodeSharedBindingRoot(raw []byte) (sharedBindingRoot, error) {
@@ -104,6 +108,35 @@ func decodeSharedBindingRoot(raw []byte) (sharedBindingRoot, error) {
 	return sharedBindingRoot{
 		Scope:          binary.LittleEndian.Uint64(raw[0:]),
 		RootMismatches: binary.LittleEndian.Uint64(raw[40:]),
+		RefusedTask:    binary.LittleEndian.Uint64(raw[48:]),
+		RefusedWork:    binary.LittleEndian.Uint64(raw[56:]),
+	}, nil
+}
+
+// sharedOpaqueAccountHeadBytes is the shared head of struct se_oc_account (TASK,
+// 48 bytes with its 2-word bitmap) and struct se_owk_account (WORK, 40 bytes):
+// a bpf_spin_lock (reads zero), then used, fault, incarnation, reserved, then
+// the 8-byte-aligned scope. The scope word at 24 is enough to prove the account
+// belongs to the binding; the bitmap tail past it is not decoded here.
+const sharedOpaqueAccountHeadBytes = 32
+
+// sharedOpaqueAccount is the used/fault/incarnation/scope head of a TASK or
+// WORK account value, little-endian (full/shared_pool_opaque_charge_candidate.h,
+// full/shared_pool_opaque_work_candidate.h).
+type sharedOpaqueAccount struct {
+	Used, Fault, Incarnation uint32
+	Scope                    uint64
+}
+
+func decodeSharedOpaqueAccount(raw []byte) (sharedOpaqueAccount, error) {
+	if len(raw) < sharedOpaqueAccountHeadBytes {
+		return sharedOpaqueAccount{}, fmt.Errorf("opaque account is %d bytes, want at least %d", len(raw), sharedOpaqueAccountHeadBytes)
+	}
+	return sharedOpaqueAccount{
+		Used:        binary.LittleEndian.Uint32(raw[4:]),
+		Fault:       binary.LittleEndian.Uint32(raw[8:]),
+		Incarnation: binary.LittleEndian.Uint32(raw[12:]),
+		Scope:       binary.LittleEndian.Uint64(raw[24:]),
 	}, nil
 }
 

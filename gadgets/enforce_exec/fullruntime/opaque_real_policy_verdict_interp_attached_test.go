@@ -190,6 +190,12 @@ func (v *opaqueVerdictRun) interpCaseRun(c opaqueInterpCase) {
 	beforeEvals, _ := v.progress()
 	beforeOutcomes := v.terminalOutcomes()
 	beforeSync := v.counters(label, v.c.Maps[WorkSyncWitnessMap], workSyncCounters)
+	// death-retired must stay 0: a child killed while its exec is held (the
+	// SIGKILL-between-passes and held cases) dies with its capsule non-FREE,
+	// but the exec FAILURE terminal settles and frees it before task_free, so
+	// task_free finds it FREE and does not DEATH_RETIRE it. Only a MISSED exec
+	// terminal moves it, which a container cannot force by normal killing.
+	beforeDeathRetired := v.capsuleStats()[opaqueCapDeathRetired]
 	if _, err := v.stdin.Write([]byte(c.command)); err != nil {
 		v.t.Fatal(err)
 	}
@@ -262,6 +268,9 @@ func (v *opaqueVerdictRun) interpCaseRun(c opaqueInterpCase) {
 	works := v.settleRound(label, -1)
 	_, syncExec, syncReturned := v.syncSettled(label, beforeSync)
 	works += int(syncReturned)
+	if d := v.capsuleStats()[opaqueCapDeathRetired] - beforeDeathRetired; d != 0 {
+		v.t.Errorf("%s: capsule death-retired moved by %d; a child killed during its exec must be settled by the failure terminal (capsule FREE before task_free), not DEATH_RETIREd", label, d)
+	}
 	evals, _ := v.progress()
 	if got := evals - beforeEvals; got != c.passes {
 		v.dump(label)

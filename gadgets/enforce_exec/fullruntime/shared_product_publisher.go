@@ -713,12 +713,19 @@ func (p *productRoutePublisher) startImageRetry(c *productCommander, every time.
 		defer p.pollers.Done()
 		t := time.NewTicker(every)
 		defer t.Stop()
+		// The leak check runs on its own faster cadence in this same goroutine,
+		// so sharedRefusalPolls polls confirm a leak in seconds, not minutes, and
+		// it needs no goroutine of its own (Close joins this one).
+		leak := time.NewTicker(sharedLeakPollInterval)
+		defer leak.Stop()
 		for {
 			select {
 			case <-p.pollCtx.Done():
 				return
 			case <-t.C:
 				c.retryImages(p.pollCtx)
+			case <-leak.C:
+				c.runLeakChecks(p.pollCtx, time.Now())
 			}
 		}
 	}()

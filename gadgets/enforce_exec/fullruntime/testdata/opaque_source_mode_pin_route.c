@@ -106,7 +106,7 @@ static void publication_case(__u32 mode, int withdraw, int latch)
 	/* Actual existing abort drops evaluator/reader ownership, not our
 	 * independent protected physical-source barrier. */
 	assert(se_op_exec_reader_abort_quarantined(&task, &bindings[0], 0x1234,
-						   invocation) == SE_OL_OK);
+						   invocation, 0) == SE_OL_OK);
 	assert(bindings[0].records[0].claims == 0);
 	bpf_spin_lock(&routes[0].lock);
 	struct se_route_anchor before = routes[0];
@@ -223,7 +223,7 @@ static void identity_cases(void)
 	assert(se_route_source_latch_locked(&routes[0], &c));
 	bpf_spin_unlock(&routes[0].lock);
 	assert(se_op_exec_reader_abort_quarantined(&task, &bindings[0], 0x1234,
-						   invocation) == SE_OL_OK);
+						   invocation, 0) == SE_OL_OK);
 	assert(se_ol_payload_close(&task) == SE_OL_OK);
 }
 

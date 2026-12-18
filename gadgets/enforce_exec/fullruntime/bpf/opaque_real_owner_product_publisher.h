@@ -1920,6 +1920,8 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 	root->root_mnt_id = anchor.root_mnt_id;
 	root->root_dev = anchor.root_dev;
 	root->root_mismatches = 0;
+	root->refused_task = 0;
+	root->refused_work = 0;
 	if (SE_SMP_MB()) {
 		real_owner_adopt_fail(state);
 		return OPAQUE_REAL_CMD_INVARIANT;

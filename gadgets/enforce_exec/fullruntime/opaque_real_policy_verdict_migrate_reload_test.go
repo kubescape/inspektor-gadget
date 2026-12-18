@@ -78,6 +78,7 @@ const (
 	opaqueCapSuccess        = 10
 	opaqueCapReleaseFault   = 12
 	opaqueCapFault          = 13
+	opaqueCapDeathRetired   = 14
 	opaqueCapStats          = 15
 	opaqueRouteClassOffset  = 56
 	opaqueRoutePhaseOffset  = 60

@@ -78,11 +78,16 @@ func TestBirthParkSourcePins(t *testing.T) {
 			"\t * failed put releases it here and finishes the suspended WORK through\n" +
 			"\t * the missing-target path (-2, counted there: one class). */\n" +
 			"\tif (!result && !se_birth_park_put(&claim, (__u64)child, parent_cookie)) {\n" +
-			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_BIRTH_PARK_SPIN_DIAGNOSTIC\n\t\treal_owner_birth_park_spin();\n#endif\n\t\treturn 0;\n\t}\n" +
-			"\tif (!result)\n\t\tresult = -2;\n#endif\n\tint released = real_owner_child_release_claim(&claim);",
+			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_BIRTH_PARK_SPIN_DIAGNOSTIC\n\t\treal_owner_birth_park_spin();\n#endif\n\t\treturn 0;\n\t}",
+		// A failed park sets -2, drops the unparked child's unstamped receipt
+		// (SE_REAL_OWNER_BIRTH_QUALIFY), then releases the claim.
+		"source releases the claim on a failed park": "int released = real_owner_child_release_claim(&claim);\n\tif (released && result == 0)\n\t\treturn -2;",
 		"target takes the park": pub + "\tint admission = se_birth_park_take((__u64)child, &claim, mode_out);\n#else\n" +
 			"\tint admission = se_route_admit(bpf_get_current_cgroup_id(), &claim);\n#endif",
-		"open-parent failure abandons": "SE_EXEC_EXCLUSION_WITNESS(2);\n" + pub + "\t\tse_birth_park_abandon(mode_out);\n#endif\n" +
+		"open-parent failure abandons": "SE_EXEC_EXCLUSION_WITNESS(2);\n" + pub + "\t\tse_birth_park_abandon(mode_out);\n#endif",
+		// A failed open-parent drops the unborn child's unstamped receipt before
+		// the fail-closed return (SE_REAL_OWNER_BIRTH_QUALIFY).
+		"open-parent failure drops the unborn receipt": "\t\t(void)bpf_map_delete_elem(&opaque_birth_receipts, &unborn_key);\n#endif\n" +
 			"\t\treturn -3; /* fail-closed rate [8], counted by the caller */",
 		"close-parent failure abandons": "close_parent:\n" + pub + "\tse_birth_park_abandon(mode_out);\n#endif",
 		"task_free releases a stale park": pub + "\tse_birth_park_drop(bpf_task_storage_get(&se_birth_parks, task, 0, 0),\n" +

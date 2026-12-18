@@ -59,10 +59,11 @@ const (
 
 // FailClosedRateCounters is the witness map size of a product-publisher
 // object: the classes, then FailClosedRateWorkRetry, the WORK start
-// retry-bound exhaustions (SE_PROFILE_WORK_RETRIES), then (G019 M4, U2)
-// FailClosedRateEntry, then (G019 chain16) FailClosedRateAdmission, then
-// (SUB-10760) FailClosedRateAdoption. Objects
-// built without the product publisher have neither (FailClosedRateLegacyCounters).
+// retry-bound exhaustions (SE_PROFILE_WORK_RETRIES), then
+// FailClosedRateEntry, FailClosedRateAdmission, FailClosedRateAdoption,
+// FailClosedRateQuota and FailClosedRateUnsupported. Objects built without the
+// product publisher have only the classes and WorkRetry
+// (FailClosedRateLegacyCounters).
 //
 // WorkRetry is a subset already counted as a source or evaluation refusal
 // (or a refused terminal fallback). ENTRY counts an exec or a fork on an
@@ -89,23 +90,38 @@ const (
 // no rate), is part of no rate and never makes the node NotReady. It keeps the
 // node Degraded while it happens.
 const (
-	FailClosedRateWorkRetry      = FailClosedRateClasses
-	FailClosedRateEntry          = FailClosedRateClasses + 1
-	FailClosedRateAdmission      = FailClosedRateClasses + 2
-	FailClosedRateAdoption       = FailClosedRateClasses + 3
+	FailClosedRateWorkRetry = FailClosedRateClasses
+	FailClosedRateEntry     = FailClosedRateClasses + 1
+	FailClosedRateAdmission = FailClosedRateClasses + 2
+	FailClosedRateAdoption  = FailClosedRateClasses + 3
+	// QUOTA counts a birth or exec refused only because its own container is
+	// at its fixed TASK or WORK share. Like ADOPTION it is no engine fault:
+	// it is not in Total, and its attempts are taken out of the denominator
+	// so a container that retries cannot dilute a real fault of a neighbour.
+	FailClosedRateQuota = FailClosedRateClasses + 4
+	// UNSUPPORTED counts a fork IG does not support: a fork by a kernel worker
+	// task that IG did not see qualified, or another fork that IG does not
+	// support. Like QUOTA it is no engine fault: it is not in Total, and its
+	// attempts are taken out of the denominator, so these routine forks cannot
+	// dilute a real fault of a neighbour. Only a parent cleanly not-qualified
+	// is UNSUPPORTED; an inconsistent (quarantined, cookie-mismatched) parent
+	// stays a real fault in Total.
+	FailClosedRateUnsupported    = FailClosedRateClasses + 5
 	FailClosedRateLegacyCounters = FailClosedRateClasses + 1
-	FailClosedRateCounters       = FailClosedRateClasses + 4
+	FailClosedRateCounters       = FailClosedRateClasses + 6
 )
 
 // FailClosedRateAttempts is the opaque_real_attempts witness of a
 // product-publisher object: every OWNED birth claim [0] and every exec
-// admission [1] (OWNED, or an ADMISSION fault; never ADOPTION). Their sum is the
-// denominator of Total, ENTRY and ADMISSION.
+// admission [1] (OWNED, or an ADMISSION fault; never ADOPTION). Their sum
+// minus QUOTA and UNSUPPORTED is the denominator of every rate (Total, ENTRY,
+// ADMISSION); Total is at most their sum minus ENTRY, ADMISSION, QUOTA and
+// UNSUPPORTED.
 const FailClosedRateAttempts = 2
 
-// FailClosedRateCells validates a fail-closed rate witness map size: 14
-// with the product publisher (ENTRY, ADMISSION and ADOPTION present), 11
-// without.
+// FailClosedRateCells validates a fail-closed rate witness map size: 16
+// with the product publisher (ENTRY, ADMISSION, ADOPTION, QUOTA and
+// UNSUPPORTED present), 11 without.
 func FailClosedRateCells(maxEntries uint32) (int, error) {
 	switch maxEntries {
 	case FailClosedRateCounters, FailClosedRateLegacyCounters:
@@ -220,6 +236,14 @@ type FailClosedRateVerdict struct {
 	// rate and never sets Degraded: the live node reports it as Degraded
 	// (sharedLiveFailClosed).
 	Adoption uint64
+	// Quota and Unsupported are the QUOTA (own-share refusal) and UNSUPPORTED
+	// (a fork IG does not support) deltas (FailClosedProductRate only). Neither is
+	// in Total or in a rate - both are taken out of the denominator - but the
+	// live node reports either as Degraded while it happens, never NotReady,
+	// the same as Adoption: refusals are occurring, the node is not Healthy,
+	// but no engine fault took it NotReady.
+	Quota       uint64
+	Unsupported uint64
 	// Barrier and BarrierRate are the root barrier's predicate faults
 	// (root_barrier_faults, Strict denied plus Audit allowed) and their rate
 	// per attempt (FailClosedRootBarrier, product objects only). Like
@@ -274,14 +298,14 @@ func FailClosedRate(before, after [FailClosedRateClasses]uint64, attempts uint64
 }
 
 // FailClosedProductRate is FailClosedRate over two snapshots of a
-// product-publisher object's witnesses: the 14-cell rate witness and the
-// opaque_real_attempts births/execs. attempts is births + execs, the shared
-// denominator of Total, ENTRY and ADMISSION. Every counted failure is
-// exactly one attempt (an ADMISSION fault never also counts another class),
-// so Total + Entry + Admission > attempts (or any counter moving backwards)
-// is an error: the verdict is unknown, never zero. ADOPTION is no attempt and
-// not part of that bound. Degraded: Total above the threshold, or ADMISSION
-// above it.
+// product-publisher object's witnesses: the 16-cell rate witness and the
+// opaque_real_attempts births/execs. attempts is births + execs; minus QUOTA
+// and UNSUPPORTED it is the shared denominator of Total, ENTRY and ADMISSION.
+// Every counted failure is exactly one attempt (an ADMISSION fault never also
+// counts another class), so Total + Entry + Admission + Quota + Unsupported >
+// attempts (or any counter moving backwards) is an error: the verdict is
+// unknown, never zero. ADOPTION is no attempt and not part of that bound.
+// Degraded: Total above the threshold, or ADMISSION above it.
 func FailClosedProductRate(before, after [FailClosedRateCounters]uint64, attemptsBefore, attemptsAfter [FailClosedRateAttempts]uint64, threshold float64) (FailClosedRateVerdict, error) {
 	var attempts uint64
 	for i := range attemptsAfter {
@@ -305,24 +329,40 @@ func FailClosedProductRate(before, after [FailClosedRateCounters]uint64, attempt
 	if after[FailClosedRateAdoption] < before[FailClosedRateAdoption] {
 		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed adoption counter moved backwards (%d -> %d)", before[FailClosedRateAdoption], after[FailClosedRateAdoption])
 	}
-	if entry > attempts || admission > attempts-entry {
-		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed entry %d + admission %d exceed %d attempts", entry, admission, attempts)
+	if after[FailClosedRateQuota] < before[FailClosedRateQuota] {
+		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed quota counter moved backwards (%d -> %d)", before[FailClosedRateQuota], after[FailClosedRateQuota])
+	}
+	quota := after[FailClosedRateQuota] - before[FailClosedRateQuota]
+	if after[FailClosedRateUnsupported] < before[FailClosedRateUnsupported] {
+		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed unsupported counter moved backwards (%d -> %d)", before[FailClosedRateUnsupported], after[FailClosedRateUnsupported])
+	}
+	unsupported := after[FailClosedRateUnsupported] - before[FailClosedRateUnsupported]
+	// Each QUOTA (own-share refusal) and UNSUPPORTED (a fork IG does not support)
+	// is one attempt the engine did not fault; neither is ENTRY or ADMISSION.
+	// Take both out of the denominator so one container's own-share or
+	// unsupported forks cannot dilute a neighbour's real fault.
+	if entry > attempts || admission > attempts-entry || quota > attempts-entry-admission || unsupported > attempts-entry-admission-quota {
+		return FailClosedRateVerdict{}, fmt.Errorf("fail-closed entry %d + admission %d + quota %d + unsupported %d exceed %d attempts", entry, admission, quota, unsupported, attempts)
 	}
 	var b, a [FailClosedRateClasses]uint64
 	copy(b[:], before[:])
 	copy(a[:], after[:])
-	v, err := FailClosedRate(b, a, attempts-entry-admission, threshold)
+	v, err := FailClosedRate(b, a, attempts-entry-admission-quota-unsupported, threshold)
 	if err != nil {
 		return FailClosedRateVerdict{}, err
 	}
-	// FailClosedRate checked Total <= attempts - entry - admission; rates
-	// are per attempt, ENTRY and ADMISSION included.
+	// FailClosedRate checked Total <= attempts - entry - admission - quota -
+	// unsupported; rates are per attempt with ENTRY and ADMISSION included but
+	// QUOTA and UNSUPPORTED taken out, so a container at its own share or
+	// doing unsupported forks cannot dilute a neighbour's fault.
+	denom := attempts - quota - unsupported
 	v.Entry, v.Admission = entry, admission
 	v.Adoption = after[FailClosedRateAdoption] - before[FailClosedRateAdoption]
-	if attempts > 0 {
-		v.Rate = float64(v.Total) / float64(attempts)
-		v.EntryRate = float64(entry) / float64(attempts)
-		v.AdmissionRate = float64(admission) / float64(attempts)
+	v.Quota, v.Unsupported = quota, unsupported
+	if denom > 0 {
+		v.Rate = float64(v.Total) / float64(denom)
+		v.EntryRate = float64(entry) / float64(denom)
+		v.AdmissionRate = float64(admission) / float64(denom)
 	}
 	v.Degraded = (v.Total > 0 && v.Rate > threshold) || (admission > 0 && v.AdmissionRate > threshold)
 	return v, nil

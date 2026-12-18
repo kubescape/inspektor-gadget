@@ -53,6 +53,10 @@ se_pool_observe_task_movement(struct se_pool_task_semantic_handle *handle,
 		current->flags |= SE_TASK_QUARANTINED;
 		if (current->eligibility_version < ~0ULL - 1)
 			current->eligibility_version++;
+	} else {
+		/* Already quarantined; a movement is a real fault,
+		 * so a prior quota-only mark must not survive. */
+		current->flags &= ~SE_TASK_QUOTA_HOLD;
 	}
 	if (status == SE_POOL_OK && current->exec.owned)
 		se_exec_fault_locked(&current->exec);

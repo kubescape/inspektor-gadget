@@ -138,6 +138,8 @@ func TestFailClosedRateLayoutMatchesWitness(t *testing.T) {
 		"ENTRY":       FailClosedRateEntry,
 		"ADMISSION":   FailClosedRateAdmission,
 		"ADOPTION":    FailClosedRateAdoption,
+		"QUOTA":       FailClosedRateQuota,
+		"UNSUPPORTED": FailClosedRateUnsupported,
 		"CLASSES":     FailClosedRateCounters,
 	} {
 		define := fmt.Sprintf("#define REAL_OWNER_RATE_%s %d\n", name, index)
@@ -148,15 +150,17 @@ func TestFailClosedRateLayoutMatchesWitness(t *testing.T) {
 	if FailClosedRateWorkRetry != FailClosedRateClasses || FailClosedRateEntry != FailClosedRateClasses+1 ||
 		FailClosedRateAdmission != FailClosedRateClasses+2 ||
 		FailClosedRateAdoption != FailClosedRateClasses+3 ||
-		FailClosedRateCounters != FailClosedRateClasses+4 || FailClosedRateLegacyCounters != FailClosedRateClasses+1 {
+		FailClosedRateQuota != FailClosedRateClasses+4 ||
+		FailClosedRateUnsupported != FailClosedRateClasses+5 ||
+		FailClosedRateCounters != FailClosedRateClasses+6 || FailClosedRateLegacyCounters != FailClosedRateClasses+1 {
 		t.Fatalf("witness layout %d classes, retry %d, entry %d, counters %d/%d", FailClosedRateClasses, FailClosedRateWorkRetry,
 			FailClosedRateEntry, FailClosedRateCounters, FailClosedRateLegacyCounters)
 	}
-	// ENTRY, ADMISSION, ADOPTION and the 14-cell witness exist only with the product publisher;
+	// ENTRY, ADMISSION, ADOPTION, QUOTA, UNSUPPORTED and the 16-cell witness exist only with the product publisher;
 	// other objects keep 11 cells. attempts has births [0] and execs [1].
 	squashed := squashSpace(source)
 	for _, want := range []string{
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n#define REAL_OWNER_RATE_ENTRY 11\n#define REAL_OWNER_RATE_ADMISSION 12\n#define REAL_OWNER_RATE_ADOPTION 13\n#define REAL_OWNER_RATE_CLASSES 14\n#else\n#define REAL_OWNER_RATE_CLASSES 11\n#endif",
+		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n#define REAL_OWNER_RATE_ENTRY 11\n#define REAL_OWNER_RATE_ADMISSION 12\n#define REAL_OWNER_RATE_ADOPTION 13\n#define REAL_OWNER_RATE_QUOTA 14\n#define REAL_OWNER_RATE_UNSUPPORTED 15\n#define REAL_OWNER_RATE_CLASSES 16\n#else\n#define REAL_OWNER_RATE_CLASSES 11\n#endif",
 		"__uint(max_entries, 2); __uint(map_flags, BPF_F_RDONLY); __type(key, __u32); __type(value, __u64); } opaque_real_attempts SEC(\".maps\");",
 	} {
 		if !strings.Contains(squashed, squashSpace(want)) {
@@ -239,6 +243,40 @@ func TestFailClosedProductRateAdoption(t *testing.T) {
 	back[FailClosedRateAdoption] = 1
 	if _, err := FailClosedProductRate(back, zero, [2]uint64{}, [2]uint64{0, 500}, 0); err == nil {
 		t.Fatal("ADOPTION moving backwards accepted")
+	}
+}
+
+// TestFailClosedProductRateUnsupported: UNSUPPORTED (a fork IG cannot own) is
+// no attempt the engine faulted; like QUOTA it is kept out of Total and out of
+// the denominator, so heavy unsupported forks never dilute a real fault of a
+// neighbour, and alone it never degrades the node.
+func TestFailClosedProductRateUnsupported(t *testing.T) {
+	var zero, after [FailClosedRateCounters]uint64
+	// Alone (every attempt an unsupported fork): reported, not in Total, not
+	// rate-degraded (the live node degrades on Unsupported > 0, never here).
+	after[FailClosedRateUnsupported] = 9000
+	if v, err := FailClosedProductRate(zero, after, [2]uint64{}, [2]uint64{0, 9000}, FailClosedRateNotReadyThreshold); err != nil || v.Degraded || v.Total != 0 || v.Admission != 0 || v.Unsupported != 9000 {
+		t.Fatalf("UNSUPPORTED alone: %+v %v", v, err)
+	}
+	// 10,000 unsupported forks beside one real storage-refusal fault in 101
+	// owned attempts: taken out of the denominator, the single fault keeps a
+	// rate above the NotReady threshold instead of being diluted to nothing.
+	var b, a [FailClosedRateCounters]uint64
+	a[FailClosedRateUnsupported] = 10000
+	a[4] = 1 // storage-refusal, a real Total fault
+	v, err := FailClosedProductRate(b, a, [2]uint64{}, [2]uint64{10101, 0}, FailClosedRateNotReadyThreshold)
+	if err != nil || !v.Degraded || v.Total != 1 || v.Rate <= FailClosedRateNotReadyThreshold {
+		t.Fatalf("a real fault beside heavy UNSUPPORTED must stay NotReady, undiluted: %+v %v", v, err)
+	}
+	back := zero
+	back[FailClosedRateUnsupported] = 1
+	if _, err := FailClosedProductRate(back, zero, [2]uint64{}, [2]uint64{0, 1}, 0); err == nil {
+		t.Fatal("UNSUPPORTED moving backwards accepted")
+	}
+	over := zero
+	over[FailClosedRateUnsupported] = 2
+	if _, err := FailClosedProductRate(zero, over, [2]uint64{}, [2]uint64{0, 1}, 0); err == nil {
+		t.Fatal("UNSUPPORTED above attempts accepted")
 	}
 }
 

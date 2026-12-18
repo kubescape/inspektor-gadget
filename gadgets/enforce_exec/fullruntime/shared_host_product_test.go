@@ -35,7 +35,14 @@ func sharedProductExactManifest() *operators.NativeResources {
 	}
 	for _, name := range sharedProductManifestPrograms {
 		if _, ok := r.Programs[name]; !ok {
-			r.Programs[name] = operators.NativeProgramResource{Type: uint32(ebpf.LSM), Target: sharedProgramDisabled}
+			// An optional program (sharedCandidateOptionalSet, e.g.
+			// real_owner_fsmount_settle) carries its real attach
+			// target: the validator refuses an optional program left disabled.
+			target := sharedProgramDisabled
+			if real, optional := sharedCandidateOptionalSet[name]; optional {
+				target = real
+			}
+			r.Programs[name] = operators.NativeProgramResource{Type: uint32(ebpf.LSM), Target: target}
 		}
 	}
 	return r

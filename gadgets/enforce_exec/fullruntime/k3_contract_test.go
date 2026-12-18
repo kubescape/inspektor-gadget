@@ -216,7 +216,7 @@ func TestK3ExitTable(t *testing.T) {
 			{verdict, "/* K3: an Audit pass no finish program decided. */\n\tif (REAL_OWNER_K3_EXEC_FAULT(mode))\n\t\tmode = 2;", 1},
 		}, execFault...),
 		"exec: continuation refused": append([]pin{
-			{verdict, "long verdict = real_owner_policy_failure_global(ctx, mode);", 1},
+			{verdict, "long verdict = real_owner_policy_failure_global(ctx, mode, 0);", 1},
 			{verdict, "return REAL_OWNER_POLICY_FAILURE(ctx, (__u64)bpf_get_current_task_btf(),", 1},
 		}, execFault...),
 		"exec: Audit would-deny": terminal,
@@ -242,7 +242,10 @@ func TestK3ExitTable(t *testing.T) {
 			birth,
 		},
 		"fork: missing target": {
-			{verdict, "se_birth_park_abandon(&mode);\n#endif\n\treal_owner_child_missing_target();\n\tif (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())\n\t\treturn -1;", 1},
+			{verdict, "se_birth_park_abandon(&mode);\n#endif", 1},
+			// The missed tail call drops the parked child's unstamped birth
+			// receipt before reporting the miss; strict denies.
+			{verdict, "(void)bpf_map_delete_elem(&opaque_birth_receipts, &missed_child);\n#endif\n\treal_owner_child_missing_target();\n\tif (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())\n\t\treturn -1;", 1},
 			birth,
 		},
 		"fork: target failure": {

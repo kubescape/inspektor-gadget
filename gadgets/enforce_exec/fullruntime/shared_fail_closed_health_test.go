@@ -198,6 +198,40 @@ func TestSharedFailClosedAdoption(t *testing.T) {
 	requireFailClosedState(t, g, SharedFailClosedHealthy, "after a quiet window")
 }
 
+// TestSharedFailClosedQuotaUnsupported: a container at its own TASK/WORK share
+// (QUOTA), or doing forks IG cannot own (UNSUPPORTED), degrades the node while
+// it happens and never makes it NotReady - both are out of Total and the rate -
+// and the Degraded message names the count. Each refusal has an attempt (unlike
+// ADOPTION), so the witness stays consistent.
+func TestSharedFailClosedQuotaUnsupported(t *testing.T) {
+	for _, tc := range []struct {
+		name, label string
+		cell        int
+	}{
+		{"quota", "quota=", FailClosedRateQuota},
+		{"unsupported", "unsupported=", FailClosedRateUnsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, w := newSharedFailClosedTest(t, true, true)
+			busy := func(w *sharedFailClosedFake) { w.attempts[0] += 200; w.rates[tc.cell] += 200 }
+			for end := w.clock().Add(2 * FailClosedRateNotReadyWindow); w.clock().Before(end); {
+				w.tick(f, busy)
+				h := requireFailClosedState(t, f, SharedFailClosedDegraded, "only the busy container runs")
+				if h.Recent.Total != 0 || h.Recent.Admission != 0 || h.Sustained.Degraded {
+					t.Fatalf("%s is not pure-degraded: %+v", tc.name, h)
+				}
+			}
+			if _, err := f.report(); err == nil || !strings.Contains(err.Error(), tc.label) {
+				t.Fatalf("Degraded does not name %q: %v", tc.label, err)
+			}
+			for end := w.clock().Add(2 * FailClosedRateDegradedWindow); w.clock().Before(end); {
+				w.tick(f, sharedFailClosedQuiet(5))
+			}
+			requireFailClosedState(t, f, SharedFailClosedHealthy, "after a quiet window")
+		})
+	}
+}
+
 // TestSharedFailClosedInFlightAttempt: an attempt counted in one sample and
 // its failure in the next (with no new attempt) is a refusal, not an
 // inconsistent witness: the window's attempts start one sample earlier.
@@ -379,9 +413,9 @@ func waitSharedFailClosed(t *testing.T, n *NodeEnforcer, want SharedFailClosedSt
 }
 
 // TestSharedNodeFailClosedLive: a product node polls its witness; the
-// Degraded state reaches Ready and Inspect (checkLiveReceipts) but not the
-// teardown result; StopNode joins the poller. An Unknown witness is a
-// sticky fault that StopNode reports.
+// Degraded state reaches Ready but neither Inspect (checkLiveReceipts: a
+// warning must not unprotect the bindings) nor the teardown result; StopNode joins the poller. An Unknown witness is a
+// sticky fault that Inspect and StopNode report.
 func TestSharedNodeFailClosedLive(t *testing.T) {
 	host := &sharedFakeNativeHost{manifest: sharedProductFakeManifest()}
 	n, err := sharedStartProductFakeNode(t, host, SharedFailClosedPollMin)
@@ -402,8 +436,8 @@ func TestSharedNodeFailClosedLive(t *testing.T) {
 	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || !errors.Is(err, ErrSharedFailClosedDegraded) {
 		t.Fatalf("Ready while Degraded: %v", err)
 	}
-	if err := n.checkLiveReceipts(); !errors.Is(err, ErrSharedFailClosedDegraded) {
-		t.Fatalf("Inspect health while Degraded: %v", err)
+	if err := n.checkLiveReceipts(); err != nil {
+		t.Fatalf("Inspect health while Degraded: %v, want no binding fault", err)
 	}
 	f := n.host.live.failClosed
 	if err := n.StopNode(t.Context()); err != nil {
@@ -426,13 +460,16 @@ func TestSharedNodeFailClosedLive(t *testing.T) {
 	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedFailClosedUnknown) {
 		t.Fatalf("Ready while Unknown: %v", err)
 	}
+	if err := n.checkLiveReceipts(); !errors.Is(err, ErrSharedFailClosedUnknown) {
+		t.Fatalf("Inspect health while Unknown: %v", err)
+	}
 	if err := n.StopNode(t.Context()); !errors.Is(err, ErrSharedFailClosedUnknown) || !errors.Is(err, syscall.EIO) {
 		t.Fatalf("StopNode with an Unknown witness: %v", err)
 	}
 }
 
 // TestSharedNodeFailClosedSelection: a product object on its product
-// publisher is gated and must carry the 14-cell witness; an object without
+// publisher is gated and must carry the 16-cell witness; an object without
 // a witness runs no poller; a publisher override is reported only; the poll
 // interval is bounded.
 func TestSharedNodeFailClosedSelection(t *testing.T) {
@@ -598,5 +635,47 @@ func TestSharedFailClosedRootBarrier(t *testing.T) {
 
 	if _, err := newSharedLiveFailClosed((&sharedFailClosedFake{}).read, func() (uint64, error) { return 0, nil }, nil, false, false, SharedFailClosedPollInterval, nil); err == nil {
 		t.Fatal("a barrier class on a legacy witness was accepted")
+	}
+}
+
+// TestSharedFailClosedWindowOwnLimitNoDilute: the root-barrier and exec-map
+// rates use the same denominator as FailClosedProductRate - QUOTA and
+// UNSUPPORTED attempts removed - so a neighbour's own-share or unsupported-fork
+// refusals cannot dilute a real barrier or exec-map fault. A single fault at
+// 0.2% (above the 0.1% NotReady threshold) must stay above it even when a
+// neighbour adds 200000 QUOTA/UNSUPPORTED attempts. Before the window() fix
+// both rates fell to ~0.0005% and the node was only Degraded.
+func TestSharedFailClosedWindowOwnLimitNoDilute(t *testing.T) {
+	nz := func() (uint64, error) { return 0, nil }
+	f, err := newSharedLiveFailClosed((&sharedFailClosedFake{}).read, nz, nz, true, true, SharedFailClosedPollInterval, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Unix(1_000_000, 0)
+	mk := func(dt time.Duration, attempts0, quota, unsupported, barrier, execMap uint64) sharedFailClosedSample {
+		s := sharedFailClosedSample{at: base.Add(dt), barrier: barrier, execMap: execMap}
+		s.attempts[0] = attempts0
+		s.rates[FailClosedRateQuota] = quota
+		s.rates[FailClosedRateUnsupported] = unsupported
+		return s
+	}
+	// 500 real attempts with one barrier and one exec-map fault = 0.2% each;
+	// a neighbour adds 100000 QUOTA and 100000 UNSUPPORTED attempts (each also
+	// counted in attempts[0]).
+	prev := mk(0, 0, 0, 0, 0, 0)
+	now := mk(FailClosedRateNotReadyWindow, 500+200000, 100000, 100000, 1, 1)
+	f.samples = []sharedFailClosedSample{prev, now}
+	v, _, err := f.window(FailClosedRateNotReadyWindow, FailClosedRateNotReadyThreshold)
+	if err != nil {
+		t.Fatalf("window: %v", err)
+	}
+	if v.BarrierRate <= FailClosedRateNotReadyThreshold {
+		t.Fatalf("barrier rate %.6f at or below NotReady threshold %.4f: QUOTA/UNSUPPORTED attempts were not removed from the denominator", v.BarrierRate, FailClosedRateNotReadyThreshold)
+	}
+	if v.ExecMapRate <= FailClosedRateNotReadyThreshold {
+		t.Fatalf("exec-map rate %.6f at or below NotReady threshold %.4f: QUOTA/UNSUPPORTED attempts were not removed from the denominator", v.ExecMapRate, FailClosedRateNotReadyThreshold)
+	}
+	if !v.Degraded {
+		t.Fatalf("a 0.2%% barrier/exec-map fault must set Degraded (NotReady): %+v", v)
 	}
 }

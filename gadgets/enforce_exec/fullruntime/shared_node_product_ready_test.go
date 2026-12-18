@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/operators"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/operators/ebpf/nativeattach"
@@ -237,6 +238,303 @@ func TestSharedProductHealthRouting(t *testing.T) {
 	}
 	if err := (sharedLiveHealth{unavailable: true}).check(); err != ErrSharedNativeUnavailable { //nolint:errorlint // Assert the qualification check still returns the exact sentinel (unchanged behaviour).
 		t.Fatalf("unavailable check: %v", err)
+	}
+}
+
+// sharedExitCreditAt builds a one-window sharedLiveExitCredit with an injected
+// reading and a fixed clock, for the routing table.
+func sharedExitCreditAt(mut func(*[ExitCreditCounters]uint64), readErr error) *sharedLiveExitCredit {
+	base := [ExitCreditCounters]uint64{ExitCreditInserted: 5}
+	now := base
+	mut(&now)
+	clk := time.Unix(1_000_000, 0)
+	return &sharedLiveExitCredit{
+		capacity: 8192, baseline: base,
+		read: func() ([ExitCreditCounters]uint64, error) { return now, readErr },
+		now:  func() time.Time { return clk },
+	}
+}
+
+// markLive raises Live and HighCrossed to the high-water mark (75% of 8192 =
+// 6144) in a window, the soft "node table over 75% full" cause.
+func markLive(c *[ExitCreditCounters]uint64) {
+	c[ExitCreditInserted] += 6200
+	c[ExitCreditSettled] += 6200
+	c[ExitCreditLive] = 6200
+	c[ExitCreditHighWater] = 6200
+	c[ExitCreditHighCrossed]++
+}
+
+// TestSharedProductExitCreditRouting: the credit-at-exit witness routes
+// the two soft causes (an account-overflow-only window, and the high-water mark
+// alone) to Degraded (the node stays Ready), and every hard cause - alone or
+// together with a soft cause - to NotReady. The hard-with-soft rows are the
+// mutant guards for SoftDegradedOnly: drop its Faults==0 term and every
+// fault+soft row wrongly degrades; drop the hard==0 term and every
+// refused/slow-path+soft row wrongly degrades; drop the AccountOverflowed term
+// and "account overflow" wrongly sticks NotReady; drop the HighWater term and
+// "high-water mark" wrongly sticks NotReady.
+func TestSharedProductExitCreditRouting(t *testing.T) {
+	soft := map[string]func(*[ExitCreditCounters]uint64){
+		"account-overflow": func(c *[ExitCreditCounters]uint64) {
+			c[ExitCreditInserted] += 3
+			c[ExitCreditSettled] += 3
+			c[ExitCreditAccountOverflow] += 2
+		},
+		"high-water mark": markLive,
+	}
+	// Every hard cause: each alone is NotReady, and each paired with a soft
+	// cause is still NotReady (the hard cause wins).
+	hard := map[string]func(*[ExitCreditCounters]uint64){
+		"overflow":        func(c *[ExitCreditCounters]uint64) { c[ExitCreditOverflow]++ },
+		"busy":            func(c *[ExitCreditCounters]uint64) { c[ExitCreditBusy]++ },
+		"blocked":         func(c *[ExitCreditCounters]uint64) { c[ExitCreditBlocked]++ },
+		"dir-pending":     func(c *[ExitCreditCounters]uint64) { c[ExitCreditDirPending]++ },
+		"dir-faulted":     func(c *[ExitCreditCounters]uint64) { c[ExitCreditDirFaulted]++ },
+		"tomb-fault":      func(c *[ExitCreditCounters]uint64) { c[ExitCreditTombFault]++ },
+		"unsettled-fault": func(c *[ExitCreditCounters]uint64) { c[ExitCreditUnsettledFault]++ },
+		"held-stuck":      func(c *[ExitCreditCounters]uint64) { c[ExitCreditHeldStuck]++ },
+		"stale":           func(c *[ExitCreditCounters]uint64) { c[ExitCreditStale]++ },
+	}
+	type tcase struct {
+		mut               func(*[ExitCreditCounters]uint64)
+		readErr           error
+		notReady, degrade bool
+	}
+	cases := map[string]tcase{
+		"healthy":            {func(c *[ExitCreditCounters]uint64) { c[ExitCreditInserted] += 3; c[ExitCreditSettled] += 3 }, nil, false, false},
+		"witness unreadable": {func(c *[ExitCreditCounters]uint64) {}, errors.New("read failed"), true, false},
+		"counter backwards":  {func(c *[ExitCreditCounters]uint64) { c[ExitCreditInserted] = 0 }, nil, true, false},
+	}
+	for sn, sf := range soft {
+		cases[sn] = tcase{sf, nil, false, true} // soft alone: Degraded, Ready
+		for hn, hf := range hard {
+			sf, hf := sf, hf
+			cases[hn] = tcase{hf, nil, true, false} // hard alone: NotReady
+			cases[hn+"+"+sn] = tcase{func(c *[ExitCreditCounters]uint64) { sf(c); hf(c) }, nil, true, false}
+		}
+		// a soft cause together with an Unknown (unreadable) is still NotReady
+		cases[sn+"+unreadable"] = tcase{sf, errors.New("read failed"), true, false}
+	}
+	for name, tc := range cases {
+		h := sharedLiveHealth{exit: sharedExitCreditAt(tc.mut, tc.readErr)}
+		notReady, degraded := h.checks()
+		if (len(notReady) != 0) != tc.notReady || (len(degraded) != 0) != tc.degrade {
+			t.Errorf("%s: notReady %v degraded %v, want notReady=%v degraded=%v", name, notReady, degraded, tc.notReady, tc.degrade)
+		}
+		if err := sharedProductReady(h, nil); (err != nil) != tc.notReady || err != nil && !errors.Is(err, ErrSharedNodeNotReady) {
+			t.Errorf("%s: product Ready %v, want notReady=%v", name, err, tc.notReady)
+		}
+	}
+}
+
+// TestSharedExitCreditMarkWindow proves the high-water mark is a windowed
+// Degraded, not a sticky node fault: Degraded while Live is at the mark and for
+// FailClosedRateDegradedWindow after the last crossing, healthy after, and a
+// second crossing long after the first re-opens it (the fixed-baseline trap:
+// HighCrossed and the HighWater gauge stay set for ever, so the window must key
+// on a rise since the last check, not on their absolute value).
+func TestSharedExitCreditMarkWindow(t *testing.T) {
+	base := [ExitCreditCounters]uint64{ExitCreditInserted: 10}
+	var now [ExitCreditCounters]uint64
+	var clk time.Time
+	e := &sharedLiveExitCredit{
+		capacity: 8192, baseline: base,
+		read: func() ([ExitCreditCounters]uint64, error) { return now, nil },
+		now:  func() time.Time { return clk },
+	}
+	degradedNow := func() bool {
+		err := e.check()
+		if err != nil && !errors.Is(err, ErrSharedExitCreditDegraded) {
+			t.Fatalf("mark window became a sticky fault: %v", err)
+		}
+		return err != nil
+	}
+	t0 := time.Unix(2_000_000, 0)
+	// Crossing: Live at the mark (6200 >= 6144), one upward crossing.
+	clk = t0
+	now = base
+	now[ExitCreditInserted] += 6200
+	now[ExitCreditSettled] += 6200
+	now[ExitCreditLive] = 6200
+	now[ExitCreditHighWater] = 6200
+	now[ExitCreditHighCrossed] = base[ExitCreditHighCrossed] + 1
+	if !degradedNow() {
+		t.Fatal("not Degraded at the crossing")
+	}
+	// Live drains below the mark; no new crossing. HighCrossed and the gauge
+	// stay set (the trap). Degraded at 59s, healthy at 60s.
+	now[ExitCreditLive] = 100
+	clk = t0.Add(59 * time.Second)
+	if !degradedNow() {
+		t.Error("not Degraded at 59s after the crossing")
+	}
+	clk = t0.Add(FailClosedRateDegradedWindow)
+	if degradedNow() {
+		t.Error("still Degraded at 60s - the mark window is sticky (trap not handled)")
+	}
+	// A long-past single crossing must not re-arm: still healthy much later
+	// though HighCrossed/gauge are still above baseline.
+	clk = t0.Add(10 * time.Minute)
+	if degradedNow() {
+		t.Error("a long-past crossing kept the node Degraded (fixed-baseline trap)")
+	}
+	// A genuine second crossing (HighCrossed rises again, Live at the mark)
+	// re-opens the window.
+	t1 := t0.Add(10 * time.Minute)
+	clk = t1
+	now[ExitCreditLive] = 6200
+	now[ExitCreditHighCrossed] = base[ExitCreditHighCrossed] + 2
+	if !degradedNow() {
+		t.Fatal("a second crossing did not re-open the mark window")
+	}
+	now[ExitCreditLive] = 100
+	clk = t1.Add(59 * time.Second)
+	if !degradedNow() {
+		t.Error("second window: not Degraded at 59s")
+	}
+	clk = t1.Add(FailClosedRateDegradedWindow)
+	if degradedNow() {
+		t.Error("second window: still Degraded at 60s")
+	}
+	if f := e.fault; f != nil {
+		t.Errorf("the mark window latched a sticky fault: %v", f)
+	}
+}
+
+// TestSharedExitCreditMarkWindowPeaks covers the peak cases the window must
+// not drop: a crossing that drained between two checks, a long period above
+// the mark that then drops, and a gauge that rises below the mark under
+// account-overflow (which must not open the mark window).
+func TestSharedExitCreditMarkWindowPeaks(t *testing.T) {
+	base := [ExitCreditCounters]uint64{ExitCreditInserted: 10}
+	build := func() (*sharedLiveExitCredit, *[ExitCreditCounters]uint64, *time.Time) {
+		now := base
+		var clk time.Time
+		e := &sharedLiveExitCredit{
+			capacity: 8192, baseline: base,
+			read: func() ([ExitCreditCounters]uint64, error) { return now, nil },
+			now:  func() time.Time { return clk },
+		}
+		return e, &now, &clk
+	}
+	markText := func(err error) bool { return err != nil && strings.Contains(err.Error(), "node's table") }
+	overflowText := func(err error) bool { return err != nil && strings.Contains(err.Error(), "container's share") }
+
+	// 1. A peak between two checks: HighCrossed rose and the gauge is at 6200,
+	//    but Live already drained to 100 by the check. Must be Degraded.
+	e, now, clk := build()
+	t0 := time.Unix(5_000_000, 0)
+	*clk = t0
+	now[ExitCreditInserted] += 6200
+	now[ExitCreditSettled] += 6200
+	now[ExitCreditHighWater] = 6200
+	now[ExitCreditHighCrossed] = base[ExitCreditHighCrossed] + 1
+	now[ExitCreditLive] = 100 // drained before the poll
+	if err := e.check(); !markText(err) {
+		t.Errorf("drained peak not reported as a mark Degraded: %v", err)
+	}
+	*clk = t0.Add(59 * time.Second)
+	if err := e.check(); !markText(err) {
+		t.Errorf("drained peak: not Degraded at 59s: %v", err)
+	}
+	*clk = t0.Add(FailClosedRateDegradedWindow)
+	if err := e.check(); err != nil {
+		t.Errorf("drained peak: still Degraded at 60s: %v", err)
+	}
+
+	// 2. Live at the mark for 5 minutes, then drops. Must stay Degraded the
+	//    full window after the drop, not heal at once.
+	e, now, clk = build()
+	t0 = time.Unix(6_000_000, 0)
+	now[ExitCreditInserted] += 7000
+	now[ExitCreditSettled] += 7000
+	now[ExitCreditHighWater] = 6200
+	now[ExitCreditHighCrossed] = base[ExitCreditHighCrossed] + 1
+	now[ExitCreditLive] = 6200
+	for s := 0; s <= 300; s += 30 { // held above the mark for 5 min
+		*clk = t0.Add(time.Duration(s) * time.Second)
+		if err := e.check(); !markText(err) {
+			t.Fatalf("held at mark: not Degraded at %ds: %v", s, err)
+		}
+	}
+	drop := t0.Add(300 * time.Second)
+	now[ExitCreditLive] = 100
+	*clk = drop.Add(59 * time.Second)
+	if err := e.check(); !markText(err) {
+		t.Errorf("held at mark then dropped: not Degraded 59s after the drop: %v", err)
+	}
+	*clk = drop.Add(FailClosedRateDegradedWindow)
+	if err := e.check(); err != nil {
+		t.Errorf("held at mark then dropped: still Degraded 60s after the drop: %v", err)
+	}
+
+	// 3. account-overflow active, gauge rises 4000 -> 5000 (below the 6144
+	//    mark), Live below the mark. Only the overflow text, never the mark.
+	e, now, clk = build()
+	t0 = time.Unix(7_000_000, 0)
+	*clk = t0
+	now[ExitCreditAccountOverflow]++
+	now[ExitCreditHighWater] = 4000
+	now[ExitCreditLive] = 4000
+	if err := e.check(); !overflowText(err) || markText(err) {
+		t.Errorf("overflow + gauge 4000: want overflow-only, got %v", err)
+	}
+	*clk = t0.Add(time.Second)
+	now[ExitCreditAccountOverflow]++
+	now[ExitCreditHighWater] = 5000
+	now[ExitCreditLive] = 5000
+	if err := e.check(); !overflowText(err) || markText(err) {
+		t.Errorf("overflow + gauge rose to 5000 (below mark): want overflow-only, got %v", err)
+	}
+}
+
+// TestSharedExitCreditSticky proves every hard cause (and a soft cause that
+// arrives after it) stays a sticky NotReady: once latched the fault persists
+// even when the witness reads clean. The latch mutant guard: if softWindow
+// latched the soft error in e.fault, the clean re-read below would still be
+// NotReady and the first case (soft then clean) would fail.
+func TestSharedExitCreditSticky(t *testing.T) {
+	base := [ExitCreditCounters]uint64{ExitCreditInserted: 10}
+	build := func() (*sharedLiveExitCredit, *[ExitCreditCounters]uint64, *time.Time) {
+		now := base
+		clk := time.Unix(3_000_000, 0)
+		e := &sharedLiveExitCredit{
+			capacity: 8192, baseline: base,
+			read: func() ([ExitCreditCounters]uint64, error) { return now, nil },
+			now:  func() time.Time { return clk },
+		}
+		return e, &now, &clk
+	}
+	// A soft cause then a clean read must NOT be sticky (not latched).
+	e, now, _ := build()
+	now[ExitCreditAccountOverflow]++
+	if err := e.check(); !errors.Is(err, ErrSharedExitCreditDegraded) {
+		t.Fatalf("account overflow not Degraded: %v", err)
+	}
+	*now = base // clean; window still open but delta gone is irrelevant
+	// far future so the window is closed; clean reading -> healthy, not sticky
+	e.now = func() time.Time { return time.Unix(3_000_000, 0).Add(time.Hour) }
+	if err := e.check(); err != nil {
+		t.Fatalf("soft cause latched sticky: %v", err)
+	}
+	// Each hard cause latches: NotReady, and stays so after a clean read.
+	for name, hf := range map[string]func(*[ExitCreditCounters]uint64){
+		"lease fault": func(c *[ExitCreditCounters]uint64) { c[ExitCreditLeaseFault]++ },
+		"stale":       func(c *[ExitCreditCounters]uint64) { c[ExitCreditStale]++ },
+		"overflow":    func(c *[ExitCreditCounters]uint64) { c[ExitCreditOverflow]++ },
+		"dir-pending": func(c *[ExitCreditCounters]uint64) { c[ExitCreditDirPending]++ },
+	} {
+		e, now, _ := build()
+		hf(now)
+		first := e.check()
+		if first == nil || errors.Is(first, ErrSharedExitCreditDegraded) {
+			t.Errorf("%s: not a sticky NotReady fault: %v", name, first)
+		}
+		*now = base
+		if again := e.check(); again == nil || again.Error() != first.Error() {
+			t.Errorf("%s: not sticky after a clean read: %v", name, again)
+		}
 	}
 }
 
