@@ -158,12 +158,18 @@ type sharedLeakWatch struct {
 // later in the same container can be shown as unreaped processes (ExecTaskLimit)
 // until a check finds 0 held and clears the latch; only the node text and the
 // reason are affected, never a verdict. Upgrade: key the latch to the held set.
+//
+// watchUnreaped keeps the check due past the refusal window. Only an agreed
+// readable result that saw a held TASK while the latch was set sets it, and an
+// agreed readable result with no held TASK clears it, so a gauge that stays at
+// its share after its holders were reaped does not keep the check polling.
 type sharedLeakReport struct {
 	refusedTaskActive, refusedWorkActive bool
 	taskUsed, workUsed, unreaped         uint64
 	state                                SharedLeakState
 	suspected                            uint64
 	unreapedLatch                        bool
+	watchUnreaped                        bool
 }
 
 // workAccount reads the slot's WORK account (used evaluation slots, fault flag)

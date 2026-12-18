@@ -2536,7 +2536,9 @@ gauge cannot be read is unreadable: the check then reports Unreadable, never a
 leak count. The check is due for 5 min after the binding's last own-limit
 refusal, and stays due while a leak is suspected, while the last result was
 Unreadable, or while held TASK slots are counted as unreaped; that last one
-ends only after three readable polls in a row see no held TASK slot. It does not track which cgroup a live owner runs in: see
+ends after three readable polls in a row see no held TASK slot, and an exit
+gauge that stays at its share after that does not start the check again (a new
+own-limit refusal does). It does not track which cgroup a live owner runs in: see
 gap 5 (migration relabel) below.
 
 **Ancestor membership is node-wide (accepted residual, G020 re-review).** The

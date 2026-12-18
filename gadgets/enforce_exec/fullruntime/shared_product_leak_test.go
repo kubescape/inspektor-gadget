@@ -340,7 +340,7 @@ func TestSharedLeakDue(t *testing.T) {
 		t.Error("Checked with 0 suspected is not itself a reason to stay due")
 	}
 	if !sharedLeakDue(now.Add(-time.Hour), now, 0, SharedLeakChecked, true) {
-		t.Error("unreaped latch set: stays due after the window")
+		t.Error("held unreaped TASKs watched: stays due after the window")
 	}
 }
 
@@ -475,6 +475,15 @@ func TestApplyUnreapedShare(t *testing.T) {
 	applyUnreapedShare(&r, 0, 0, true)
 	if !r.unreapedLatch {
 		t.Error("a held TASK in some poll of the agreement must keep the latch")
+	}
+	if !r.watchUnreaped {
+		t.Error("a held TASK under the latch must keep the unreaped watch")
+	}
+	// No held TASK in any poll clears the watch, whatever the latch.
+	r = sharedLeakReport{state: SharedLeakChecked, unreapedLatch: true, watchUnreaped: true}
+	applyUnreapedShare(&r, 0, 0, false)
+	if r.watchUnreaped {
+		t.Error("an agreed readable result with no held TASK must clear the watch")
 	}
 	// An Unreadable result must NOT clear the latch: held reads 0 only
 	// because the check could not run.
@@ -640,5 +649,55 @@ func TestRunLeakChecksUnreapedOutlivesDueWindow(t *testing.T) {
 	tick(3)
 	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakNotDue || len(c.heldLeaks()) != 0 {
 		t.Fatalf("after the latch cleared: state %v heldLeaks %+v, want NotDue and none", rep.state, c.heldLeaks())
+	}
+}
+
+// TestRunLeakChecksIdleWhileGaugeStaysFull: the exit gauge can stay at its
+// share after the held TASKs are reaped (its tombstones outlive them). Once
+// three readable polls see no held TASK the check goes idle, and a gauge that
+// stays full does not start it again: no scan in the next 60 ticks.
+func TestRunLeakChecksIdleWhileGaugeStaysFull(t *testing.T) {
+	const scope = 0xa00
+	c := readableLeakCommander(scope, []uint64{1, 2}, 2, 2) // share 2, gauge at share
+	t0 := time.Unix(10_000_000, 0)
+	c.leaks = map[uint32]*sharedLeakWatch{0: {scope: scope, taskPrev: 5, taskAt: t0}}
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 5, 0)}
+	now := t0
+	scans := 0
+	tick := func(n int) {
+		for range n {
+			now = now.Add(sharedLeakPollInterval)
+			c.runLeakChecks(context.Background(), now)
+			if p := c.leaks[0].polls; len(p) > 0 && p[len(p)-1].kind == sharedPollReadable {
+				scans++
+			}
+		}
+	}
+	tick(int((sharedLeakDueWindow+4*sharedLeakPollInterval)/sharedLeakPollInterval) + 1)
+	if held := c.heldLeaks(); len(held) != 1 || held[0].Unreaped != 2 {
+		t.Fatalf("after the due window: heldLeaks %+v, want 2 unreaped", held)
+	}
+	// Reaped: both TASK charges free and TASK use 0; the gauge stays at 2/2.
+	c.taskCharges.(sharedFakeMap)[0] = make([]byte, sharedTaskChargeBytes)
+	c.taskCharges.(sharedFakeMap)[1] = make([]byte, sharedTaskChargeBytes)
+	c.taskAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 0, 0, 0, scope)}
+	tick(3)
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakChecked || rep.unreaped != 0 || rep.suspected != 0 {
+		t.Fatalf("three empty readable polls: state %v unreaped %d suspected %d, want Checked 0 0", rep.state, rep.unreaped, rep.suspected)
+	}
+	scans = 0
+	tick(60)
+	if scans != 0 {
+		t.Fatalf("gauge left full, nothing held, no refusal: %d of 60 ticks scanned, want 0", scans)
+	}
+	if rep, _ := c.leakReport(0, scope); rep.unreaped != 0 || rep.suspected != 0 || len(c.heldLeaks()) != 0 {
+		t.Fatalf("idle: unreaped %d suspected %d heldLeaks %+v, want 0 0 none", rep.unreaped, rep.suspected, c.heldLeaks())
+	}
+	// A new own-limit refusal makes the check due again.
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 6, 0)}
+	scans = 0
+	tick(2)
+	if scans == 0 {
+		t.Fatal("a new refusal after idle: no scan, want the check due again")
 	}
 }

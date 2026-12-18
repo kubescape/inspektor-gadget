@@ -80,14 +80,17 @@ func sharedRefusalActive(prev, cur uint64, prevAt, now time.Time) (active bool, 
 // sharedLeakDue reports whether a leak check is due for a binding: a refusal
 // landed within sharedLeakDueWindow, a leak is still suspected, the last
 // agreed report could not be read (so a persistent unreadable check keeps
-// reporting), or the unreaped latch is set (held TASKs counted as unreaped
-// keep being checked until they are reaped). It ends only when none of the
-// four holds. The latch, not the unreaped count, keeps it due: the latch
-// clears only after three readable polls with no held TASK, while the count
-// drops to 0 as soon as the polls share no held cookie.
-func sharedLeakDue(lastRefusalAt, now time.Time, suspected uint64, state SharedLeakState, unreapedLatch bool) bool {
+// reporting), or held TASKs counted as unreaped are being watched
+// (watchUnreaped: they keep being checked until they are reaped). It ends only
+// when none of the four holds. The watch, not the latch or the unreaped count,
+// keeps it due: the latch is set again on every tick the exit gauge is at its
+// share, also after its holders were reaped, and the count drops to 0 as soon
+// as the polls share no held cookie. The watch is set only by an agreed
+// readable result that saw a held TASK under the latch, and cleared by one
+// that saw none.
+func sharedLeakDue(lastRefusalAt, now time.Time, suspected uint64, state SharedLeakState, watchUnreaped bool) bool {
 	return (!lastRefusalAt.IsZero() && now.Sub(lastRefusalAt) < sharedLeakDueWindow) ||
-		suspected > 0 || state == SharedLeakUnreadable || unreapedLatch
+		suspected > 0 || state == SharedLeakUnreadable || watchUnreaped
 }
 
 // sharedLeakKind is one poll's outcome before the sharedRefusalPolls agreement.
@@ -277,7 +280,7 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	if workAt.After(lastRefusalAt) {
 		lastRefusalAt = workAt
 	}
-	due := sharedLeakDue(lastRefusalAt, now, prev.report.suspected, prev.report.state, prev.report.unreapedLatch)
+	due := sharedLeakDue(lastRefusalAt, now, prev.report.suspected, prev.report.state, prev.report.watchUnreaped)
 	poll := c.pollBindingLeak(slot, route, due)
 	gauge, gaugeKnown := c.exitAccount(slot)
 	if poll.kind == sharedPollReadable && len(poll.taskCookies) > 0 && !gaugeKnown {
@@ -388,8 +391,11 @@ func applyUnreapedShare(report *sharedLeakReport, heldTask, workLeak uint64, any
 		report.unreaped = 0
 		report.suspected = heldTask + workLeak
 	}
-	if report.state == SharedLeakChecked && !anyHeld {
-		report.unreapedLatch = false
+	if report.state == SharedLeakChecked {
+		report.watchUnreaped = anyHeld && report.unreapedLatch
+		if !anyHeld {
+			report.unreapedLatch = false
+		}
 	}
 }
 
