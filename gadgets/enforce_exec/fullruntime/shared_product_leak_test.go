@@ -321,23 +321,26 @@ func TestSharedRefusalActive(t *testing.T) {
 
 func TestSharedLeakDue(t *testing.T) {
 	now := time.Unix(1_000_000, 0)
-	if sharedLeakDue(time.Time{}, now, 0, SharedLeakNotDue) {
+	if sharedLeakDue(time.Time{}, now, 0, SharedLeakNotDue, false) {
 		t.Error("no refusal, nothing suspected: not due")
 	}
-	if !sharedLeakDue(now.Add(-time.Minute), now, 0, SharedLeakNotDue) {
+	if !sharedLeakDue(now.Add(-time.Minute), now, 0, SharedLeakNotDue, false) {
 		t.Error("refusal 1 min ago (< 5 min window): due")
 	}
-	if sharedLeakDue(now.Add(-sharedLeakDueWindow-time.Second), now, 0, SharedLeakNotDue) {
+	if sharedLeakDue(now.Add(-sharedLeakDueWindow-time.Second), now, 0, SharedLeakNotDue, false) {
 		t.Error("refusal past the window, nothing suspected: not due")
 	}
-	if !sharedLeakDue(now.Add(-time.Hour), now, 3, SharedLeakChecked) {
+	if !sharedLeakDue(now.Add(-time.Hour), now, 3, SharedLeakChecked, false) {
 		t.Error("still suspected: stays due after the window")
 	}
-	if !sharedLeakDue(time.Time{}, now, 0, SharedLeakUnreadable) {
+	if !sharedLeakDue(time.Time{}, now, 0, SharedLeakUnreadable, false) {
 		t.Error("last report unreadable: stays due")
 	}
-	if sharedLeakDue(time.Time{}, now, 0, SharedLeakChecked) {
+	if sharedLeakDue(time.Time{}, now, 0, SharedLeakChecked, false) {
 		t.Error("Checked with 0 suspected is not itself a reason to stay due")
+	}
+	if !sharedLeakDue(now.Add(-time.Hour), now, 0, SharedLeakChecked, true) {
+		t.Error("unreaped latch set: stays due after the window")
 	}
 }
 
@@ -599,5 +602,43 @@ func TestRunLeakChecksUnknownGaugeIsUnreadable(t *testing.T) {
 	}
 	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakUnreadable || rep.suspected != 0 || rep.unreaped != 0 {
 		t.Fatalf("unknown gauge: state %v suspected %d unreaped %d, want Unreadable 0 0", rep.state, rep.suspected, rep.unreaped)
+	}
+}
+
+// TestRunLeakChecksUnreapedOutlivesDueWindow: held TASKs counted as unreaped
+// (the exit gauge at its share) keep the check due after the refusal window,
+// so the count is not dropped by not-due polls while the tasks are still held.
+// Once they are reaped, three readable polls with no held TASK clear the latch
+// and the check returns to idle (NotDue).
+func TestRunLeakChecksUnreapedOutlivesDueWindow(t *testing.T) {
+	const scope = 0x900
+	c := readableLeakCommander(scope, []uint64{1, 2}, 2, 2) // share 2, gauge at share
+	t0 := time.Unix(9_000_000, 0)
+	c.leaks = map[uint32]*sharedLeakWatch{0: {scope: scope, taskPrev: 5, taskAt: t0}} // one refusal at t0
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 5, 0)}
+	now := t0
+	tick := func(n int) {
+		for range n {
+			now = now.Add(sharedLeakPollInterval)
+			c.runLeakChecks(context.Background(), now)
+		}
+	}
+	// (a) Past the due window plus three more polls: still 2 unreaped.
+	tick(int((sharedLeakDueWindow+4*sharedLeakPollInterval)/sharedLeakPollInterval) + 1)
+	held := c.heldLeaks()
+	if len(held) != 1 || held[0].Unreaped != 2 || held[0].Suspected != 0 {
+		t.Fatalf("after the due window: heldLeaks %+v, want slot 0 with 2 unreaped and 0 suspected", held)
+	}
+	// (b) The tasks are reaped: charges free, gauge 0.
+	c.taskCharges.(sharedFakeMap)[0] = make([]byte, sharedTaskChargeBytes)
+	c.taskCharges.(sharedFakeMap)[1] = make([]byte, sharedTaskChargeBytes)
+	c.exitAccounts = sharedFakeMap{0: sharedU64(0)}
+	tick(3)
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakChecked || rep.unreapedLatch || rep.unreaped != 0 {
+		t.Fatalf("three readable polls with no held TASK: state %v latch %v unreaped %d, want Checked false 0", rep.state, rep.unreapedLatch, rep.unreaped)
+	}
+	tick(3)
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakNotDue || len(c.heldLeaks()) != 0 {
+		t.Fatalf("after the latch cleared: state %v heldLeaks %+v, want NotDue and none", rep.state, c.heldLeaks())
 	}
 }

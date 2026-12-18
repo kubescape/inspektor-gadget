@@ -17,7 +17,8 @@ type SharedLeakState uint8
 
 const (
 	// SharedLeakNotDue: no leak check was due. Either no refusal landed within
-	// sharedLeakDueWindow and nothing is still suspected, or the account
+	// sharedLeakDueWindow, nothing is still suspected and no held TASK is
+	// counted as unreaped (the unreaped latch is clear), or the account
 	// faulted (that fault already shows as reaper quarantine / NotReady, so the
 	// leak check is skipped).
 	SharedLeakNotDue SharedLeakState = iota
@@ -77,12 +78,16 @@ func sharedRefusalActive(prev, cur uint64, prevAt, now time.Time) (active bool, 
 }
 
 // sharedLeakDue reports whether a leak check is due for a binding: a refusal
-// landed within sharedLeakDueWindow, a leak is still suspected, or the last
+// landed within sharedLeakDueWindow, a leak is still suspected, the last
 // agreed report could not be read (so a persistent unreadable check keeps
-// reporting). It ends only when none of the three holds.
-func sharedLeakDue(lastRefusalAt, now time.Time, suspected uint64, state SharedLeakState) bool {
+// reporting), or the unreaped latch is set (held TASKs counted as unreaped
+// keep being checked until they are reaped). It ends only when none of the
+// four holds. The latch, not the unreaped count, keeps it due: the latch
+// clears only after three readable polls with no held TASK, while the count
+// drops to 0 as soon as the polls share no held cookie.
+func sharedLeakDue(lastRefusalAt, now time.Time, suspected uint64, state SharedLeakState, unreapedLatch bool) bool {
 	return (!lastRefusalAt.IsZero() && now.Sub(lastRefusalAt) < sharedLeakDueWindow) ||
-		suspected > 0 || state == SharedLeakUnreadable
+		suspected > 0 || state == SharedLeakUnreadable || unreapedLatch
 }
 
 // sharedLeakKind is one poll's outcome before the sharedRefusalPolls agreement.
@@ -272,7 +277,7 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	if workAt.After(lastRefusalAt) {
 		lastRefusalAt = workAt
 	}
-	due := sharedLeakDue(lastRefusalAt, now, prev.report.suspected, prev.report.state)
+	due := sharedLeakDue(lastRefusalAt, now, prev.report.suspected, prev.report.state, prev.report.unreapedLatch)
 	poll := c.pollBindingLeak(slot, route, due)
 	gauge, gaugeKnown := c.exitAccount(slot)
 	if poll.kind == sharedPollReadable && len(poll.taskCookies) > 0 && !gaugeKnown {
