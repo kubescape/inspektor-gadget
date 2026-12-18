@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build linux
+
 package containercollection
 
 import (
@@ -419,21 +421,6 @@ func WithInitialKubernetesContainers(nodeName string) ContainerCollectionOption 
 			newContainer = container
 			cc.initialContainers = append(cc.initialContainers,
 				&newContainer)
-		}
-		return nil
-	}
-}
-
-// WithPubSub enables subscription with container events with Subscribe().
-// Optionally, a list of callbacks can be registered from the beginning, so
-// they would get called for initial containers too.
-func WithPubSub(funcs ...FuncNotify) ContainerCollectionOption {
-	return func(cc *ContainerCollection) error {
-		if cc.pubsub == nil {
-			cc.pubsub = NewGadgetPubSub()
-		}
-		for i, f := range funcs {
-			cc.pubsub.Subscribe(fmt.Sprintf("WithPubSub/%d", i), f, nil)
 		}
 		return nil
 	}
