@@ -48,8 +48,8 @@ const (
 	SharedFailClosedUnknown SharedFailClosedState = iota
 	SharedFailClosedHealthy
 	// SharedFailClosedDegraded: a fail-closed refusal (Strict) or an
-	// unevaluated child (Audit), or an ADMISSION fault, within the last
-	// FailClosedRateDegradedWindow.
+	// unevaluated child (Audit), an ADMISSION fault or an ADOPTION refusal,
+	// within the last FailClosedRateDegradedWindow.
 	SharedFailClosedDegraded
 	// SharedFailClosedNotReady: the rate exceeds
 	// FailClosedRateNotReadyThreshold over FailClosedRateNotReadyWindow.
@@ -79,7 +79,7 @@ var (
 // SharedFailClosedHealth is the fail-closed rate witness of the live node.
 type SharedFailClosedHealth struct {
 	State SharedFailClosedState
-	// Product: the 13-cell witness with opaque_real_attempts (a product
+	// Product: the 16-cell witness with opaque_real_attempts (a product
 	// publisher object). A legacy 11-cell witness has no denominator: its
 	// counts are reported and its State is Unknown.
 	Product bool
@@ -195,7 +195,8 @@ type sharedFailClosedSample struct {
 //   - Degraded: the FailClosedRateDegradedWindow verdict (threshold 0) is
 //     Degraded, i.e. a refusal, an unevaluated child, an ADMISSION fault or
 //     a root barrier fault (FailClosedRootBarrier, product objects) within
-//     60 s (ENTRY never degrades). It clears after a quiet window;
+//     60 s (ENTRY never degrades), or an ADOPTION refusal within them, which
+//     is never more than Degraded. It clears after a quiet window;
 //   - NotReady: the FailClosedRateNotReadyWindow verdict (0.1%) is Degraded;
 //   - Unknown, sticky until node teardown like sharedLiveCapsule's: an
 //     unreadable witness, a counter that moved backwards, or counts that
@@ -398,17 +399,18 @@ func (f *sharedLiveFailClosed) window(w time.Duration, threshold float64) (FailC
 		}
 		return v, span, nil
 	}
-	before := f.samples[max(base-1, 0)].attempts
-	v, err := FailClosedProductRate(f.samples[base].rates, latest.rates, before, latest.attempts, threshold)
+	// The attempts, and the QUOTA and UNSUPPORTED taken out of them, start
+	// one sample before the base: an attempt counted before the base read
+	// whose failure lands after it (a fork's target re-admission) never reads
+	// as an inconsistent witness. The failures start at the base.
+	start := f.samples[max(base-1, 0)]
+	v, attempts, err := failClosedProductRate(start.rates, f.samples[base].rates, latest.rates, start.attempts, latest.attempts, threshold)
 	if err != nil {
 		return v, span, fmt.Errorf("%s window: %w", w, err)
 	}
-	// The same attempts as FailClosedProductRate (checked there: none moved
-	// backwards, no overflow).
-	var attempts uint64
-	for i := range latest.attempts {
-		attempts += latest.attempts[i] - before[i]
-	}
+	// The root barrier and exec-map rates use the same denominator, so one
+	// container's own-share or unsupported-fork refusals cannot dilute a
+	// neighbour's real fault.
 	if f.barrier != nil {
 		if err := FailClosedRootBarrier(&v, f.samples[base].barrier, latest.barrier, attempts, threshold); err != nil {
 			return v, span, fmt.Errorf("%s window: %w", w, err)
@@ -445,7 +447,11 @@ func (f *sharedLiveFailClosed) evaluate() {
 		f.last.State = SharedFailClosedUnknown
 	case h.Sustained.Degraded:
 		f.last.State = SharedFailClosedNotReady
-	case h.Recent.Degraded:
+	case h.Recent.Degraded, h.Recent.Adoption > 0, h.Recent.Quota > 0, h.Recent.Unsupported > 0:
+		// QUOTA (own-share) and UNSUPPORTED (a fork IG does not support) refusals
+		// degrade the node like ADOPTION - they are happening, so not
+		// Healthy - but never take it NotReady: both are out of Total and
+		// the rate, so h.Sustained.Degraded above cannot be set by them.
 		f.last.State = SharedFailClosedDegraded
 	default:
 		f.last.State = SharedFailClosedHealthy
@@ -476,8 +482,8 @@ func (f *sharedLiveFailClosed) report() (SharedFailClosedHealth, error) {
 			100*max(v.Rate, v.AdmissionRate, v.BarrierRate, v.ExecMapRate), v.Total, v.Admission, v.Barrier, v.ExecMap, v.Failures, h.SustainedSpan.Round(time.Millisecond), 100*FailClosedRateNotReadyThreshold, ErrSharedFailClosedNotReady)
 	case SharedFailClosedDegraded:
 		v := h.Recent
-		return h, fmt.Errorf("shared candidate fail-closed refusals within %s (total=%d admission=%d barrier=%d execmap=%d, %v), node degraded: %w",
-			h.RecentSpan.Round(time.Millisecond), v.Total, v.Admission, v.Barrier, v.ExecMap, v.Failures, ErrSharedFailClosedDegraded)
+		return h, fmt.Errorf("shared candidate fail-closed refusals within %s (total=%d admission=%d adoption=%d quota=%d unsupported=%d barrier=%d execmap=%d, %v), node degraded: %w",
+			h.RecentSpan.Round(time.Millisecond), v.Total, v.Admission, v.Adoption, v.Quota, v.Unsupported, v.Barrier, v.ExecMap, v.Failures, ErrSharedFailClosedDegraded)
 	}
 	return h, fmt.Errorf("shared candidate legacy fail-closed witness has no attempts denominator (failures within %s: %d): %w",
 		h.RecentSpan.Round(time.Millisecond), h.Recent.Total, ErrSharedFailClosedUnknown)
@@ -506,7 +512,7 @@ func (f *sharedLiveFailClosed) stickyFault() error {
 
 // newLiveFailClosed builds the node's fail-closed witness poller (not yet
 // started): gated for a product object on its own product publisher, which
-// must carry the 13-cell witness; reported only for any other object that
+// must carry the 16-cell witness; reported only for any other object that
 // carries a witness; nil without one.
 func (n *NodeEnforcer) newLiveFailClosed(gc operators.GadgetContext, admitted *operators.NativeResources) (*sharedLiveFailClosed, error) {
 	cells, err := sharedFailClosedShape(admitted)
@@ -564,8 +570,9 @@ func (n *NodeEnforcer) newLiveFailClosed(gc operators.GadgetContext, admitted *o
 // FailClosedHealth reports the fail-closed rate witness of the live node
 // since its start, with its health error: Degraded and NotReady while their
 // windows hold them, Unknown (sticky, wrapping ErrSharedFailClosedUnknown)
-// for an unreadable, backwards or inconsistent witness. When Gated, the same
-// error is carried by Ready and Inspect. ErrSharedNativeUnavailable without
+// for an unreadable, backwards or inconsistent witness. When Gated, NotReady
+// and Unknown are also carried by Ready and Inspect; Degraded by
+// NodeEnforcer.Degraded (by Ready on a qualification node), never by Inspect. ErrSharedNativeUnavailable without
 // a live node or without a witness.
 func (n *NodeEnforcer) FailClosedHealth() (SharedFailClosedHealth, error) {
 	n.mu.Lock()

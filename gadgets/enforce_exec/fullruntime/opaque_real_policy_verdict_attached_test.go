@@ -4035,6 +4035,13 @@ func (v *opaqueVerdictRun) capsuleBalanced() {
 	if stats[12] != 0 || stats[13] != 0 || stats[6] != 0 {
 		v.t.Fatal("capsule faults recorded")
 	}
+	// death-retired must stay 0 even here, where children exec, exit and are
+	// never reaped: each reaches its exec terminal, so its capsule is
+	// FREE before task_free. A non-zero count means a capsule was still non-FREE
+	// at task_free (a missed exec terminal), which this path must not produce.
+	if stats[opaqueCapDeathRetired] != 0 {
+		v.t.Fatalf("capsule death-retired=%d, want 0: an exec'd-then-unreaped child must settle its capsule at the exec terminal, not leave it for task_free", stats[opaqueCapDeathRetired])
+	}
 	for slot := uint32(0); slot < uint32(v.spec.Maps["se_routes"].MaxEntries); slot++ {
 		route, err := v.c.Maps["se_routes"].LookupBytes(slot)
 		if err != nil || len(route) != 104 {

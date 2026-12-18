@@ -6,9 +6,14 @@ package fullruntime
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime"
+	"slices"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+	"github.com/cilium/ebpf/btf"
+	"github.com/cilium/ebpf/link"
 	"golang.org/x/sys/unix"
 
 	"github.com/inspektor-gadget/inspektor-gadget/gadgets/common/rootbarrier"
@@ -119,6 +124,91 @@ func borrowSharedRootBarrierFaults(gc operators.GadgetContext) (sharedRootBarrie
 // attach canary does not wait for it (runSharedAttachCanary):
 // proveSharedSetnsStash does, at the barrier's start check.
 const sharedSetnsStashProgram = "real_owner_ns_file"
+
+// sharedFsmountSettleProgram takes back the sticky K3 count of a runtime
+// exec entry's private procfs (README, "Live mode switch: kernel contract").
+// Optional: without it that count stays, as for every other fsmount.
+const sharedFsmountSettleProgram = "real_owner_fsmount_settle"
+
+// sharedFsmountSettleAvailable reports why this kernel cannot run the settle
+// program: nil when mount_too_revealing has the expected prototype and an
+// empty fentry loads and attaches to it (the function is static: it can be
+// inlined, renamed by the compiler or not traceable). Tests replace it.
+var sharedFsmountSettleAvailable = func() error {
+	spec, err := btf.LoadKernelSpec()
+	if err != nil {
+		return fmt.Errorf("kernel BTF: %w", err)
+	}
+	if err := checkFsmountSettleTarget(spec); err != nil {
+		return err
+	}
+	prog, err := ebpf.NewProgram(&ebpf.ProgramSpec{
+		Type: ebpf.Tracing, AttachType: ebpf.AttachTraceFEntry, AttachTo: "mount_too_revealing", License: "GPL",
+		Instructions: asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()},
+	})
+	if err != nil {
+		return fmt.Errorf("fentry on mount_too_revealing: %w", err)
+	}
+	defer prog.Close()
+	l, err := link.AttachTracing(link.TracingOptions{Program: prog})
+	if err != nil {
+		return fmt.Errorf("fentry on mount_too_revealing: %w", err)
+	}
+	return l.Close()
+}
+
+// checkFsmountSettleTarget requires
+// mount_too_revealing(const struct super_block *, int *): the program reads
+// its first argument as the superblock, and that the fields it reads are there.
+func checkFsmountSettleTarget(spec *btf.Spec) error {
+	var fn *btf.Func
+	if err := spec.TypeByName("mount_too_revealing", &fn); err != nil {
+		return fmt.Errorf("kernel BTF has no traceable mount_too_revealing: %w", err)
+	}
+	proto, ok := fn.Type.(*btf.FuncProto)
+	if !ok || len(proto.Params) != 2 {
+		return fmt.Errorf("kernel BTF mount_too_revealing does not have two parameters")
+	}
+	if ptr, ok := btf.UnderlyingType(proto.Params[0].Type).(*btf.Pointer); ok {
+		if st, ok := btf.UnderlyingType(ptr.Target).(*btf.Struct); ok && st.Name == "super_block" {
+			return checkFsmountSettleFields(spec)
+		}
+	}
+	return fmt.Errorf("kernel BTF mount_too_revealing does not take a struct super_block pointer first")
+}
+
+// checkFsmountSettleFields requires the fields the program reads. CO-RE reads
+// a missing field, or one of another kind, as absent: the program would load
+// and silently settle nothing.
+func checkFsmountSettleFields(spec *btf.Spec) error {
+	for _, f := range []struct {
+		in, field string
+		kind      btf.Type
+	}{
+		{"super_block", "s_magic", (*btf.Int)(nil)},
+		{"super_block", "s_fs_info", (*btf.Pointer)(nil)},
+		{"proc_fs_info", "pid_ns", (*btf.Pointer)(nil)},
+		{"proc_fs_info", "pidonly", (*btf.Enum)(nil)},
+		{"pid_namespace", "level", (*btf.Int)(nil)},
+	} {
+		var st *btf.Struct
+		if err := spec.TypeByName(f.in, &st); err != nil {
+			return fmt.Errorf("kernel BTF struct %s: %w", f.in, err)
+		}
+		i := slices.IndexFunc(st.Members, func(m btf.Member) bool { return m.Name == f.field })
+		if i < 0 {
+			return fmt.Errorf("kernel BTF struct %s has no field %s", f.in, f.field)
+		}
+		have := btf.UnderlyingType(st.Members[i].Type)
+		if reflect.TypeOf(have) != reflect.TypeOf(f.kind) {
+			return fmt.Errorf("kernel BTF %s.%s is a %T, want a %T", f.in, f.field, have, f.kind)
+		}
+		if e, ok := have.(*btf.Enum); ok && (e.Name != "proc_pidonly" || !slices.Contains(e.Values, btf.EnumValue{Name: "PROC_PIDONLY_ON", Value: 1})) {
+			return fmt.Errorf("kernel BTF %s.%s: enum %s has no PROC_PIDONLY_ON = 1", f.in, f.field, e.Name)
+		}
+	}
+	return nil
+}
 
 // sharedSetnsStashMisses reads the kernel recursion misses
 // (bpf_prog_info.recursion_misses) of the stash program. A fexit is a

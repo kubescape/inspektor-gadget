@@ -486,6 +486,61 @@ static void class_change_drain_backstops(void)
 	quiescent();
 }
 
+/* A route whose adoption was refused as AdoptionIdentity refuses every claim
+ * exactly as one that is still adopting, in both classes: same code, nothing
+ * owned, the same count. Only the reason differs, and a later claim clears
+ * it. */
+static void adoption_identity(void)
+{
+	first();
+	struct se_source_mode_owner owner = {};
+	struct se_source_mode_token token = {};
+	for (__u32 cls = 1; cls <= 2; cls++) {
+		int fault = cls == 1 ? SE_ROUTE_AUDIT_FAULT :
+				       SE_ROUTE_STRICT_FAULT;
+		__u32 was = a.execution_class, faults = a.adopting_faults;
+		a.execution_class = cls;
+		for (__u32 how = SE_ROUTE_ADOPTING;
+		     how <= SE_ROUTE_ADOPTION_IDENTITY; how++) {
+			struct se_route_claim c = {}, source = {}, ident = {};
+			a.adopting = how;
+			assert(claim(&c) == fault);
+			bpf_spin_lock(&a.lock);
+			assert(se_route_claim_source_locked(&a, &owner, 0xa0, 5,
+							    cls, &source) ==
+			       fault);
+			assert(se_route_claim_ident_locked(&a, &token, cls,
+							   &ident) == fault);
+			bpf_spin_unlock(&a.lock);
+			int refused = how == SE_ROUTE_ADOPTION_IDENTITY;
+			assert(!c.owned && !source.owned && !ident.owned);
+			assert(se_route_claim_refused_adoption(&c) == refused);
+			assert(se_route_claim_refused_adoption(&source) ==
+			       refused);
+			assert(se_route_claim_refused_adoption(&ident) ==
+			       refused);
+			faults += 3;
+			assert(a.adopting_faults == faults);
+			/* The same claim on a route that faults otherwise. */
+			a.adopting = SE_ROUTE_ADOPTING;
+			bpf_spin_lock(&a.lock);
+			assert(se_route_claim_locked(
+				       &a, se_route_locator(0, a.incarnation),
+				       CGROUP, &c) == fault);
+			bpf_spin_unlock(&a.lock);
+			faults++;
+			assert(!se_route_claim_refused_adoption(&c));
+		}
+		a.execution_class = was;
+	}
+	a.adopting = a.adopting_faults = 0;
+	struct se_route_claim c;
+	assert(claim(&c) == SE_ROUTE_OWNED);
+	assert(!se_route_claim_refused_adoption(&c));
+	assert(!release(&c));
+	quiescent();
+}
+
 /* K3: Audit -> Strict refuses when the taint sequence moved since the
  * census (token), and commits with the current token. Nothing changes on
  * a refusal. */
@@ -585,6 +640,7 @@ int main(int argc, char **argv)
 		{ "class-change-drain-backstops",
 		  class_change_drain_backstops },
 		{ "class-change-verdict", class_change_verdict },
+		{ "adoption-identity", adoption_identity },
 		{ "k3-sequence-moved", k3_sequence_moved },
 		{ "k3-sticky", k3_sticky },
 		{ "k3-strict-to-audit-and-stale",

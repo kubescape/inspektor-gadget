@@ -148,6 +148,40 @@ type ExitCreditVerdict struct {
 	Degraded bool
 }
 
+// SoftDegradedOnly reports whether this window is Degraded only by the two
+// soft causes one container can reach on its own: its exit-tombstone account
+// share filling (AccountOverflowed) and/or the node table crossing its
+// high-water mark (HighWater). Both are bounded - a binding's share is at most
+// its SE_EXIT_TOMBSTONE_ACCOUNT, and the shares sum to the map size, so the
+// table cannot overflow from shares alone - so neither takes the node NotReady.
+// It is false if any hard cause is present (whole-table Overflow, Busy,
+// Blocked, DirPending, or any Fault: lease/tomb/held-stuck/unsettled
+// faults/stale), which stay a sticky node fault. Faults==0 covers the fault
+// classes; the hard refused/slow-path classes are excluded by name. A window
+// with none of the soft causes (Faults==0, hard==0, but neither soft set) is
+// not Degraded at all, so this is false.
+func (v ExitCreditVerdict) SoftDegradedOnly() bool {
+	d := v.Delta
+	hard := d[ExitCreditOverflow] + d[ExitCreditBusy] + d[ExitCreditBlocked] + d[ExitCreditDirPending]
+	return v.Faults == 0 && hard == 0 && (v.AccountOverflowed() || v.HighWater)
+}
+
+// AccountOverflowed reports whether a binding's exit-tombstone share filled in
+// this window (one container's own exited, not-yet-reaped processes).
+func (v ExitCreditVerdict) AccountOverflowed() bool {
+	return v.Delta[ExitCreditAccountOverflow] > 0
+}
+
+// MarkReached reports whether the Live tombstone gauge is at or above the
+// high-water mark right now (after the window). It reads the live gauge, not
+// the sticky HighWater bool or the HighCrossed counter: against a fixed
+// baseline those stay set for ever after one crossing, but the live gauge
+// falls back when tombstones are reaped, so a transient crossing does not stay
+// "at the mark" once the table drains.
+func (v ExitCreditVerdict) MarkReached() bool {
+	return v.Delta[ExitCreditLive]*100 >= v.Capacity*ExitCreditHighWaterPercent
+}
+
 func (v ExitCreditVerdict) String() string {
 	out := ""
 	for i, name := range exitCreditNames {

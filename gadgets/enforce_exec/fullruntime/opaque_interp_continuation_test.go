@@ -225,7 +225,7 @@ func TestInterpContinuationRefusalPins(t *testing.T) {
 		"GAP only with an interp reason": "real_owner_continue_refuse(unsigned long long *ctx, __u32 reason, __u32 mode)\n{\n" +
 			"\tif (reason < SE_INTERP_STATS) {\n\t\treal_owner_interp_stat(reason);\n" +
 			"\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_GAP);\n\t}\n" +
-			"\tlong verdict = real_owner_policy_failure_global(ctx, mode);\n" +
+			"\tlong verdict = real_owner_policy_failure_global(ctx, mode, 0);\n" +
 			"\t(void)real_owner_reader_quarantine_pending(\n\t\t(__u64)bpf_get_current_task_btf());",
 		"terminal fault refuses before dispatch": "__u32 reason = SE_INTERP_STAT_FRAME;\n\t\tif (terminal_fault) {\n" +
 			"\t\t\tSE_FAIL_CLOSED_RATE(terminal_fault & 2 ?\n\t\t\t\t\t\t    REAL_OWNER_RATE_QUALIFY :\n" +

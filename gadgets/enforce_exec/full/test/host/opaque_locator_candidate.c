@@ -1340,10 +1340,6 @@ static void charged_constructor_faults_do_not_refund(void)
 	assert(accounts[0].fault && accounts[0].used == 1 &&
 	       !accounts[0].bits[0] && !charges[0].cookie);
 	reset();
-	charges[0].last_returned = 2; /* impossible replay vs global cookie 1 */
-	assert(se_oc_reserve(0, 10, 1, 0, &reservation) == SE_OL_CORRUPT);
-	assert(accounts[0].fault && !accounts[0].used && !accounts[0].bits[0]);
-	reset();
 	assert(se_oc_reserve(0, 10, 1, 0, &reservation) == SE_OL_OK);
 	metas[0].phase = SE_OL_LIVE; /* charged slot has impossible metadata */
 	assert(se_oc_begin_charged(&reservation) == SE_OL_CORRUPT);
@@ -1368,6 +1364,50 @@ static void charged_constructor_faults_do_not_refund(void)
 	assert(accounts[0].fault && accounts[0].bits[0] == 1 &&
 	       charges[0].state == SE_OC_FAULT_HELD &&
 	       metas[0].account_scope == 99 && !held && !lock_errors);
+}
+/* A FREE slot whose last return is NEWER than the caller's
+ * cookie is ordinary reuse. Between se_oc_choose_task (which observed the bit
+ * free) and se_oc_reserve's account lock, another constructor charged, settled
+ * and returned the same slot under a newer cookie. The slot is free and intact;
+ * only our cookie is older. This must be CONTENDED (se_oc_reserve_any retries
+ * with a fresh cookie), never an account fault. Mirrors the WORK side's
+ * opaque_work_reserve_older_cookie_is_own_race. */
+static void opaque_charge_reserve_older_cookie_is_contended(void)
+{
+	reset();
+	struct se_oc_reservation reservation = { 0 };
+	charges[0].last_returned = 5; /* slot last returned under cookie 5 */
+	sequence.next_cookie = 3;     /* so this reserve takes cookie 4 < 5 */
+	assert(se_oc_reserve(0, 10, 1, 0, &reservation) == SE_OL_CONTENDED);
+	assert(!reservation.held && !accounts[0].used && !accounts[0].bits[0] &&
+	       !accounts[0].fault && charges[0].state == SE_OC_FREE &&
+	       !charges[0].cookie && charges[0].last_returned == 5);
+	/* a retry with a newer cookie charges the slot */
+	sequence.next_cookie = 9;
+	assert(se_oc_reserve(0, 10, 1, 0, &reservation) == SE_OL_OK);
+	assert(reservation.held && reservation.cookie == 10 &&
+	       accounts[0].used == 1 && !accounts[0].fault &&
+	       charges[0].state == SE_OC_BUILDING);
+	assert(!held && !lock_errors);
+}
+/* The older-cookie case is bounded. An EQUAL last return (cookies are unique, so
+ * this is not reuse) and a last return at or above the cookie limit both stay
+ * account faults. Mirrors opaque_work_reserve_equal_cookie_faults plus the
+ * out-of-range guard. */
+static void opaque_charge_reserve_equal_or_oor_cookie_faults(void)
+{
+	reset();
+	struct se_oc_reservation reservation = { 0 };
+	charges[0].last_returned = 1; /* equals this caller's fresh cookie 1 */
+	assert(se_oc_reserve(0, 10, 1, 0, &reservation) == SE_OL_CORRUPT);
+	assert(accounts[0].fault && !accounts[0].used && !accounts[0].bits[0]);
+	reset();
+	reservation = (struct se_oc_reservation){ 0 };
+	charges[0].last_returned = SE_OC_COOKIE_LIMIT; /* at/above the limit */
+	sequence.next_cookie = 3;                      /* cookie 4 < limit */
+	assert(se_oc_reserve(0, 10, 1, 0, &reservation) == SE_OL_CORRUPT);
+	assert(accounts[0].fault && !accounts[0].used && !accounts[0].bits[0]);
+	assert(!held && !lock_errors);
 }
 static void charged_cookies_are_unique_across_slots(void)
 {
@@ -1723,7 +1763,8 @@ static void opaque_work_credit_requires_held_exact_task(void)
 	       metas[0].current_work_cookie == ticket.cookie &&
 	       work_charges[0].owner_locator == ticket.owner_locator);
 	/* The charge cannot be copied into a second ticket or refunded merely
-	 * because a callback or TASK lease ended. */
+	 * because a callback or TASK lease ended. The owner is busy with its
+	 * own WORK: CONTENDED, not a race inside the account. */
 	struct se_owk_ticket duplicate = {};
 	assert(se_owk_begin(&owner, 0, &duplicate) == SE_OL_CONTENDED &&
 	       !duplicate.held && work_accounts[0].used == 1);
@@ -1739,10 +1780,10 @@ static void opaque_work_credit_requires_held_exact_task(void)
 /* chain15 burst-nosync-s6: between a caller's slot choice/cookie and its
  * reserve, a newer WORK was charged, settled and returned at the same slot
  * (by the reaper or the synchronous return). The slot is free and intact;
- * only the caller's cookie is older than the slot's last return. CONTENDED
- * (retry with a fresh cookie), never an account fault; a retry with a
- * newer cookie charges the slot. */
-static void opaque_work_reserve_older_cookie_is_contended(void)
+ * only the caller's cookie is older than the slot's last return. OWN_RACE
+ * (a race inside the caller's own account: retry with a fresh cookie), never
+ * an account fault; a retry with a newer cookie charges the slot. */
+static void opaque_work_reserve_older_cookie_is_own_race(void)
 {
 	__u64 key = seed_live_opaque_task_for_open();
 	struct se_ol_payload_handle owner = {};
@@ -1754,13 +1795,35 @@ static void opaque_work_reserve_older_cookie_is_contended(void)
 	work_charges[0].last_returned = 5;
 	work_metas[0].cookie = 5;
 	work_metas[0].cleanup_done = 3;
-	assert(se_owk_begin(&owner, 0, &ticket) == SE_OL_CONTENDED &&
+	assert(se_owk_begin(&owner, 0, &ticket) == SE_OL_OWN_RACE &&
 	       !ticket.held && !work_accounts[0].used &&
-	       !work_accounts[0].fault && !work_charges[0].cookie);
+	       !work_accounts[0].fault && !work_charges[0].cookie &&
+	       !metas[0].work_refs && !metas[0].current_work_owned);
 	work_sequence.next_cookie = 9; /* the retry's cookie is newer */
 	assert(se_owk_begin(&owner, 0, &ticket) == SE_OL_OK && ticket.held &&
 	       work_accounts[0].used == 1 && !work_accounts[0].fault &&
 	       work_charges[0].cookie == 10);
+	assert(!held && !lock_errors);
+}
+/* The chosen bit was taken by another WORK of the same account between
+ * choose and begin: OWN_RACE, the pin rolled back, nothing charged, no
+ * account fault; another free bit then charges. */
+static void opaque_work_begin_taken_bit_is_own_race(void)
+{
+	__u64 key = seed_live_opaque_task_for_open();
+	struct se_ol_payload_handle owner = {};
+	struct se_owk_ticket ticket = {};
+	assert(se_ol_task_open(&key, &owner) == SE_OL_OK);
+	assert(se_owk_bind_owner(&owner) == SE_OL_OK);
+	work_accounts[0].bits = 1; /* slot 0 taken by a sibling WORK */
+	work_accounts[0].used = 1;
+	assert(se_owk_begin(&owner, 0, &ticket) == SE_OL_OWN_RACE &&
+	       !ticket.held && work_accounts[0].used == 1 &&
+	       work_accounts[0].bits == 1 && !work_accounts[0].fault &&
+	       !work_charges[0].cookie && !metas[0].work_refs &&
+	       !metas[0].current_work_owned);
+	assert(se_owk_begin(&owner, 1, &ticket) == SE_OL_OK && ticket.held &&
+	       work_accounts[0].used == 2 && work_accounts[0].bits == 3);
 	assert(!held && !lock_errors);
 }
 /* Review M1: a FREE slot whose last return EQUALS the caller's cookie is not
@@ -1916,7 +1979,7 @@ static void opaque_work_credit_partition_and_limit(void)
 		assert(se_owk_abort_building(&owner, &next) == SE_OL_OK);
 	}
 	__u32 full = 0;
-	assert(se_owk_choose(&owner, &full) == SE_OL_LIMIT &&
+	assert(se_owk_choose(&owner, &full) == SE_OL_QUOTA &&
 	       work_accounts[0].used == SE_OWK_QUOTA &&
 	       work_accounts[0].bits == se_owk_valid_mask() &&
 	       !work_accounts[0].fault);
@@ -2381,14 +2444,14 @@ static void opaque_exec_reader_unobserved_success_quarantines(void)
 	owner = (struct se_ol_payload_handle){};
 	assert(se_ol_task_open(&key, &owner) == SE_OL_OK);
 	assert(se_op_exec_reader_abort_quarantined(&owner, &bindings[0], 0x1234,
-						   invocation + 1) ==
+						   invocation + 1, 0) ==
 	       SE_OL_CORRUPT);
 	assert(payloads[0].semantic.exec.owned &&
 	       payloads[0].semantic.reader.owned &&
 	       !(payloads[0].semantic.flags & SE_TASK_QUARANTINED) &&
 	       payloads[0].semantic.eligibility_version == 1);
 	assert(se_op_exec_reader_abort_quarantined(&owner, &bindings[0], 0x1234,
-						   invocation) == SE_OL_OK);
+						   invocation, 0) == SE_OL_OK);
 	assert(!payloads[0].semantic.exec.owned &&
 	       !payloads[0].semantic.reader.owned &&
 	       !payloads[0].semantic.reader_invocation &&
@@ -2446,7 +2509,7 @@ static void opaque_exec_reader_failed_recovery_quarantines(void)
 	 * even though its reader cannot yet be released. */
 	routes[0].phase = SE_ROUTE_FREE;
 	assert(se_op_exec_reader_abort_quarantined(&owner, &bindings[0], 0x1234,
-						   invocation) ==
+						   invocation, 0) ==
 	       SE_OL_CORRUPT);
 	assert(payloads[0].semantic.exec.owned &&
 	       payloads[0].semantic.reader.owned &&
@@ -2456,13 +2519,210 @@ static void opaque_exec_reader_failed_recovery_quarantines(void)
 	 * original invocation without granting a new role or reader claim. */
 	routes[0].phase = SE_ROUTE_ACTIVE;
 	assert(se_op_exec_reader_abort_quarantined(&owner, &bindings[0], 0x1234,
-						   invocation) == SE_OL_OK);
+						   invocation, 0) == SE_OL_OK);
 	assert(!payloads[0].semantic.exec.owned &&
 	       !payloads[0].semantic.reader.owned &&
 	       !bindings[0].records[0].claims);
 	bpf_spin_lock(&routes[0].lock);
 	assert(!se_route_withdraw_locked(&routes[0], &bindings[0]));
 	bpf_spin_unlock(&routes[0].lock);
+	assert(se_ol_payload_close(&owner) == SE_OL_OK);
+	assert(!held && !lock_errors);
+}
+/* Quota-only-quarantine marker (SE_TASK_QUOTA_HOLD). */
+static void qh_route_binding(int cls)
+{
+	routes[0] = (struct se_route_anchor){
+		.incarnation = 1,
+		.cgroup_identity = 7,
+		.scope = 10,
+		.payload_slot = 0,
+		.payload_generation = 1,
+		.active_serial = 1,
+		.execution_class = cls,
+		.phase = SE_ROUTE_ACTIVE,
+	};
+	bindings[0] = (struct se_binding_snapshots){
+		.scope = 10,
+		.generation = 1,
+		.active_serial = 1,
+		.records = { { .scope = 10,
+			       .serial = 1,
+			       .generation = 1,
+			       .phase = SE_SNAPSHOT_ACTIVE,
+			       .count = 1,
+			       .execution_class = cls,
+			       .metadata = { .root_epochs = { 1 },
+					     .policy_uids = { 1 },
+					     .role_writers = 1,
+					     .container_length = 1,
+					     .container = "/" } } },
+	};
+}
+/* The Strict reserve of a TASK quarantined only by the WORK limit reports
+ * QUOTA; a real-fault quarantine (no mark) stays a fault. */
+static void opaque_exec_quota_hold_strict_begin_is_quota(void)
+{
+	__u64 key = seed_live_opaque_task_for_open();
+	struct se_ol_payload_handle owner = {};
+	assert(se_ol_task_open(&key, &owner) == SE_OL_OK);
+	qh_route_binding(2);
+	struct se_route_claim claim = {};
+	bpf_spin_lock(&routes[0].lock);
+	assert(se_route_claim_locked(&routes[0], se_route_locator(0, 1), 7,
+				     &claim) == SE_ROUTE_OWNED);
+	bpf_spin_unlock(&routes[0].lock);
+	payloads[0].semantic.flags =
+		SE_TASK_LIVE | SE_TASK_QUARANTINED | SE_TASK_QUOTA_HOLD;
+	__u64 invocation = 0;
+	assert(se_op_exec_reader_begin(&owner, &claim, &bindings[0], 0x1234,
+				       &invocation) == SE_OL_QUOTA);
+	payloads[0].semantic.flags = SE_TASK_LIVE | SE_TASK_QUARANTINED;
+	assert(se_op_exec_reader_begin(&owner, &claim, &bindings[0], 0x1234,
+				       &invocation) == SE_OL_CORRUPT);
+	assert(se_ol_payload_close(&owner) == SE_OL_OK);
+	assert(!held && !lock_errors);
+}
+/* A WORK-limit abort (limit == 1) marks the quarantine quota-only. */
+static void opaque_exec_quota_hold_limit_abort_marks(void)
+{
+	__u64 key = seed_live_opaque_task_for_open();
+	struct se_ol_payload_handle owner = {};
+	assert(se_ol_task_open(&key, &owner) == SE_OL_OK);
+	qh_route_binding(1);
+	struct se_route_claim claim = {};
+	bpf_spin_lock(&routes[0].lock);
+	assert(se_route_claim_locked(&routes[0], se_route_locator(0, 1), 7,
+				     &claim) == SE_ROUTE_OWNED);
+	bpf_spin_unlock(&routes[0].lock);
+	__u64 invocation = 0;
+	assert(se_op_exec_reader_begin(&owner, &claim, &bindings[0], 0x1234,
+				       &invocation) == SE_OL_OK);
+	assert(se_ol_payload_close(&owner) == SE_OL_OK);
+	owner = (struct se_ol_payload_handle){};
+	assert(se_ol_task_open(&key, &owner) == SE_OL_OK);
+	assert(se_op_exec_reader_abort_quarantined(&owner, &bindings[0], 0x1234,
+						   invocation, 1) == SE_OL_OK);
+	assert((payloads[0].semantic.flags & SE_TASK_QUARANTINED) &&
+	       (payloads[0].semantic.flags & SE_TASK_QUOTA_HOLD) &&
+	       !payloads[0].semantic.exec.owned);
+	bpf_spin_lock(&routes[0].lock);
+	assert(!se_route_withdraw_locked(&routes[0], &bindings[0]));
+	bpf_spin_unlock(&routes[0].lock);
+	assert(se_ol_payload_close(&owner) == SE_OL_OK);
+	assert(!held && !lock_errors);
+}
+/* real-fault-wins: a non-limit abort (limit == 0) on an already-marked TASK
+ * clears the mark. A limit abort on a TASK already quarantined by a real
+ * fault does not mark it. */
+static void opaque_exec_quota_hold_real_fault_wins(void)
+{
+	for (int limit = 0; limit <= 1; limit++) {
+		__u64 key = seed_live_opaque_task_for_open();
+		struct se_ol_payload_handle owner = {};
+		assert(se_ol_task_open(&key, &owner) == SE_OL_OK);
+		qh_route_binding(1);
+		struct se_route_claim claim = {};
+		bpf_spin_lock(&routes[0].lock);
+		assert(se_route_claim_locked(&routes[0], se_route_locator(0, 1),
+					     7, &claim) == SE_ROUTE_OWNED);
+		bpf_spin_unlock(&routes[0].lock);
+		__u64 invocation = 0;
+		assert(se_op_exec_reader_begin(&owner, &claim, &bindings[0],
+					       0x1234, &invocation) ==
+		       SE_OL_OK);
+		assert(se_ol_payload_close(&owner) == SE_OL_OK);
+		owner = (struct se_ol_payload_handle){};
+		assert(se_ol_task_open(&key, &owner) == SE_OL_OK);
+		/* The TASK is already quarantined. limit 0: it was marked by an
+		 * earlier limit; limit 1: a real fault quarantined it, unmarked. */
+		payloads[0].semantic.flags |= SE_TASK_QUARANTINED;
+		if (limit == 0)
+			payloads[0].semantic.flags |= SE_TASK_QUOTA_HOLD;
+		assert(se_op_exec_reader_abort_quarantined(
+			       &owner, &bindings[0], 0x1234, invocation,
+			       limit) == SE_OL_OK);
+		assert((payloads[0].semantic.flags & SE_TASK_QUARANTINED) &&
+		       !(payloads[0].semantic.flags & SE_TASK_QUOTA_HOLD));
+		bpf_spin_lock(&routes[0].lock);
+		assert(!se_route_withdraw_locked(&routes[0], &bindings[0]));
+		bpf_spin_unlock(&routes[0].lock);
+		assert(se_ol_payload_close(&owner) == SE_OL_OK);
+		assert(!held && !lock_errors);
+	}
+}
+/* A limit abort whose recovery fails is a real fault: the mark set first-time
+ * does not survive. */
+static void opaque_exec_quota_hold_failed_recovery_no_mark(void)
+{
+	__u64 key = seed_live_opaque_task_for_open();
+	struct se_ol_payload_handle owner = {};
+	assert(se_ol_task_open(&key, &owner) == SE_OL_OK);
+	qh_route_binding(1);
+	struct se_route_claim claim = {};
+	bpf_spin_lock(&routes[0].lock);
+	assert(se_route_claim_locked(&routes[0], se_route_locator(0, 1), 7,
+				     &claim) == SE_ROUTE_OWNED);
+	bpf_spin_unlock(&routes[0].lock);
+	__u64 invocation = 0;
+	assert(se_op_exec_reader_begin(&owner, &claim, &bindings[0], 0x1234,
+				       &invocation) == SE_OL_OK);
+	routes[0].phase = SE_ROUTE_FREE;
+	assert(se_op_exec_reader_abort_quarantined(&owner, &bindings[0], 0x1234,
+						   invocation, 1) ==
+	       SE_OL_CORRUPT);
+	assert((payloads[0].semantic.flags & SE_TASK_QUARANTINED) &&
+	       !(payloads[0].semantic.flags & SE_TASK_QUOTA_HOLD));
+	routes[0].phase = SE_ROUTE_ACTIVE;
+	assert(se_op_exec_reader_abort_quarantined(&owner, &bindings[0], 0x1234,
+						   invocation, 0) == SE_OL_OK);
+	bpf_spin_lock(&routes[0].lock);
+	assert(!se_route_withdraw_locked(&routes[0], &bindings[0]));
+	bpf_spin_unlock(&routes[0].lock);
+	assert(se_ol_payload_close(&owner) == SE_OL_OK);
+	assert(!held && !lock_errors);
+}
+/* An unowned-exec fault on a marked TASK clears the mark (real-fault-wins). */
+static void opaque_exec_quota_hold_unowned_fault_clears(void)
+{
+	__u64 key = seed_live_opaque_task_for_open();
+	struct se_ol_payload_handle owner = {};
+	assert(se_ol_task_open(&key, &owner) == SE_OL_OK);
+	struct se_task_state *t = 0;
+	assert(se_op_task_semantic_begin(&owner, &t) == SE_OL_OK);
+	t->flags = SE_TASK_LIVE | SE_TASK_QUARANTINED | SE_TASK_QUOTA_HOLD;
+	t->exec.owned = 0;
+	se_exec_owned_fault_locked(t, 0x1234);
+	assert((t->flags & SE_TASK_QUARANTINED) &&
+	       !(t->flags & SE_TASK_QUOTA_HOLD));
+	se_op_task_semantic_end(&owner, &t);
+	assert(se_ol_payload_close(&owner) == SE_OL_OK);
+	assert(!held && !lock_errors);
+}
+/* An owned exec that hard-faulted but finishes (not invalid) clears the mark. */
+static void opaque_exec_quota_hold_hard_fault_finish_clears(void)
+{
+	__u64 key = seed_live_opaque_task_for_open();
+	struct se_ol_payload_handle owner = {};
+	assert(se_ol_task_open(&key, &owner) == SE_OL_OK);
+	struct se_task_state *t = 0;
+	assert(se_op_task_semantic_begin(&owner, &t) == SE_OL_OK);
+	t->flags = SE_TASK_LIVE | SE_TASK_QUARANTINED | SE_TASK_QUOTA_HOLD;
+	t->exec = (struct se_exec_transaction){
+		.bprm = 0x1234,
+		.sequence = 1,
+		.generation = 1,
+		.eligibility_version = t->eligibility_version,
+		.owned = 1,
+		.execution_class = 1,
+		.policy_count = 1,
+		.hard_fault = SE_EXEC_HARD_FAULT,
+	};
+	assert(se_exec_finish_bounded_locked(t, owner.lease.cookie, 0x1234, 1,
+					     0) != -1);
+	assert(!t->exec.owned && (t->flags & SE_TASK_QUARANTINED) &&
+	       !(t->flags & SE_TASK_QUOTA_HOLD));
+	se_op_task_semantic_end(&owner, &t);
 	assert(se_ol_payload_close(&owner) == SE_OL_OK);
 	assert(!held && !lock_errors);
 }
@@ -4532,9 +4792,9 @@ static void opaque_choose_refuses_bad_account(void)
 	accounts[0].bits[0] = (1ULL << SE_OC_QUOTA) - 1ULL;
 #endif
 	accounts[0].used = SE_OC_QUOTA;
-	assert(se_oc_choose_task(0, 10, 1, &slot) == SE_OL_LIMIT);
+	assert(se_oc_choose_task(0, 10, 1, &slot) == SE_OL_QUOTA);
 	struct se_oc_reservation reservation = { 0 };
-	assert(se_oc_reserve_any(0, 10, 1, &reservation) == SE_OL_LIMIT);
+	assert(se_oc_reserve_any(0, 10, 1, &reservation) == SE_OL_QUOTA);
 	assert(!slot && !accounts[0].fault && !held && !lock_errors);
 #endif
 }
@@ -4828,6 +5088,10 @@ int main(void)
 	final_free_recycled_backing_cannot_kill_other_task();
 	charged_constructor_retains_exact_credit();
 	charged_constructor_faults_do_not_refund();
+	opaque_charge_reserve_older_cookie_is_contended();
+	reset();
+	opaque_charge_reserve_equal_or_oor_cookie_faults();
+	reset();
 	charged_cookies_are_unique_across_slots();
 	charged_refund_requires_all_source_receipts();
 	charged_refund_refuses_corrupt_metadata();
@@ -4837,7 +5101,9 @@ int main(void)
 	opaque_work_credit_requires_held_exact_task();
 	opaque_work_credit_fails_closed_on_owner_or_account_fault();
 	reset();
-	opaque_work_reserve_older_cookie_is_contended();
+	opaque_work_reserve_older_cookie_is_own_race();
+	reset();
+	opaque_work_begin_taken_bit_is_own_race();
 	reset();
 	opaque_work_reserve_equal_cookie_faults();
 	reset();
@@ -4852,6 +5118,12 @@ int main(void)
 	opaque_exec_reader_begin_uses_exact_task_and_route();
 	opaque_exec_reader_unobserved_success_quarantines();
 	opaque_exec_reader_failed_recovery_quarantines();
+	opaque_exec_quota_hold_strict_begin_is_quota();
+	opaque_exec_quota_hold_limit_abort_marks();
+	opaque_exec_quota_hold_real_fault_wins();
+	opaque_exec_quota_hold_failed_recovery_no_mark();
+	opaque_exec_quota_hold_unowned_fault_clears();
+	opaque_exec_quota_hold_hard_fault_finish_clears();
 	opaque_work_catalogue_accepts_only_exact_reader();
 	opaque_scoped_publisher_matches_canonical();
 	/* K3: a successful terminal taints unless its transaction is clean:

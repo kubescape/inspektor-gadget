@@ -83,33 +83,48 @@ func TestSharedProductAdoptStateUnrooted(t *testing.T) {
 // names (a recycled slot's stale record is no count), and never without the
 // map.
 func TestProductCommanderRootMismatches(t *testing.T) {
-	record := func(scope, mismatches uint64) []byte {
+	record := func(scope, mismatches, rtask, rwork uint64) []byte {
 		b := make([]byte, sharedProductBindingRootBytes)
 		binary.LittleEndian.PutUint64(b[0:], scope)
 		binary.LittleEndian.PutUint64(b[16:], 4242) // root_ino
 		binary.LittleEndian.PutUint64(b[40:], mismatches)
+		binary.LittleEndian.PutUint64(b[48:], rtask)
+		binary.LittleEndian.PutUint64(b[56:], rwork)
 		return b
 	}
 	roots := &sharedFakeBytesMap{}
-	roots.set(3, record(0x77, 5))
-	roots.set(4, record(0x78, 9))
-	roots.set(5, record(0x79, 1)[:40])
+	roots.set(3, record(0x77, 5, 11, 22))
+	roots.set(4, record(0x78, 9, 33, 44))
+	roots.set(5, record(0x79, 1, 0, 0)[:40])
+	roots.set(7, record(0x7b, 1, 11, 22)[:48]) // pre-refusal-count layout
 	c := &productCommander{}
 	if _, ok := c.rootMismatches(3, 0x77); ok {
 		t.Fatal("counted without the roots map")
+	}
+	if _, _, known := c.bindingRefusals(3, 0x77); known {
+		t.Fatal("refusals known without the roots map")
 	}
 	c.roots = roots
 	if n, ok := c.rootMismatches(3, 0x77); !ok || n != 5 {
 		t.Fatalf("slot 3: %d %v, want 5", n, ok)
 	}
+	if task, work, known := c.bindingRefusals(3, 0x77); !known || task != 11 || work != 22 {
+		t.Fatalf("slot 3 refusals: task %d work %d %v, want 11/22", task, work, known)
+	}
 	if _, ok := c.rootMismatches(4, 0x77); ok {
 		t.Fatal("slot 4's record of another scope counted")
 	}
-	if _, ok := c.rootMismatches(3, 0); ok {
-		t.Fatal("scope 0 counted")
+	if _, _, known := c.bindingRefusals(4, 0x77); known {
+		t.Fatal("slot 4's refusals of another scope counted")
+	}
+	if _, _, known := c.bindingRefusals(3, 0); known {
+		t.Fatal("scope 0 refusals counted")
 	}
 	if _, ok := c.rootMismatches(5, 0x79); ok {
 		t.Fatal("a 40-byte record (pre-count layout) decoded")
+	}
+	if _, _, known := c.bindingRefusals(7, 0x7b); known {
+		t.Fatal("a 48-byte record (pre-refusal-count layout) decoded")
 	}
 	if _, ok := c.rootMismatches(6, 0x7a); ok {
 		t.Fatal("a missing slot counted")
@@ -118,6 +133,9 @@ func TestProductCommanderRootMismatches(t *testing.T) {
 	defer p.Close()
 	if n, ok := p.rootMismatches(3, 0x77); !ok || n != 5 {
 		t.Fatalf("publisher: %d %v, want 5", n, ok)
+	}
+	if task, work, known := p.bindingRefusals(3, 0x77); !known || task != 11 || work != 22 {
+		t.Fatalf("publisher refusals: task %d work %d %v, want 11/22", task, work, known)
 	}
 }
 
@@ -145,6 +163,8 @@ func TestProductFinishRootRuleSourcePins(t *testing.T) {
 		"if (m == ns_root) {\n\t\t\tresult = 0;\n\t\t\tgoto out;\n\t\t}",
 		"if (mountpoint != parent_root) {\n\t\t\tresult = 1;\n\t\t\tgoto out;\n\t\t}",
 		"root->root_mismatches = 0;",
+		"root->refused_task = 0;",
+		"root->refused_work = 0;",
 		"state->unrooted = 0;",
 	} {
 		if !strings.Contains(src, squashSpace(pin)) {

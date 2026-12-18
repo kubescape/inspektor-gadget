@@ -74,7 +74,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 				"\tif (kind == SE_COMMAND_RELEASE && s->claims)\n\t\treturn -1;\n#endif\n\ts->commands = 1;",
 		},
 		{"route marker fields", route, "finish requires to be 0. Both under the route lock. */\n" +
-			"\t__u32 adopting, adopting_faults;\n\t/* G019 gap 3: holders per snapshot record (se_route_rec). */\n" +
+			"\t__u32 adopting, adopting_faults;\n" +
+			"#define SE_ROUTE_ADOPTING 1 /* the adoption runs, or was refused otherwise */\n" +
+			"#define SE_ROUTE_ADOPTION_IDENTITY 2 /* refused: the tasks are not the init's */\n\t/* G019 gap 3: holders per snapshot record (se_route_rec). */\n" +
 			"\tstruct se_route_rec rec[2];\n#endif\n};"},
 		{
 			"marker only on the source-pinned route", route,
@@ -89,6 +91,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 				"\t/* Adoption in progress: no fork or exec of this cgroup is admitted, and\n" +
 				"\t * each attempt fails the adoption (saturating: it never wraps to 0). */\n" +
 				"\tif (a->adopting) {\n\t\tif (a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
+				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;\n" +
 				"\t\treturn a->execution_class == 1 ? SE_ROUTE_AUDIT_FAULT :\n\t\t\t\t\t\t SE_ROUTE_STRICT_FAULT;\n\t}\n#endif\n" +
 				"\tif (c->owned || a->reserved",
 		},
@@ -96,9 +99,19 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"source claim faults while adopting", route,
 			"\t * pins); a pinned claim during adoption is a fault all the same. */\n" +
 				"\tif (a->adopting) {\n\t\tif (a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
+				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;\n" +
 				"\t\treturn frozen_class == 1 ? SE_ROUTE_AUDIT_FAULT :\n\t\t\t\t\t   SE_ROUTE_STRICT_FAULT;\n\t}\n#endif\n" +
 				"\tconst struct se_source_mode_token *t = &owner->token;",
 		},
+		// Only a verify that saw the tasks (not the iterator's
+		// failure, not exiting tasks alone) marks the refusal AdoptionIdentity,
+		// and only on the route it verified.
+		{"identity refusal marks the route", product, "real_owner_adopt_fail(state);\n" +
+			"/* Not the iterator's own failure, nor only exiting tasks\n * (AdoptionThreadExited). */\n" +
+			"if (started && state->iterated &&\n !(state->bad && state->bad == state->exiting))\n" +
+			"real_owner_adopt_mark_identity(slot, r->cgroup);\n return OPAQUE_REAL_CMD_REFUSED;"},
+		{"identity mark", product, "if (route->phase == SE_ROUTE_ACTIVE &&\n route->adopting == SE_ROUTE_ADOPTING &&\n" +
+			"route->cgroup_identity == cgroup && route->payload_slot == slot)\n route->adopting = SE_ROUTE_ADOPTION_IDENTITY;"},
 		{
 			"product composition", verdict,
 			"#if defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE) && \\\n" +
@@ -108,10 +121,30 @@ func TestProductPublisherSourcePins(t *testing.T) {
 				"\t !defined(ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE))\n#error",
 		},
 		{
-			"header included last", verdict,
+			// The publisher header is the last include, opening the final
+			// candidate block; only real_owner_adopting_frame (which reads the
+			// opaque_real_adopt_state the header declares) is defined after it,
+			// and the block closes right before LICENSE.
+			"publisher header include is last", verdict,
 			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-				"#include \"opaque_real_owner_product_publisher.h\"\n#endif\n" +
-				"char LICENSE[] SEC(\"license\") = \"GPL\";",
+				"#include \"opaque_real_owner_product_publisher.h\"",
+		},
+		{
+			"file ends after the publisher candidate block", verdict,
+			"#endif\nchar LICENSE[] SEC(\"license\") = \"GPL\";",
+		},
+		{
+			// real_owner_failure_scope reads the adopting
+			// state (real_owner_adopting_frame) before the TASK (SE_OL_LOOKUP),
+			// so an adoption that inserts the TASK and clears adopting between
+			// the two reads is still caught by the TASK read -
+			// opaque_real_adopt_finish clears adopting only after
+			// opaque_real_adopt_task inserted the TASK. A mutant that swaps the
+			// two reads (TASK first) would miss that window; it breaks this pin.
+			"failure scope reads the adopting state before the TASK", verdict,
+			"struct task_struct *t = bpf_get_current_task_btf();\n" +
+				"\tif (real_owner_adopting_frame(cgroup, BPF_CORE_READ(t, tgid), *locator))\n" +
+				"\t\treturn 1;\n\t__u64 task = (__u64)t;\n\tif (SE_OL_LOOKUP(&task))\n\t\treturn 1;\n\treturn 0;",
 		},
 		{
 			"product anchor size", product,
@@ -253,14 +286,21 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	// the reader's own begin refusal is [8]; both claim sites count
 	// attempts; non-product objects keep 11 classes and the old reader.
 	for _, pin := range []string{
-		"#define REAL_OWNER_RATE_WORK_RETRY 10\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-			"#define REAL_OWNER_RATE_ENTRY 11\n#define REAL_OWNER_RATE_ADMISSION 12\n#define REAL_OWNER_RATE_CLASSES 13\n#else\n#define REAL_OWNER_RATE_CLASSES 11\n#endif",
+		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
+			"#define REAL_OWNER_RATE_ENTRY 11\n#define REAL_OWNER_RATE_ADMISSION 12\n#define REAL_OWNER_RATE_ADOPTION 13\n#define REAL_OWNER_RATE_QUOTA 14\n#define REAL_OWNER_RATE_UNSUPPORTED 15\n#define REAL_OWNER_RATE_CLASSES 16\n#else\n#define REAL_OWNER_RATE_CLASSES 11\n#endif",
 		"SE_RATE_ATTEMPT(1);\n\tint good = 0;\n\tif (!terminal_fault && !pending_terminal) {\n" +
 			"\t\tgood = !SE_FC_EXEC_OPEN_PARENT_FAULT(key) &&\n\t\t       real_owner_child_open_parent(&owner) == SE_OL_OK;\n\t\tif (!good)\n\t\t\tSE_FAIL_CLOSED_RATE(\n" +
 			"\t\t\t\tbpf_map_lookup_elem(&se_opaque_keys, &key) ?\n\t\t\t\t\tREAL_OWNER_RATE_OPEN_PARENT :\n" +
 			"\t\t\t\t\tREAL_OWNER_RATE_ENTRY);\n\t}\n#else\n\tint good = !terminal_fault && !pending_terminal &&\n" +
 			"\t\t   real_owner_child_open_parent(&owner) == SE_OL_OK;\n#endif",
-		"if (!opened)\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_OPEN_PARENT);\n#endif",
+		// The Strict exec-reserve refusal splits by cause. A
+		// refusal caused only by the container's WORK limit (quota) is
+		// counted apart in QUOTA with the binding-refusal counter; every
+		// other refusal stays an open-parent fault in Total. Collapsing the
+		// split sends a quota refusal back into Total.
+		"if (!opened) {\n\t\t\tif (quota) {\n\t\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_QUOTA);\n" +
+			"\t\t\t\treal_owner_binding_refused(claim.slot, 1);\n\t\t\t} else {\n" +
+			"\t\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_OPEN_PARENT);\n\t\t\t}\n\t\t}\n#endif",
 		"*mode_out = claim.execution_class;\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n\tSE_RATE_ATTEMPT(0);\n#endif",
 		// The test-only extended injectors in the pinned conditions are
 		// no fault outside ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_EXT_DIAGNOSTIC
@@ -312,7 +352,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		"if (admission != SE_ROUTE_OWNED) {\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
 			"/* G019 M4: every admission fault is a counted attempt and a\n\t\t * counted ADMISSION; Audit faults too (never silent). */\n" +
 			"if (admission == SE_ROUTE_STRICT_FAULT ||\n\t\t    admission == SE_ROUTE_AUDIT_FAULT ||\n\t\t    admission == SE_ROUTE_INVARIANT_FAULT) {\n" +
-			"\t\t\tSE_RATE_ATTEMPT(1);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n\t\t}\n#endif\n" +
+			"if (admission != SE_ROUTE_INVARIANT_FAULT &&\n se_route_claim_refused_adoption(&claim)) {\n" +
+			"SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);\n} else {\n" +
+			"\t\t\tSE_RATE_ATTEMPT(1);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n}\n\t\t}\n#endif\n" +
 			"\t\treturn admission == SE_ROUTE_STRICT_FAULT ||\n\t\t\t\t       admission == SE_ROUTE_INVARIANT_FAULT ?\n\t\t\t       1 :\n\t\t\t       0;\n\t}",
 	} {
 		if !strings.Contains(verdict, squashSpace(pin)) {
@@ -334,7 +376,8 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
 		"/* G019 M4: a fork admission fault (adopting, reserved,\n\t\t * saturated or invariant route) is a counted attempt and a\n\t\t * counted ADMISSION, Audit too; outside Total. */\n" +
 		"if (admission == SE_ROUTE_STRICT_FAULT ||\n\t\t    admission == SE_ROUTE_AUDIT_FAULT ||\n\t\t    admission == SE_ROUTE_INVARIANT_FAULT) {\n" +
-		"\t\t\tSE_RATE_ATTEMPT(0);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n\t\t}\n#endif\n" +
+		"if (se_route_claim_refused_adoption(&claim)) {\nSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);\n} else {\n" +
+		"\t\t\tSE_RATE_ATTEMPT(0);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n}\n\t\t}\n#endif\n" +
 		"\t\t*mode_out = admission == SE_ROUTE_STRICT_FAULT ||"; !strings.Contains(verdict, squashSpace(pin)) {
 		t.Errorf("fork ADMISSION pin missing: %q", pin)
 	}
@@ -579,8 +622,10 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"\t/* Missing target is not a successful child constructor. An audit route\n" +
 			"\t * remains nonblocking unless K3 finds it turned Strict; strict\n" +
 			"\t * enforcement denies. */\n" +
-			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n\tse_birth_park_abandon(&mode);\n#endif\n" +
-			"\treal_owner_child_missing_target();\n\tif (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())\n\t\treturn -1;",
+			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n\tse_birth_park_abandon(&mode);\n#endif",
+		// Between the park abandon and the miss report, a missed tail call drops
+		// the parked child's unstamped birth receipt (SE_REAL_OWNER_BIRTH_QUALIFY).
+		"\treal_owner_child_missing_target();\n\tif (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())\n\t\treturn -1;",
 		"SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_MISSING_TARGET);\n\tif (se_ol_task_open(&parent_key, &parent) == SE_OL_OK) {",
 		"#define SE_GRAPH_MISS() SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_MISSING_TARGET)",
 		"bpf_tail_call(ctx, &opaque_real_stage_strict, 0);\n\t\tSE_GRAPH_MISS();\n\t}",

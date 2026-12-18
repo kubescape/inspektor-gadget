@@ -287,6 +287,8 @@ se_task_movement_fault_locked(struct se_task_state *task, __u64 cookie,
 			if (task->eligibility_version < ~0ULL - 1)
 				task->eligibility_version++;
 		}
+		/* Real fault, drop any quota-only mark. */
+		task->flags &= ~SE_TASK_QUOTA_HOLD;
 		if (task->exec.owned)
 			se_exec_fault_locked(&task->exec);
 	}
@@ -484,6 +486,8 @@ static __always_inline long se_shared_check(struct linux_binprm *bprm,
 				if (task->eligibility_version < ~0ULL - 1)
 					task->eligibility_version++;
 			}
+			/* Real fault, drop any quota-only mark. */
+			task->flags &= ~SE_TASK_QUOTA_HOLD;
 			se_exec_fault_locked(&task->exec);
 			bpf_spin_unlock(&task->lock);
 		}
@@ -537,6 +541,8 @@ static __always_inline long se_shared_check(struct linux_binprm *bprm,
 				se_exec_abort_locked(task, cookie, (__u64)bprm,
 						     sequence);
 				task->flags |= SE_TASK_QUARANTINED;
+				/* Real fault, drop any quota-only mark. */
+				task->flags &= ~SE_TASK_QUOTA_HOLD;
 				bpf_spin_unlock(&task->lock);
 			}
 		}

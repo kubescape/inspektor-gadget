@@ -211,7 +211,7 @@ static SE_OC_CHOOSE_ATTR int se_oc_choose_task(__u32 account_slot, __u64 scope,
 		   account->incarnation != incarnation) {
 		result = SE_OL_STALE;
 	} else if (account->used == SE_OC_QUOTA) {
-		result = SE_OL_LIMIT;
+		result = SE_OL_QUOTA;
 	} else {
 #ifdef __clang__
 #pragma unroll
@@ -281,14 +281,23 @@ static inline int se_oc_reserve(__u32 account_slot, __u64 scope,
 	else if (account->bits[SE_OC_WORD(local)] & bit)
 		result = SE_OL_CONTENDED;
 	else if (account->used == SE_OC_QUOTA)
-		result = SE_OL_LIMIT;
+		result = SE_OL_QUOTA;
 	else if (charge->state != SE_OC_FREE || charge->cookie ||
 		 charge->scope || charge->incarnation || charge->locator) {
 		account->fault = 1;
 		result = SE_OL_CORRUPT;
 	} else if (charge->last_returned >= cookie) {
-		account->fault = 1;
-		result = SE_OL_CORRUPT;
+		/* A charge reused since this cookie was taken is stale, not a
+		 * fault: nothing is charged, the account is not faulted, and the
+		 * caller retries, as se_owk_begin does on the WORK side. Equal
+		 * cookies or an at-or-above-limit last_returned stay a fault. */
+		if (charge->last_returned > cookie &&
+		    charge->last_returned < SE_OC_COOKIE_LIMIT) {
+			result = SE_OL_CONTENDED;
+		} else {
+			account->fault = 1;
+			result = SE_OL_CORRUPT;
+		}
 	} else {
 		account->bits[SE_OC_WORD(local)] |= bit;
 		account->used++;
