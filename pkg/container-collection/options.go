@@ -426,21 +426,6 @@ func WithInitialKubernetesContainers(nodeName string) ContainerCollectionOption 
 	}
 }
 
-// WithPubSub enables subscription with container events with Subscribe().
-// Optionally, a list of callbacks can be registered from the beginning, so
-// they would get called for initial containers too.
-func WithPubSub(funcs ...FuncNotify) ContainerCollectionOption {
-	return func(cc *ContainerCollection) error {
-		if cc.pubsub == nil {
-			cc.pubsub = NewGadgetPubSub()
-		}
-		for i, f := range funcs {
-			cc.pubsub.Subscribe(fmt.Sprintf("WithPubSub/%d", i), f, nil)
-		}
-		return nil
-	}
-}
-
 // getExpectedOwnerReference returns a resource only if it has an expected kind.
 // In the case of multiple references, it first tries to find the controller
 // reference. If there does not exist or it does not have an expected kind, the
