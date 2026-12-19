@@ -56,18 +56,20 @@ for p in $PRODUCT_LOAD_ALL_PROFILES; do
 	rc=$?
 	printf '%s\n' "$out" | grep -v '^spec program '
 	nspec=$(awk '$1 == "spec" && $2 == "program"' <<<"$out" | wc -l)
-	# loaded <name> verified_insns=<n>, largest first.
-	top=$(awk '$1 == "loaded" { sub("verified_insns=", "", $3); print $3, $2 }' <<<"$out" | sort -rn)
-	nloaded=$(grep -c . <<<"$top")
+	nloaded=$(awk '$1 == "loaded"' <<<"$out" | wc -l)
+	# loaded <name> verified_insns=<n>, largest first: only a positive
+	# integer is a count (a missing, malformed or 0 one is unknown).
+	top=$(awk '$1 == "loaded" && $3 ~ /^verified_insns=[1-9][0-9]*$/ { sub("verified_insns=", "", $3); print $3, $2 }' <<<"$out" | sort -rn)
+	ncounted=$(grep -c . <<<"$top")
 	if [[ $rc != 0 || $nspec == 0 || $nloaded != "$nspec" ]] || ! grep -q '^PASS:' <<<"$out"; then
 		echo "FAIL $o: rejected (exit $rc, $nloaded of $nspec programs loaded)"
 		rows+="| $o | rejected: $(grep -m1 -E 'load failed|^FAIL' <<<"$out" | tr '|' '/' | cut -c1-200) | |"$'\n'
 		fail=1
 		continue
 	fi
-	# A loaded program always has a count on a supported kernel: 0 is unknown.
-	if awk '$1 == 0 { bad = 1 } END { exit !bad }' <<<"$top"; then
-		echo "FAIL $o: a program reports verified_insns=0 (count unknown)"
+	# A loaded program always has a count on a supported kernel.
+	if [[ $ncounted != "$nloaded" ]]; then
+		echo "FAIL $o: $((nloaded - ncounted)) of $nloaded programs report no valid verified_insns count (count unknown)"
 		rows+="| $o | loaded, but a program reports no verified instruction count | |"$'\n'
 		fail=1
 		continue
