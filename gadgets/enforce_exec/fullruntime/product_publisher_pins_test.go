@@ -104,11 +104,12 @@ func TestProductPublisherSourcePins(t *testing.T) {
 				"\tconst struct se_source_mode_token *t = &owner->token;",
 		},
 		// Only a verify that saw the tasks (not the iterator's
-		// failure, not exiting tasks alone) marks the refusal AdoptionIdentity,
-		// and only on the route it verified.
+		// failure, not exiting tasks alone within the TASK quota) marks
+		// the refusal AdoptionIdentity, only on the route it verified,
+		// and exactly when productCommander.verify reports it.
 		{"identity refusal marks the route", product, "real_owner_adopt_fail(state);\n" +
-			"/* Not the iterator's own failure, nor only exiting tasks\n * (AdoptionThreadExited). */\n" +
-			"if (started && state->iterated &&\n !(state->bad && state->bad == state->exiting))\n" +
+			"/* Not the iterator's own failure, nor only exiting tasks\n * within the TASK quota (AdoptionThreadExited), as the agent\n * reports it. */\n" +
+			"if (started && state->iterated &&\n (state->iterated > SE_PROFILE_TASK_QUOTA ||\n !(state->bad && state->bad == state->exiting)))\n" +
 			"real_owner_adopt_mark_identity(slot, r->cgroup);\n return OPAQUE_REAL_CMD_REFUSED;"},
 		{"identity mark", product, "if (route->phase == SE_ROUTE_ACTIVE &&\n route->adopting == SE_ROUTE_ADOPTING &&\n" +
 			"route->cgroup_identity == cgroup && route->payload_slot == slot)\n route->adopting = SE_ROUTE_ADOPTION_IDENTITY;"},

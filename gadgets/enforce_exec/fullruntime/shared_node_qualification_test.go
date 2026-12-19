@@ -856,12 +856,14 @@ func TestSharedStartNodeQualifiedLoadsOneCollection(t *testing.T) {
 
 func TestSharedStartNodeQualifiedCapacityRefusal(t *testing.T) {
 	sharedEnableQualification(t)
+	// The kernel probe of the optional settle program is not under test.
+	sharedStubFsmountSettle(t, nil)
 	refusal := &nativeattach.ErrAttachCapacity{Target: "bprm_execve", Err: syscall.E2BIG}
 	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest(), refuse: refusal}
 	// StartNode retries the whole host start outside the lifecycle lock:
 	// every refused attempt is torn down before the next one.
 	q := host.qualification(nil)
-	q.attachRetry = &nativeattach.Retry{Initial: time.Millisecond, Max: time.Millisecond, MaxAttempts: 3, Budget: time.Second}
+	q.attachRetry = &nativeattach.Retry{Initial: time.Millisecond, Max: time.Millisecond, MaxAttempts: 3, Budget: time.Minute}
 	n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
 	var capacity *nativeattach.ErrAttachCapacity
 	if n != nil || !errors.As(err, &capacity) || capacity.Target != "bprm_execve" || !errors.Is(err, ErrSharedNodeNotReady) {

@@ -150,6 +150,11 @@ type sharedHostState struct {
 	// Degraded window's clock (nil: time.Now). Tests only override them.
 	verdictCounters func(operators.GadgetContext) (sharedVerdictCountersRead, func() error, error)
 	verdictClock    func() time.Time
+	// fsmountSettleChecked: StartNode already probed the optional settle
+	// program; fsmountSettleRefused is why it is omitted (nil: kept), from
+	// that probe or from an earlier start that failed on the program.
+	fsmountSettleChecked bool
+	fsmountSettleRefused error
 	// strictRefused is why Strict publication is refused on this node
 	// (design 13.8: the agent is not in the initial pid/time namespaces).
 	strictRefused error
@@ -461,7 +466,13 @@ func WithNodeEnforcer(node *NodeEnforcer) gadgetcontext.Option {
 		// lock. A capacity refusal fails Start at once (rolled back) and
 		// StartNode retries the whole host start outside the lock.
 		gc.SetVar(operators.NativeAttachRetryKey, false)
-		if err := sharedFsmountSettleAvailable(); err != nil {
+		var err error
+		if node != nil && node.host.fsmountSettleChecked {
+			err = node.host.fsmountSettleRefused
+		} else {
+			err = sharedFsmountSettleAvailable()
+		}
+		if err != nil {
 			gc.Logger().Warnf("shared node: %s is not used on this kernel, so a runtime exec entry that mounts a private procfs (runc) keeps an Audit container from a live switch to Strict until it restarts: %v", sharedFsmountSettleProgram, err)
 			gc.SetVar(operators.NativeOmitProgramsKey, []string{sharedFsmountSettleProgram})
 		}
@@ -1953,10 +1964,13 @@ func startLiveSharedNode(ctx context.Context, config SharedNodeConfig, run func(
 			config.AttachState(err)
 		}
 	}
+	// The optional settle program's kernel probe reads the kernel BTF: once
+	// per start, its result shared by every attempt.
+	settleRefused := sharedFsmountSettleAvailable()
 	var node *NodeEnforcer
 	var final error
 	err := retry.Run(ctx, func() error {
-		n, startErr, stopErr := startLiveSharedNodeOnce(ctx, config, run, seams, product)
+		n, startErr, stopErr := startLiveSharedNodeOnce(ctx, config, run, seams, product, settleRefused)
 		if startErr == nil {
 			node = n
 			return nil
@@ -1996,11 +2010,25 @@ func startLiveSharedNode(ctx context.Context, config SharedNodeConfig, run func(
 // startLiveSharedNodeOnce runs one host start (run: the host's one
 // StartGadget call) of a fresh NodeEnforcer. On failure it returns the start
 // error and the result of the joined teardown (StopNode).
-func startLiveSharedNodeOnce(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams SharedNodeQualification, product bool) (*NodeEnforcer, error, error) {
+func startLiveSharedNodeOnce(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams SharedNodeQualification, product bool, settleRefused error) (*NodeEnforcer, error, error) {
+	n, err, stopErr := startLiveSharedNodeAttempt(ctx, config, run, seams, product, settleRefused)
+	// The settle program is optional: a load or attach error that names it is
+	// retried once without it, after a clean teardown. A text match: the
+	// loader gives no typed error, only the program name in its message.
+	if settleRefused == nil && err != nil && stopErr == nil && strings.Contains(err.Error(), sharedFsmountSettleProgram) {
+		n, err, stopErr = startLiveSharedNodeAttempt(ctx, config, run, seams, product, err)
+	}
+	return n, err, stopErr
+}
+
+// startLiveSharedNodeAttempt is one host start. settleRefused, when not nil,
+// omits the settle program and is logged as the reason.
+func startLiveSharedNodeAttempt(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams SharedNodeQualification, product bool, settleRefused error) (*NodeEnforcer, error, error) {
 	n, err := NewNodeEnforcer(config)
 	if err != nil {
 		return nil, err, nil
 	}
+	n.host.fsmountSettleChecked, n.host.fsmountSettleRefused = true, settleRefused
 	q := seams
 	started := make(chan error, 1)
 	n.host.qualified, n.host.product = !product, product

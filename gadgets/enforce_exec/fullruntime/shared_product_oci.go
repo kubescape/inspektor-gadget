@@ -213,21 +213,21 @@ type sharedProductImagePin struct {
 // the objects and the images and requires these digests. The image
 // reference (its tag) is not part of any digest.
 var sharedProductImagePins = []sharedProductImagePin{
-	{Profile: "g19pkg64", Index: "sha256:eca4eda84716243e6dcbd6b901e1c6609b04958a43157060271dee296f8f9858", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "d078f6a9260ef11bff8b689af2f16620115a31ee807cd0cdb7b5e7e94300a3f6", ManifestDigest: "sha256:95aeed9704eb524177134bf6a0a0e206e85d71f8984f7fb49c943a997de3bce0"},
-		{Arch: "arm64", ObjectSHA256: "356ce25f76b9e3f2af3664168d8dc60c6544f3119307735d3901259c0e56cc73", ManifestDigest: "sha256:3d656cd6fdcfccbb1874e25aaafaa8c427204190ed18bc7adec1286687015986"},
+	{Profile: "g19pkg64", Index: "sha256:27cf8ddb0d3bbcfa790bf0455ce50e35e4953d1cc9dead1aedc954fb07e1f728", Platforms: []SharedProductImagePlatform{
+		{Arch: "amd64", ObjectSHA256: "90cd85a2e57ff777746079dba0ec3c114d2ff39a399de05174ef4791a6821df3", ManifestDigest: "sha256:204320826f6cf434fd56f80ee9f190147f7fff2511ed9ac6f5c2e5c3a1d33492"},
+		{Arch: "arm64", ObjectSHA256: "d0863c7336b910f0869cedd9840f41a6e7baf14889b324aea2719172a5908c84", ManifestDigest: "sha256:184d1aa4ed2e433f1feddedaf5375d2d8c1a100839ad5eb404e99aa833d79a9d"},
 	}},
-	{Profile: "g19pkg128", Index: "sha256:86fe2897f268d32f63c22914c61e80bfff5ec02e124d917b2075004124e93a4f", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "b08432ec69923de1190f8789ff8420aba0a86fc6bc79b8dd8e1419284821f7f8", ManifestDigest: "sha256:68d2fc43d06b09d66ebffd3720793758797d445e885ad574a7887be8aaea6fa9"},
-		{Arch: "arm64", ObjectSHA256: "a3195acce4ac74b463ca77c8d3c39697a820e502e224634f4845f3a00f3151ba", ManifestDigest: "sha256:73fa23d28f60adc53d8efb111b9334f956f57f6a55b2d43a74a2a438e88091d9"},
+	{Profile: "g19pkg128", Index: "sha256:8a3e4ec6dcd4b42c8a8fbecd1f4183961ab3f19fdb26eda6d7a15fd2c10949f1", Platforms: []SharedProductImagePlatform{
+		{Arch: "amd64", ObjectSHA256: "df87db93ebacf404eb3bf5d6a8c64da8c655dda2b2128fc15fe3227defe53efc", ManifestDigest: "sha256:2dda530d5f687801591e24da39ef6474373969b124ba12ad9e2500d7667b6ba3"},
+		{Arch: "arm64", ObjectSHA256: "fcccb5db80fb642fcf8bbd32c7b6ec9e9f0ac8e75eb479ce95430c780099f600", ManifestDigest: "sha256:532d8f9d514132bde717ae2f9ecfa47203d8807693a27117c4d46c81acd2a69e"},
 	}},
-	{Profile: "g19pkg256", Index: "sha256:18588402eb9e317a3cf684937411283edc5e2679cc5f7aecf943610b3d4cf99b", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "113dc958c7308a9d97e37ea9f328b34529a77d60a53804d3cf0eed968e1702c7", ManifestDigest: "sha256:12ebe3a993e64a7658e7dbd350b413a59cf234dc907376ebe69bcbd1f6690462"},
-		{Arch: "arm64", ObjectSHA256: "7b1e5586c43710a54884e5d466b497f676ce104f39640852e5b899128620af75", ManifestDigest: "sha256:ae1566f9376999a3cb8f248c552b7f5f3b19e8609af8fa1d0085550f736a6b2f"},
+	{Profile: "g19pkg256", Index: "sha256:3111e64d3721127449649dd55cf0e3ddb3ff9d55d83239ee0426b80fab736a2e", Platforms: []SharedProductImagePlatform{
+		{Arch: "amd64", ObjectSHA256: "4603d8ca678bde3fb30e3131703ae79d30517d14756f8c86796d402bbe8693ab", ManifestDigest: "sha256:6e4223835a2e06f7bf930916879f6483b15fddb708245e29036377ac6e2bd90d"},
+		{Arch: "arm64", ObjectSHA256: "460e7eacf90ef3362f25f13aceb800dee2ac7b85af42deaad580ae15a3cdc9be", ManifestDigest: "sha256:36c55a66afbe32ff32fb3911110912d9746c850c63b643a70856abf0ce0c6c2d"},
 	}},
-	{Profile: "g19pkg512", Index: "sha256:3414c96a55aa2ac98cc0d478ca9d64199bd6220345ec58868edc4242468fcbd6", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "de680679a06605dfe5ad1f843f33f4a04ff437bdc1a41c08a72abe9b43d67f0b", ManifestDigest: "sha256:31b297764246659371e2db0dffffdd79d5f9e9b990e81b078015ae2c4b5fb081"},
-		{Arch: "arm64", ObjectSHA256: "bfca55cf834c347f8f37378f632a53b2559e75613eb0689e35b0373ec5e07685", ManifestDigest: "sha256:6ae7c7b6a95d9951096bc60d466f1bdfc581e42f6738c2d9fc77144b1b0975db"},
+	{Profile: "g19pkg512", Index: "sha256:bccbd04e11f661b3b374f1cb50b291df798376f72e9ccbb16da513c7ee4b4edc", Platforms: []SharedProductImagePlatform{
+		{Arch: "amd64", ObjectSHA256: "cf65be7de63262a8d429b083f6a59cbb730a5326ae31844a8f5b537c976ecdc4", ManifestDigest: "sha256:7299ea9bd098ad40076623c90cd40ac9dcbd6d71a4716943a906eb5d46d7a24b"},
+		{Arch: "arm64", ObjectSHA256: "1ad8fe2fc55cd40719e2e0d9fc06d763b9a48e2f28a2ec718b00320f9c74a01e", ManifestDigest: "sha256:c904f0b9f0a73fb338ded8c7bdcd902092fe9fd8aa2a92ed43cf656aea2e9354"},
 	}},
 }
 

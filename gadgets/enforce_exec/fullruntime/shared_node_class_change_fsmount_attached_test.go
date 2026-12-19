@@ -74,6 +74,7 @@ func sharedFsmountCase(t *testing.T, name, script string, tracked bool) (*shared
 // other new mount, and any mount of a tracked task, stays sticky: exactly the
 // counts of the calls that are not private procfs mounts.
 func TestSharedNodeClassChangeEntryFsmountAttached(t *testing.T) {
+	sharedM4Fixture(t) // skips or fails before any build or probe
 	seq := buildSharedHelper(t, "fsmount_seq")
 	if err := sharedFsmountSettleAvailable(); err != nil {
 		t.Fatalf("the settle hook is not available on this kernel: %v", err)
@@ -125,6 +126,7 @@ func TestSharedNodeClassChangeEntryFsmountAttached(t *testing.T) {
 // mark of one must never settle the other's count: sticky is exactly the
 // number of tmpfs mounts. IG_FSMOUNT_RACE_ROUNDS overrides the 20000 rounds.
 func TestSharedNodeClassChangeEntryFsmountRaceAttached(t *testing.T) {
+	sharedM4Fixture(t) // skips or fails before any build or probe
 	seq := buildSharedHelper(t, "fsmount_seq")
 	rounds := uint64(20000)
 	if r := os.Getenv("IG_FSMOUNT_RACE_ROUNDS"); r != "" {
@@ -143,6 +145,7 @@ func TestSharedNodeClassChangeEntryFsmountRaceAttached(t *testing.T) {
 // usable mount_too_revealing starts the node without the settle program, and
 // the private procfs stays sticky.
 func TestSharedNodeClassChangeEntryFsmountOptionalAttached(t *testing.T) {
+	sharedM4Fixture(t) // skips or fails before any build or probe
 	seq := buildSharedHelper(t, "fsmount_seq")
 	available := sharedFsmountSettleAvailable
 	t.Cleanup(func() { sharedFsmountSettleAvailable = available })

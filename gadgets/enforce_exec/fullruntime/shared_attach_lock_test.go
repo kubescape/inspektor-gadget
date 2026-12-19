@@ -259,6 +259,9 @@ func TestSharedNodeAttachBackoffCancelLeavesNothing(t *testing.T) {
 // leftovers.)
 func TestSharedNodeAttachConcurrentStartsNoDoubleAttach(t *testing.T) {
 	sharedEnableQualification(t)
+	// The kernel probe of the optional settle program is not under test, and
+	// its time would spread the starts apart.
+	sharedStubFsmountSettle(t, nil)
 	m, err := instancemanager.New(attachLockRuntime{})
 	if err != nil {
 		t.Fatal(err)

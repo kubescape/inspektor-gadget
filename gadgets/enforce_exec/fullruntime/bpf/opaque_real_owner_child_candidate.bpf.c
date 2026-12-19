@@ -5394,6 +5394,7 @@ int BPF_PROG(opaque_real_owner_child_exit_candidate,
 	 * exits before this link was attached). */
 	(void)bpf_map_delete_elem(&opaque_birth_receipts, &key);
 #endif
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_FAILURE_FINAL_RETURN_PROBE
 	/* Retire this task's failure frames at exit, consumed or not, before
 	 * the charge is settled below. An exited task runs no more execs, so a
 	 * frame still open is stale: an exec that never reached the reader (a
@@ -5403,6 +5404,7 @@ int BPF_PROG(opaque_real_owner_child_exit_candidate,
 	 * current task, checked above). A delete of an absent key is a no-op. */
 	(void)bpf_map_delete_elem(&se_failure_handler_frames, &key);
 	(void)bpf_map_delete_elem(&se_failure_outer_frames, &key);
+#endif
 	/* An uncharged task carries nothing: one directory lookup. */
 	const __u64 *published = SE_OL_LOOKUP(&key);
 	if (!published)
@@ -7913,7 +7915,7 @@ int BPF_PROG(opaque_real_owner_policy_target_candidate,
 	if (suspended) {
 		bpf_tail_call(ctx, &opaque_real_owner_policy_stage_targets, 0);
 		(void)real_owner_policy_finish_stage_one(
-			(__u64)bpf_get_current_task_btf(), (__u64)bprm, 0);
+			(__u64)bpf_get_current_task_btf(), (__u64)bprm);
 	}
 #else
 	(void)suspended;

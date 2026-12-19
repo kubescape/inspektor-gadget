@@ -2874,6 +2874,9 @@ static void opaque_scoped_publisher_matches_canonical(void)
 /* K3 terminal faults: 1 STALE (the commit refused), 2 no binding after
  * the commit, 3 no route after the commit (nothing to switch). */
 static int k3_terminal_fault;
+/* The TASK enters the exec quarantined by its own WORK share only
+ * (SE_TASK_QUOTA_HOLD): a committed tracking fault is a real fault. */
+static int quota_hold_seed;
 static const struct se_task_state *watched_task;
 static int watched_committed(void)
 {
@@ -2936,6 +2939,8 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
 		locked->exec.known_deny = 1;
 	if (deny == 2)
 		locked->exec.global_unknown = 1;
+	if (quota_hold_seed)
+		locked->flags |= SE_TASK_QUARANTINED | SE_TASK_QUOTA_HOLD;
 	if (deny == 4)
 		locked->exec.hard_fault |= SE_EXEC_AUDIT_UNKNOWN;
 	if (deny == 5) {
@@ -3033,6 +3038,13 @@ static void opaque_work_prepared_exec_commits_under_exact_reader(int success,
 	assert(payloads[0].k3_taint == (tainted ? SE_K3_TASK_TAINTED : 0) &&
 	       k3.taint_sequence == (__u64)tainted && !k3.sticky &&
 	       k3.incarnation == 1);
+	if (quota_hold_seed) {
+		/* Real-fault-wins: only a tracking fault drops the mark. */
+		int hard = deny != 3 && deny != 4 && deny != 5;
+		assert(!!(task->flags & SE_TASK_QUOTA_HOLD) == !hard &&
+		       (task->flags & SE_TASK_QUARANTINED));
+		task->flags &= ~(SE_TASK_QUARANTINED | SE_TASK_QUOTA_HOLD);
+	}
 	if (deny) {
 		assert(!task->exec.owned && !task->reader.owned &&
 		       !bindings[0].records[0].claims && !held && !lock_errors);
@@ -5129,6 +5141,12 @@ int main(void)
 	/* K3: a successful terminal taints unless its transaction is clean:
 	 * a tracking fault, an unknown Audit match, a would-deny and an
 	 * uncertain deny all taint; failed execs never do. */
+	quota_hold_seed = 1;
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 0);
+	opaque_work_prepared_exec_commits_under_exact_reader(0, 0);
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 3);
+	opaque_work_prepared_exec_commits_under_exact_reader(1, 1);
+	quota_hold_seed = 0;
 	opaque_work_prepared_exec_commits_under_exact_reader(1, 0);
 	reset();
 	opaque_work_prepared_exec_commits_under_exact_reader(0, 0);

@@ -152,12 +152,14 @@ type sharedLeakWatch struct {
 // sharedLeakReport is the agreed per-binding leak result, copied into
 // SharedBindingStatus by Inspect. unreapedLatch remembers that the exit gauge
 // reached its share, until held returns to 0 (the gauge drops on the first
-// reap), so a momentary gauge dip does not reclassify unreaped processes.
+// reap), so a momentary gauge dip does not reclassify unreaped processes. A
+// tick with no check due and the gauge below its share also clears it.
 //
-// shortcut: if the share was full once with nothing held then, a real leak
-// later in the same container can be shown as unreaped processes (ExecTaskLimit)
-// until a check finds 0 held and clears the latch; only the node text and the
-// reason are affected, never a verdict. Upgrade: key the latch to the held set.
+// shortcut: while the check stays due (refusals keep coming), a latch from a
+// full share with nothing held then is kept, and a real leak in that time is
+// shown as unreaped processes (ExecTaskLimit) until a check finds 0 held; only
+// the node text and the reason are affected, never a verdict. Upgrade: key the
+// latch to the held set.
 //
 // watchUnreaped keeps the check due past the refusal window. Only an agreed
 // readable result that saw a held TASK while the latch was set sets it, and an

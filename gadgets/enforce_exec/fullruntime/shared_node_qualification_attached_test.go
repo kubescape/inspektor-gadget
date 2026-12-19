@@ -145,8 +145,13 @@ func TestSharedNodeM2Attached(t *testing.T) {
 	}()
 	receipts := node.host.live.receipts
 	trampolines := 16
-	if sharedFsmountSettleAvailable() == nil {
-		trampolines++ // the optional mount_too_revealing fentry
+	// The optional mount_too_revealing fentry: expected from the object's
+	// program set, so a start that dropped it fails here.
+	if _, ok := spec.Programs[sharedFsmountSettleProgram]; ok {
+		trampolines++
+		if receipts[sharedFsmountSettleProgram] == nil {
+			t.Fatalf("the object has %s but the node attached no link for it", sharedFsmountSettleProgram)
+		}
 	}
 	if len(receipts) != trampolines+5 { // S1: 6 BPF LSM links + 5 tracepoint links (+ the sched_process_fork witness, the two sys_exit programs merged into one), the 7 root barrier links, the 2 mapping gate links and the 2 mntns_install links (K3 setns target)
 		t.Fatalf("receipts %d, want %d trampoline + 5 probe links", len(receipts), trampolines)

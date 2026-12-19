@@ -1483,9 +1483,11 @@ int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 	    state->iterated > SE_PROFILE_TASK_QUOTA || state->leaders != 1) {
 		real_owner_adopt_fail(state);
 		/* Not the iterator's own failure, nor only exiting tasks
-		 * (AdoptionThreadExited). */
+		 * within the TASK quota (AdoptionThreadExited), as the agent
+		 * reports it. */
 		if (started && state->iterated &&
-		    !(state->bad && state->bad == state->exiting))
+		    (state->iterated > SE_PROFILE_TASK_QUOTA ||
+		     !(state->bad && state->bad == state->exiting)))
 			real_owner_adopt_mark_identity(slot, r->cgroup);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}

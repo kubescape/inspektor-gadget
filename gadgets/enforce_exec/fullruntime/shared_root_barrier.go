@@ -133,7 +133,10 @@ const sharedFsmountSettleProgram = "real_owner_fsmount_settle"
 // sharedFsmountSettleAvailable reports why this kernel cannot run the settle
 // program: nil when mount_too_revealing has the expected prototype and an
 // empty fentry loads and attaches to it (the function is static: it can be
-// inlined, renamed by the compiler or not traceable). Tests replace it.
+// inlined, renamed by the compiler or not traceable). Each probe reads the
+// kernel BTF twice: StartNode probes once and gives the result to every
+// attempt; a start that still fails on the program retries without it
+// (startLiveSharedNodeOnce). Tests replace it.
 var sharedFsmountSettleAvailable = func() error {
 	spec, err := btf.LoadKernelSpec()
 	if err != nil {

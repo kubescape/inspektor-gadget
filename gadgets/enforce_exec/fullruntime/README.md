@@ -414,14 +414,14 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `amd64` | `sha256:95aeed9704eb524177134bf6a0a0e206e85d71f8984f7fb49c943a997de3bce0` | `sha256:eca4eda84716243e6dcbd6b901e1c6609b04958a43157060271dee296f8f9858` |
-| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `arm64` | `sha256:3d656cd6fdcfccbb1874e25aaafaa8c427204190ed18bc7adec1286687015986` | `sha256:eca4eda84716243e6dcbd6b901e1c6609b04958a43157060271dee296f8f9858` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:68d2fc43d06b09d66ebffd3720793758797d445e885ad574a7887be8aaea6fa9` | `sha256:86fe2897f268d32f63c22914c61e80bfff5ec02e124d917b2075004124e93a4f` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:73fa23d28f60adc53d8efb111b9334f956f57f6a55b2d43a74a2a438e88091d9` | `sha256:86fe2897f268d32f63c22914c61e80bfff5ec02e124d917b2075004124e93a4f` |
-| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `amd64` | `sha256:12ebe3a993e64a7658e7dbd350b413a59cf234dc907376ebe69bcbd1f6690462` | `sha256:18588402eb9e317a3cf684937411283edc5e2679cc5f7aecf943610b3d4cf99b` |
-| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `arm64` | `sha256:ae1566f9376999a3cb8f248c552b7f5f3b19e8609af8fa1d0085550f736a6b2f` | `sha256:18588402eb9e317a3cf684937411283edc5e2679cc5f7aecf943610b3d4cf99b` |
-| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `amd64` | `sha256:31b297764246659371e2db0dffffdd79d5f9e9b990e81b078015ae2c4b5fb081` | `sha256:3414c96a55aa2ac98cc0d478ca9d64199bd6220345ec58868edc4242468fcbd6` |
-| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `arm64` | `sha256:6ae7c7b6a95d9951096bc60d466f1bdfc581e42f6738c2d9fc77144b1b0975db` | `sha256:3414c96a55aa2ac98cc0d478ca9d64199bd6220345ec58868edc4242468fcbd6` |
+| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `amd64` | `sha256:204320826f6cf434fd56f80ee9f190147f7fff2511ed9ac6f5c2e5c3a1d33492` | `sha256:27cf8ddb0d3bbcfa790bf0455ce50e35e4953d1cc9dead1aedc954fb07e1f728` |
+| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `arm64` | `sha256:184d1aa4ed2e433f1feddedaf5375d2d8c1a100839ad5eb404e99aa833d79a9d` | `sha256:27cf8ddb0d3bbcfa790bf0455ce50e35e4953d1cc9dead1aedc954fb07e1f728` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:2dda530d5f687801591e24da39ef6474373969b124ba12ad9e2500d7667b6ba3` | `sha256:8a3e4ec6dcd4b42c8a8fbecd1f4183961ab3f19fdb26eda6d7a15fd2c10949f1` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:532d8f9d514132bde717ae2f9ecfa47203d8807693a27117c4d46c81acd2a69e` | `sha256:8a3e4ec6dcd4b42c8a8fbecd1f4183961ab3f19fdb26eda6d7a15fd2c10949f1` |
+| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `amd64` | `sha256:6e4223835a2e06f7bf930916879f6483b15fddb708245e29036377ac6e2bd90d` | `sha256:3111e64d3721127449649dd55cf0e3ddb3ff9d55d83239ee0426b80fab736a2e` |
+| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `arm64` | `sha256:36c55a66afbe32ff32fb3911110912d9746c850c63b643a70856abf0ce0c6c2d` | `sha256:3111e64d3721127449649dd55cf0e3ddb3ff9d55d83239ee0426b80fab736a2e` |
+| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `amd64` | `sha256:7299ea9bd098ad40076623c90cd40ac9dcbd6d71a4716943a906eb5d46d7a24b` | `sha256:bccbd04e11f661b3b374f1cb50b291df798376f72e9ccbb16da513c7ee4b4edc` |
+| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `arm64` | `sha256:c904f0b9f0a73fb338ded8c7bdcd902092fe9fd8aa2a92ed43cf656aea2e9354` | `sha256:bccbd04e11f661b3b374f1cb50b291df798376f72e9ccbb16da513c7ee4b4edc` |
 
 The reference (tag) is not part of any digest.
 
@@ -1482,8 +1482,10 @@ User-approved G025 capacity thresholds:
       to mount; the fentry `real_owner_fsmount_settle` takes the mark and, under
       the route lock and only in the same incarnation, takes that one sticky
       count back if the superblock is a procfs with `subset=pid` of a PID
-      namespace other than the host's. Such a mount shows the tasks of the
-      container's own PID namespace and no sysctl or sysrq file. A whole
+      namespace other than the host's. The check is the namespace's level
+      (`pid_ns->level != 0`): any PID namespace below the host's passes, not
+      only the container's own. Such a mount shows only the tasks of that PID
+      namespace and no sysctl or sysrq file. A whole
       procfs, a procfs of the host's PID namespace, any other filesystem,
       every other `fsconfig` command (after `fsmount` the same context can
       reconfigure the mounted superblock) and `move_mount` stay sticky. So
@@ -2541,6 +2543,14 @@ gauge that stays at its share after that does not start the check again (a new
 own-limit refusal does). It does not track which cgroup a live owner runs in: see
 gap 5 (migration relabel) below.
 
+Known limit (status only): held TASK slots count as unreaped while the
+binding's exit gauge was at its share. That mark clears when three readable
+polls see no held TASK slot, or on a poll interval with no check due and the
+gauge below its share. While own-limit refusals keep the check due, a mark
+left from an earlier full share stays until a check sees 0 held, and a real
+leak in that time is reported as unreaped processes, not as a suspected leak.
+Only the reported reason changes, never a verdict.
+
 **Ancestor membership is node-wide (accepted residual, G020 re-review).** The
 ancestor walk ends complete at the workload's edge: the first parent without a
 TASK in `se_opaque_keys`. That map holds the TASKs of every binding, so a task
@@ -2592,7 +2602,10 @@ slot; if all 8 attempts lose, the start is not constructed and is counted
 `real_owner_child_claimed_construct`. Its verdict is `*mode_out =
 claim.execution_class`: a **Strict** (class 2) start is refused, an **Audit**
 start runs. Either way the node is Degraded for the 60 s
-`FailClosedRateDegradedWindow` while it is happening, and returns to Ready after.
+`FailClosedRateDegradedWindow` while it is happening. It returns to Ready
+after that only while the 5 min `FailClosedRateNotReadyWindow` rate stays
+under the NotReady line (0.1 %): construct failures count in Total, so enough
+of them in 5 min make the node NotReady until that rate falls back.
 It is a refusal of one start, never an account fault.
 
 Measured rate: 45 `construct-failure` refusals in about 73 million start

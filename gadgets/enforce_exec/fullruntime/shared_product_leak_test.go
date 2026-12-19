@@ -701,3 +701,39 @@ func TestRunLeakChecksIdleWhileGaugeStaysFull(t *testing.T) {
 		t.Fatal("a new refusal after idle: no scan, want the check due again")
 	}
 }
+
+// TestRunLeakChecksStaleLatchClearedWhileIdle: the exit gauge reached its
+// share while no check was due and nothing was held, then fell. A real leak
+// later in the same container is a suspected leak, not unreaped processes:
+// a tick with no check due and the gauge below its share clears the latch.
+func TestRunLeakChecksStaleLatchClearedWhileIdle(t *testing.T) {
+	const scope = 0xb00
+	c := readableLeakCommander(scope, nil, 2, 2) // share 2, gauge at share, nothing held
+	t0 := time.Unix(11_000_000, 0)
+	c.leaks = map[uint32]*sharedLeakWatch{0: {scope: scope, taskPrev: 5, taskAt: t0.Add(-2 * sharedLeakDueWindow)}}
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 5, 0)}
+	now := t0
+	tick := func(n int) {
+		for range n {
+			now = now.Add(sharedLeakPollInterval)
+			c.runLeakChecks(context.Background(), now)
+		}
+	}
+	tick(3)
+	if rep, _ := c.leakReport(0, scope); !rep.unreapedLatch {
+		t.Fatal("gauge at its share: latch not set")
+	}
+	c.exitAccounts = sharedFakeMap{0: sharedU64(0)}
+	tick(1)
+	if rep, _ := c.leakReport(0, scope); rep.unreapedLatch {
+		t.Fatal("idle with the gauge below its share: latch kept")
+	}
+	// A real leak: two TASK charges held, a new own-limit refusal.
+	c.taskCharges.(sharedFakeMap)[0] = sharedTaskChargeRaw(1, scope)
+	c.taskCharges.(sharedFakeMap)[1] = sharedTaskChargeRaw(2, scope)
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 6, 0)}
+	tick(4)
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakChecked || rep.suspected != 2 || rep.unreaped != 0 {
+		t.Fatalf("leak after a stale latch: state %v unreaped %d suspected %d, want Checked 0 2", rep.state, rep.unreaped, rep.suspected)
+	}
+}

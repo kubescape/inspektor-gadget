@@ -303,9 +303,14 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	// its share, so a child reaped between a full share and the 3-poll agreement
 	// does not make the held unreaped processes read as a leak (applyUnreapedShare clears the
 	// latch only when no poll of an agreed readable result saw a held TASK).
+	// A tick with no check due and the gauge below its share also clears it:
+	// no agreement is in progress, so a latch left from an earlier full share
+	// cannot turn a later real leak into unreaped processes.
 	if gaugeKnown {
 		if share := c.perBindingExitShare(); share > 0 && gauge >= share {
 			report.unreapedLatch = true
+		} else if !due {
+			report.unreapedLatch = false
 		}
 	}
 	if state, heldTask, workLeak, anyHeld, ok := sharedLeakAgree(polls); ok {
@@ -380,9 +385,10 @@ func (c *productCommander) perBindingExitShare() uint64 {
 
 // applyUnreapedShare splits an agreed readable result into unreaped processes and
 // suspected leaks using the latch set per tick (observeBindingLeak reads the
-// gauge). The latch clears only on an agreed readable result in which no poll
-// saw a held TASK (anyHeld false), so a TASK first seen on the latest poll, an
-// Unreadable or a not-due tick never drops a standing unreaped classification.
+// gauge). Here the latch clears only on an agreed readable result in which no
+// poll saw a held TASK (anyHeld false), so a TASK first seen on the latest poll
+// or an Unreadable never drops a standing unreaped classification; the other
+// clear is a not-due tick with the gauge below its share (observeBindingLeak).
 func applyUnreapedShare(report *sharedLeakReport, heldTask, workLeak uint64, anyHeld bool) {
 	if report.state == SharedLeakChecked && heldTask > 0 && report.unreapedLatch {
 		report.unreaped = heldTask

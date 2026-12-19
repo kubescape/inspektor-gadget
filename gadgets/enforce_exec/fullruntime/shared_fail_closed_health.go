@@ -164,6 +164,33 @@ func borrowSharedFailClosed(gc operators.GadgetContext, cells int) (sharedFailCl
 			return nil, err
 		}
 	}
+	if attempts == nil { // a nil *ebpf.Map is not a nil interface
+		return sharedFailClosedReader(rates, nil, cells), nil
+	}
+	return sharedFailClosedReader(rates, attempts, cells), nil
+}
+
+// sharedFailClosedLookup is the one map read the witness reader needs
+// (*ebpf.Map).
+type sharedFailClosedLookup interface {
+	Lookup(key, valueOut any) error
+}
+
+// sharedFailClosedReader reads the rate cells, then the attempts (nil: none).
+//
+// The order must stay rates first. The kernel counts the attempt before the
+// cell: a fork counts its birth attempt and then, if refused, its QUOTA,
+// UNSUPPORTED or other cell; an exec pass counts its exec attempt and then
+// the cell of its refusal. With the rates read first, every cell a sample holds has
+// its attempt in the same sample, so the newest sample of a window never
+// shows an own-share or unsupported refusal without its attempt (that would
+// exceed the attempts, make the witness Unknown and the node NotReady until
+// teardown). The bias that is left is at the start sample of a window: a
+// refusal in flight there (its attempt read in that sample, its cell after
+// it) is taken out of the window's denominator without its attempt, at most
+// one per refusal in flight, and the denominator never falls below
+// Total+ENTRY+ADMISSION (failClosedProductRate).
+func sharedFailClosedReader(rates, attempts sharedFailClosedLookup, cells int) sharedFailClosedRead {
 	return func() (r [FailClosedRateCounters]uint64, a [FailClosedRateAttempts]uint64, err error) {
 		for i := range cells {
 			if err := rates.Lookup(uint32(i), &r[i]); err != nil {
@@ -178,7 +205,7 @@ func borrowSharedFailClosed(gc operators.GadgetContext, cells int) (sharedFailCl
 			}
 		}
 		return r, a, nil
-	}, nil
+	}
 }
 
 type sharedFailClosedSample struct {

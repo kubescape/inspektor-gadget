@@ -729,3 +729,61 @@ func TestSharedFailClosedWindowOwnLimitBeforeBase(t *testing.T) {
 		t.Fatalf("an in-flight own-share refusal: verdict %+v err %v, want healthy and no error", v, err)
 	}
 }
+
+// sharedInFlightKernel stands in for the witness maps: an own-share refusal
+// in flight lands between the reader's two map reads, attempt first, then
+// QUOTA, as the kernel counts it.
+type sharedInFlightKernel struct {
+	rates    [FailClosedRateCounters]uint64
+	attempts [FailClosedRateAttempts]uint64
+	inFlight bool   // land one refusal between the two map reads
+	last     string // the map read last in this sample
+}
+
+type sharedInFlightMap struct {
+	k    *sharedInFlightKernel
+	name string
+}
+
+func (m sharedInFlightMap) Lookup(key, valueOut any) error {
+	k := m.k
+	if k.inFlight && k.last != "" && k.last != m.name {
+		k.attempts[0]++
+		k.rates[FailClosedRateQuota]++
+		k.inFlight = false
+	}
+	k.last = m.name
+	i := key.(uint32)
+	if m.name == "rates" {
+		*valueOut.(*uint64) = k.rates[i]
+	} else {
+		*valueOut.(*uint64) = k.attempts[i]
+	}
+	return nil
+}
+
+// TestSharedFailClosedReaderOrderInFlightRefusal: on a quiet node one
+// own-share refusal lands between the two map reads of a sample. The reader
+// reads the rates first, so that sample holds the attempt without the QUOTA
+// and the witness stays readable; read the other way it would hold the QUOTA
+// without its attempt and the node would be NotReady until teardown.
+func TestSharedFailClosedReaderOrderInFlightRefusal(t *testing.T) {
+	k := &sharedInFlightKernel{}
+	read := sharedFailClosedReader(sharedInFlightMap{k, "rates"}, sharedInFlightMap{k, "attempts"}, FailClosedRateCounters)
+	at := time.Unix(3_000_000, 0)
+	f, err := newSharedLiveFailClosed(read, nil, nil, true, false, SharedFailClosedPollInterval, func() time.Time { return at })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 {
+		at = at.Add(SharedFailClosedPollInterval)
+		k.last, k.inFlight = "", i == 2
+		f.sample()
+		if f.fault != nil {
+			t.Fatalf("tick %d: %v", i, f.fault)
+		}
+	}
+	if k.inFlight || k.attempts[0] != 1 || k.rates[FailClosedRateQuota] != 1 {
+		t.Fatalf("the in-flight refusal did not land: %+v", k)
+	}
+}

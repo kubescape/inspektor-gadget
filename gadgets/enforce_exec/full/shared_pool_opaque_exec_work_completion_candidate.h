@@ -295,6 +295,10 @@ se_owk_exec_complete_scoped_locked(struct se_task_state *task,
 					authority))
 		return -1;
 	task->exec.owned = 0;
+	/* A tracking fault is a real fault: drop any quota-only mark, as the
+	 * bounded finish does (real-fault-wins). */
+	if (work->transaction.hard_fault & SE_EXEC_HARD_FAULT)
+		task->flags &= ~SE_TASK_QUOTA_HOLD;
 	if (taint)
 		((struct se_pool_task_wire *)task)->k3_taint |=
 			SE_K3_TASK_TAINTED;
