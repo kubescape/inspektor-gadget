@@ -1614,9 +1614,10 @@ jobs:
     # into the kernel-neutral product gadget image, an index over
     # the linux/amd64 and linux/arm64 manifests (cmd/productimages), and
     # compares the manifest and index digests with SharedProductImagePins. Build only:
-    # loading the objects on a kernel is the manual product-load run
-    # (gadgets/enforce_exec/test/product-load), and the images are never
-    # pushed (node-agent rebuilds them into tracers.tar).
+    # test-enforce-exec-product-load loads the objects into kernels, the
+    # manual product-load run (gadgets/enforce_exec/test/product-load) also
+    # attaches them, and the images are never pushed (node-agent rebuilds
+    # them into tracers.tar).
     runs-on: ubuntu-22.04
     container: debian@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6 # trixie
     permissions:
@@ -1637,8 +1638,8 @@ jobs:
       run: gadgets/enforce_exec/fullruntime/bpf/install-product-toolchain.sh /tmp/product-debs
     - name: Rebuild and compare with the pins
       run: |
-        ENFORCE_EXEC_PRODUCT_ARCH=amd64 gadgets/enforce_exec/fullruntime/bpf/build-product.sh --check /tmp/product-objects/amd64
-        ENFORCE_EXEC_PRODUCT_ARCH=arm64 gadgets/enforce_exec/fullruntime/bpf/build-product.sh --check /tmp/product-objects/arm64
+        ENFORCE_EXEC_PRODUCT_ARCH=amd64 gadgets/enforce_exec/fullruntime/bpf/build-product.sh --check /tmp/product-images/objects/amd64
+        ENFORCE_EXEC_PRODUCT_ARCH=arm64 gadgets/enforce_exec/fullruntime/bpf/build-product.sh --check /tmp/product-images/objects/arm64
     # The bare Debian container has no CA bundle, so Go cannot fetch modules
     # over TLS. Installed after the object check, so it cannot affect the
     # pinned toolchain or the object bytes.
@@ -1658,16 +1659,109 @@ jobs:
       # the artifact, so a failed run shows which digests differ.
       run: |
         set -o pipefail
-        mkdir -p /tmp/product-images
         go run ./gadgets/enforce_exec/fullruntime/cmd/productimages \
-          -objects /tmp/product-objects -layout /tmp/product-images/layout \
+          -objects /tmp/product-images/objects -layout /tmp/product-images/layout \
           -json /tmp/product-images/product-images.json 2>&1 | tee /tmp/product-images/check.log
-    - name: Upload the product image layout and the check output
+    # The objects are in the artifact too: test-enforce-exec-product-load
+    # loads them.
+    - name: Upload the product objects, image layout and check output
       if: always()
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: enforce-exec-product-images
         path: /tmp/product-images
+        if-no-files-found: ignore
+
+  test-enforce-exec-product-load:
+    name: Exec enforcement product objects load on ${{ matrix.arch }} ${{ matrix.kernel }}
+    # Loads (never attaches) the four product objects of the architecture,
+    # as built and pin-checked by test-enforce-exec-product-objects, into a
+    # real kernel in a vimto VM, and fails when the kernel rejects any
+    # program. The step summary reports the verified instruction count of
+    # the largest program against the verifier limit of 1M. The kernels are
+    # ci-kernels images pinned by digest; each has CONFIG_BPF_LSM=y and BTF
+    # (a load needs both; bpf in the active LSM list is needed only to attach).
+    needs: test-enforce-exec-product-objects
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            kernel: "6.12"
+            runner: ubuntu-22.04
+            image: ghcr.io/inspektor-gadget/ci-kernels@sha256:8f479c8e5e5e4cb5c55fc5586a54cc64fb8f0d4f914d4503cd1121f4fa28fb5e # 6.12.111
+          - arch: amd64
+            kernel: "6.18"
+            runner: ubuntu-22.04
+            image: ghcr.io/inspektor-gadget/ci-kernels@sha256:d9f83c0271c345821b73a092e77fd2494c6e6ba433158ba6ce401b8da13bbb69 # 6.18.54 (index; vimto takes the host's platform)
+          # ci-kernels has no arm64 6.12 image; vimto boots only guests of the
+          # host architecture, hence the arm64 runner.
+          - arch: arm64
+            kernel: "6.18"
+            runner: ubuntu-24.04-arm
+            image: ghcr.io/inspektor-gadget/ci-kernels@sha256:d9f83c0271c345821b73a092e77fd2494c6e6ba433158ba6ce401b8da13bbb69 # 6.18.54
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Setup go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version: ${{ env.GO_VERSION }}
+        cache: false
+    # Under the workspace: vimto mounts a tmpfs on /tmp in the VM.
+    - name: Get the product objects
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: enforce-exec-product-images
+        path: product-images
+    - name: Set up QEMU
+      env:
+        ARCH: ${{ matrix.arch }}
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends "$([[ $ARCH == arm64 ]] && echo qemu-system-arm || echo qemu-system-x86)"
+        # Without KVM the VM is emulated: the same kernel verifier, slower.
+        if [[ -e /dev/kvm ]]; then
+          sudo chmod 666 /dev/kvm
+        else
+          echo "::notice::no /dev/kvm on this runner; the VM runs emulated"
+          echo VIMTO_DISABLE_KVM=1 >>"$GITHUB_ENV"
+        fi
+    - name: Install vimto and build verdict-load
+      env:
+        CGO_ENABLED: "0"
+      run: |
+        GOBIN=$(go env GOPATH)/bin go install lmb.io/vimto@fc25e09ed4cd35afaa77eb340cc5879397aa484d # v0.4.0
+        go build -o verdict-load ./gadgets/enforce_exec/test/product-load/verdict-load
+    - name: Load the product objects into ${{ matrix.arch }} ${{ matrix.kernel }}
+      env:
+        IMAGE: ${{ matrix.image }}
+        KERNEL: ${{ matrix.kernel }}
+      # The VM sees the host root read-only; only the working directory is
+      # writable, so the summary is written there and appended afterwards.
+      run: |
+        set -o pipefail
+        rc=0
+        # Absolute paths: vimto mounts the directory of the command.
+        "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M -smp 2 -sudo exec -- \
+          "$PWD/gadgets/enforce_exec/test/product-load/kernel-load.sh" "$PWD/product-images/objects" "$PWD/verdict-load" "$KERNEL" "$PWD/kernel-load.md" \
+          2>&1 | tee kernel-load.log || rc=$?
+        cat kernel-load.md >>"$GITHUB_STEP_SUMMARY" || rc=1
+        grep -q '^RESULT PASS ' kernel-load.log || rc=1
+        exit "$rc"
+    - name: Upload the load log
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: enforce-exec-product-load-${{ matrix.arch }}-${{ matrix.kernel }}
+        path: |
+          kernel-load.log
+          kernel-load.md
         if-no-files-found: ignore
 
   check-gadget-docs:

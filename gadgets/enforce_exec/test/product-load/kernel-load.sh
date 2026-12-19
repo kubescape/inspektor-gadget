@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Copyright 2026 The Inspektor Gadget authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Loads (never attaches) every product object of this machine's architecture
+# into the running kernel and reports the verified instruction count of the
+# largest program. Runs as root on the kernel under test (CI: inside a vimto
+# VM; see test-enforce-exec-product-load in .github/workflows/inspektor-gadget.yml).
+#
+#   kernel-load.sh <objects-dir> <verdict-load> <kernel> [<summary.md>]
+#
+#   <objects-dir>   build-product.sh output: <objects-dir>/<arch>/g19pkg<N>.bpf.o
+#   <verdict-load>  the verdict-load binary of this architecture
+#   <kernel>        expected kernel major.minor (e.g. 6.18); uname -r must match
+#   <summary.md>    optional: a Markdown summary is appended to it
+#
+# Red (exit 1) when an object is missing or does not match its pin
+# (fullruntime/testdata/shared_product_objects.tsv), when the kernel rejects
+# any program, when a loaded program reports no verified instruction count,
+# or when the kernel is not the expected one.
+set -uo pipefail
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=common.sh
+. "$HERE/common.sh"
+PINS=$HERE/../../fullruntime/testdata/shared_product_objects.tsv
+# The verifier's per-program limit (BPF_COMPLEXITY_LIMIT_INSNS).
+LIMIT=1000000
+
+die() { echo "kernel-load.sh: $*" >&2; exit 2; }
+[[ $# == 3 || $# == 4 ]] || die "usage: kernel-load.sh <objects-dir> <verdict-load> <kernel> [<summary.md>]"
+OBJS=$1 VL=$2 WANT=$3 SUMMARY=${4:-/dev/null}
+[[ $(id -u) == 0 ]] || die "must run as root"
+[[ -x $VL ]] || die "no verdict-load at $VL"
+case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; *) die "unsupported machine $(uname -m)" ;; esac
+REL=$(uname -r)
+[[ $REL == "$WANT" || $REL == "$WANT".* ]] || die "kernel $REL is not $WANT"
+
+fail=0 max=0 maxprog='' maxobj='' rows=''
+for p in $PRODUCT_LOAD_ALL_PROFILES; do
+	o=$(product_object "$p")
+	f=$OBJS/$ARCH/$o
+	pin=$(awk -F'\t' -v p="g19pkg$p" -v a="$ARCH" '!/^#/ && $1 == p && $2 == a { print $3 }' "$PINS")
+	sum=$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)
+	if [[ -z $pin || $sum != "$pin" ]]; then
+		echo "FAIL $o: sha256 '${sum:-missing}' is not the pin '${pin:-none}'; not loaded"
+		rows+="| $o | not loaded: object does not match its pin | |"$'\n'
+		fail=1
+		continue
+	fi
+	out=$("$VL" -run-isolated -object "$f" 2>&1)
+	rc=$?
+	printf '%s\n' "$out" | grep -v '^spec program '
+	nspec=$(awk '$1 == "spec" && $2 == "program"' <<<"$out" | wc -l)
+	# loaded <name> verified_insns=<n>, largest first.
+	top=$(awk '$1 == "loaded" { sub("verified_insns=", "", $3); print $3, $2 }' <<<"$out" | sort -rn)
+	nloaded=$(grep -c . <<<"$top")
+	if [[ $rc != 0 || $nspec == 0 || $nloaded != "$nspec" ]] || ! grep -q '^PASS:' <<<"$out"; then
+		echo "FAIL $o: rejected (exit $rc, $nloaded of $nspec programs loaded)"
+		rows+="| $o | rejected: $(grep -m1 -E 'load failed|^FAIL' <<<"$out" | tr '|' '/' | cut -c1-200) | |"$'\n'
+		fail=1
+		continue
+	fi
+	# A loaded program always has a count on a supported kernel: 0 is unknown.
+	if awk '$1 == 0 { bad = 1 } END { exit !bad }' <<<"$top"; then
+		echo "FAIL $o: a program reports verified_insns=0 (count unknown)"
+		rows+="| $o | loaded, but a program reports no verified instruction count | |"$'\n'
+		fail=1
+		continue
+	fi
+	read -r n name <<<"$top"
+	echo "OK   $o: $nloaded programs loaded; largest $name verified_insns=$n"
+	rows+="| $o | $nloaded programs loaded | $name: $n |"$'\n'
+	if ((n > max)); then max=$n maxprog=$name maxobj=$o; fi
+done
+
+{
+	echo "### Product objects on $ARCH $REL"
+	echo
+	echo "| Object | Load | Largest program (verified instructions) |"
+	echo "|---|---|---|"
+	printf '%s' "$rows"
+	echo
+	if ((max > 0)); then
+		echo "Largest: \`$maxprog\` in $maxobj, $max of $LIMIT verified instructions ($((max * 100 / LIMIT))%)."
+	fi
+	echo
+} >>"$SUMMARY"
+if ((max > 0)); then
+	echo "LARGEST $ARCH $REL $maxobj $maxprog verified_insns=$max limit=$LIMIT ($((max * 100 / LIMIT))%)"
+fi
+if ((fail)); then
+	echo "RESULT FAIL $ARCH $REL"
+	exit 1
+fi
+echo "RESULT PASS $ARCH $REL: every product object loaded (load only; nothing attached or run)"

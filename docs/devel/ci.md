@@ -357,16 +357,29 @@ packages the two objects into the product gadget image, an index over the
 (`go run ./gadgets/enforce_exec/fullruntime/cmd/productimages`), and
 compares the manifest and index digests with
 `fullruntime/testdata/shared_product_images.tsv`
-(`fullruntime.SharedProductImagePins()`). The OCI layout and
-`product-images.json` and the check output (`check.log`, one OK/FAIL line
-per image with the built and pinned digests) are uploaded as the artifact
-`enforce-exec-product-images`.
+(`fullruntime.SharedProductImagePins()`). The objects (`objects/<arch>`),
+the OCI layout and `product-images.json` and the check output (`check.log`,
+one OK/FAIL line per image with the built and pinned digests) are uploaded
+as the artifact `enforce-exec-product-images`.
+
+The job `test-enforce-exec-product-load` then loads (never attaches) the
+four objects of each architecture into real kernels: amd64 6.12 and 6.18 on
+`ubuntu-22.04`, and arm64 6.18 on `ubuntu-24.04-arm` (vimto boots only
+guests of the host architecture). Each kernel is a
+`ghcr.io/inspektor-gadget/ci-kernels` image pinned by digest, booted with
+vimto (`gadgets/enforce_exec/test/product-load/kernel-load.sh` in the VM). A
+load needs `CONFIG_BPF_LSM=y` and BTF, which these images have; `bpf` in the
+active LSM list is needed only to attach. Without `/dev/kvm` the VM runs
+emulated (`VIMTO_DISABLE_KVM=1`), which is slower. The job fails when an object does not
+match its pin or the kernel rejects any program, and the step summary
+reports the verified instruction count of the largest program against the
+verifier limit of 1,000,000.
 
 A change to the BPF sources, the image metadata (`candidate/gadget.yaml`,
 the packaged attach declaration, the verdict emitter switch, the geometry
 annotations) or the packager fails this job until both pin tables are
 updated (`make enforce-exec-product-pins` rotates them). New pins need a new manual product-load run
-(`gadgets/enforce_exec/test/product-load`; the job only builds). Run the same steps locally with `make enforce-exec-product-images`
+(`gadgets/enforce_exec/test/product-load`): the CI jobs build and load, but never attach. Run the same steps locally with `make enforce-exec-product-images`
 (needs docker and Go).
 
 The images are not published to a registry: node-agent rebuilds them from
