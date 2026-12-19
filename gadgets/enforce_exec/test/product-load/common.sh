@@ -6,8 +6,8 @@
 # (and shipped in the bundle). Nothing here names a kernel: the run takes the
 # test machine's own kernel.
 
-# The product profiles (one CO-RE object and one image per profile).
-PRODUCT_LOAD_ALL_PROFILES="64 128 256 512"
+# The product profile (one CO-RE object and one image).
+PRODUCT_LOAD_ALL_PROFILES="128"
 # The profile that also runs the ftrace negative.
 PRODUCT_LOAD_FTRACE_PROFILE=128
 product_object() { echo "g19pkg$1.bpf.o"; }           # profile

@@ -58,7 +58,7 @@ while IFS=$'\t' read -r name sum; do
 	[[ -z $name || $name == '#'* ]] && continue
 	OBJECT_SHA256[$name]=$sum
 done <"$B/objects.tsv" || die "no objects.tsv in the bundle"
-[[ ${#OBJECT_SHA256[@]} == 4 ]] || die "objects.tsv holds ${#OBJECT_SHA256[@]} object pins, want 4"
+[[ ${#OBJECT_SHA256[@]} == 1 ]] || die "objects.tsv holds ${#OBJECT_SHA256[@]} object pins, want 1"
 [[ ${PRODUCT_LOAD_RUN:-} =~ ^[a-z0-9-]{1,40}$ ]] || die "PRODUCT_LOAD_RUN must match [a-z0-9-]{1,40}"
 BURNIN=${PRODUCT_LOAD_BURNIN:-}
 case $BURNIN in "" | skip-kill | plant-warning | plant-se-pin) ;; *) die "unknown PRODUCT_LOAD_BURNIN $BURNIN" ;; esac

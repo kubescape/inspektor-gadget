@@ -69,7 +69,7 @@ func sharedProductProfileFor(task, work uint64) SharedProfile {
 }
 
 // sharedProductProfileNamed is the product profile of the object of
-// profile name (64, 128, 256 or 512: the g19pkg<name> row of
+// profile name (128: the g19pkg<name> row of
 // sharedProductProfiles, in pin order) with the burst-sized tombstone
 // table, and its index in sharedProductProfiles.
 func sharedProductProfileNamed(name string) (SharedProfile, int, bool) {
@@ -97,7 +97,7 @@ func TestSharedProductProfileNamedMatchesImageProfile(t *testing.T) {
 			t.Errorf("profile %s geometry %v, the product image's %v", name, g, w)
 		}
 	}
-	if _, _, ok := sharedProductProfileNamed("g19pkg64"); ok {
+	if _, _, ok := sharedProductProfileNamed("g19pkg128"); ok {
 		t.Error("a full object name was accepted as a profile name")
 	}
 }
