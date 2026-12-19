@@ -1674,7 +1674,7 @@ jobs:
 
   test-enforce-exec-product-load:
     name: Exec enforcement product objects load on ${{ matrix.arch }} ${{ matrix.kernel }}
-    # Loads (never attaches) the four product objects of the architecture,
+    # Loads (never attaches) the product object of the architecture,
     # as built and pin-checked by test-enforce-exec-product-objects, into a
     # real kernel in a vimto VM, and fails when the kernel rejects any
     # program or when the largest program verifies more than 900,000
@@ -1684,7 +1684,7 @@ jobs:
     # (a load needs both; bpf in the active LSM list is needed only to attach).
     needs: test-enforce-exec-product-objects
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     permissions:
       contents: read
     strategy:
@@ -1739,19 +1739,29 @@ jobs:
       run: |
         GOBIN=$(go env GOPATH)/bin go install lmb.io/vimto@fc25e09ed4cd35afaa77eb340cc5879397aa484d # v0.4.0
         go build -o verdict-load ./gadgets/enforce_exec/test/product-load/verdict-load
+    # vimto runs as root and in the background (& wait $!), as in
+    # gadgets-kernel-unittest (gadgets/Makefile test-unit). That job needs
+    # no exec subcommand only because vimto treats a leading go as go test.
+    # sudo keeps PATH and VIMTO_DISABLE_KVM only when they are passed explicitly.
+    - name: Boot ${{ matrix.arch }} ${{ matrix.kernel }}
+      timeout-minutes: 3
+      env:
+        IMAGE: ${{ matrix.image }}
+      run: |
+        sudo ${VIMTO_DISABLE_KVM:+VIMTO_DISABLE_KVM=1} PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M exec -- uname -r |& tee boot.log & wait $!
     - name: Load the product objects into ${{ matrix.arch }} ${{ matrix.kernel }}
+      timeout-minutes: 10
       env:
         IMAGE: ${{ matrix.image }}
         KERNEL: ${{ matrix.kernel }}
       # The VM sees the host root read-only; only the working directory is
       # writable, so the summary is written there and appended afterwards.
       run: |
-        set -o pipefail
         rc=0
         # Absolute paths: vimto mounts the directory of the command.
-        "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M -smp 2 -sudo exec -- \
+        sudo ${VIMTO_DISABLE_KVM:+VIMTO_DISABLE_KVM=1} PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M exec -- \
           "$PWD/gadgets/enforce_exec/test/product-load/kernel-load.sh" "$PWD/product-images/objects" "$PWD/verdict-load" "$KERNEL" "$PWD/kernel-load.md" \
-          2>&1 | tee kernel-load.log || rc=$?
+          |& tee kernel-load.log & wait $! || rc=$?
         cat kernel-load.md >>"$GITHUB_STEP_SUMMARY" || rc=1
         grep -q '^RESULT PASS ' kernel-load.log || rc=1
         exit "$rc"
@@ -1761,6 +1771,7 @@ jobs:
       with:
         name: enforce-exec-product-load-${{ matrix.arch }}-${{ matrix.kernel }}
         path: |
+          boot.log
           kernel-load.log
           kernel-load.md
         if-no-files-found: ignore
