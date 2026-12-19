@@ -370,7 +370,10 @@ guests of the host architecture). Each kernel is a
 vimto as root in its go test mode, as `gadgets-kernel-unittest` runs it:
 `go test -tags product_load_vm` in `gadgets/enforce_exec/test/product-load`
 runs `TestBoot` (3 minutes), which tells a boot hang from a load hang, then
-`TestKernelLoad` (`kernel-load.sh` in the VM). A load that takes longer than 300 s fails with a FAIL line. A
+`TestKernelLoad` (`kernel-load.sh` in the VM). A load that takes longer than `KERNEL_LOAD_TIMEOUT` fails with a FAIL line:
+300 s on amd64 (KVM, a load takes about 5 s) and 900 s on arm64 (no KVM on
+the runner; the emulated load took 246 s). Each go test timeout and load step
+limit sits above it (amd64 8 and 10 minutes, arm64 17 and 20 minutes; the job 35). A
 load needs `CONFIG_BPF_LSM=y` and BTF, which these images have; `bpf` in the
 active LSM list is needed only to attach. Without `/dev/kvm` the VM runs
 emulated (`VIMTO_DISABLE_KVM=1`), which is slower. The job fails when an object does not
