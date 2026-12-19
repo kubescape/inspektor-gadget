@@ -15,14 +15,14 @@ package fullruntime
 // map and program name sets of the shared product object, generated from
 // the product objects of every architecture (the name sets are identical
 // across architectures) with sha256:
-//   - amd64 abf38d19099289ba8c05f55d703b9d5bd2f606bc97d807250eeae9464dcb3f9a
-//   - amd64 b30a265e78183b06d677a05fe6cad74e73c0731ebf1452b8037256614d8e2473
-//   - amd64 c1978b5a9dcc1bb9532cc543115c7c1ab34946ca9c90720010d1b405e9b8949f
-//   - amd64 e47f7e3bc1656027396470b855b7e10ceb176f9ccb7d481e1d08459ef1cbac73
-//   - arm64 71769dbe36f3f2f4161332773941a6ea08f4a37dcbafe6f6361f1dbb8ea7ce79
-//   - arm64 b955d15b7711e1e2552de0101da82d6c620d7e0c589c8e7405fc6a87298ce4ab
-//   - arm64 cddeb789e98e2c4e8af59280b15a5c0c6668a9914a1ff6cbc292bab95cd4c98f
-//   - arm64 d7a59e6e637a7864a9626218f50ff384b2f857054ad8f817090abe84e57cdc1d
+//   - amd64 4603d8ca678bde3fb30e3131703ae79d30517d14756f8c86796d402bbe8693ab
+//   - amd64 90cd85a2e57ff777746079dba0ec3c114d2ff39a399de05174ef4791a6821df3
+//   - amd64 cf65be7de63262a8d429b083f6a59cbb730a5326ae31844a8f5b537c976ecdc4
+//   - amd64 df87db93ebacf404eb3bf5d6a8c64da8c655dda2b2128fc15fe3227defe53efc
+//   - arm64 1ad8fe2fc55cd40719e2e0d9fc06d763b9a48e2f28a2ec718b00320f9c74a01e
+//   - arm64 460e7eacf90ef3362f25f13aceb800dee2ac7b85af42deaad580ae15a3cdc9be
+//   - arm64 d0863c7336b910f0869cedd9840f41a6e7baf14889b324aea2719172a5908c84
+//   - arm64 fcccb5db80fb642fcf8bbd32c7b6ec9e9f0ac8e75eb479ce95430c780099f600
 //
 // Product admission refuses any other name set (validateSharedProductManifest).
 var sharedProductManifestMaps = []string{
@@ -77,6 +77,7 @@ var sharedProductManifestMaps = []string{
 	"opaque_real_verdict_counters",
 	"opaque_real_verdict_events",
 	"opaque_real_work_sync",
+	"real_owner_fsmount_marks",
 	"real_owner_ns_faults",
 	"real_owner_ns_stashes",
 	"root_barrier_counters",
@@ -179,6 +180,7 @@ var sharedProductManifestPrograms = []string{
 	"real_owner_capsule_begin",
 	"real_owner_capsule_free",
 	"real_owner_capsule_terminal",
+	"real_owner_fsmount_settle",
 	"real_owner_ns_file",
 	"se_command",
 	"se_publication_arm",

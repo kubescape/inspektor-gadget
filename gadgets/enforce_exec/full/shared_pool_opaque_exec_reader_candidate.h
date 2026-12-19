@@ -52,11 +52,16 @@ static __attribute__((always_inline)) inline int se_op_exec_reader_begin(
 	int reserved = se_exec_begin_snapshot_locked(task, owner->lease.cookie,
 						     bprm, snapshot);
 	__u64 invocation = reserved == 0 ? task->exec.sequence : 0;
+	/* -5 means the Strict reserve refused a quarantine caused only
+	 * by the container's WORK limit. The mark is read under this TASK lock,
+	 * in the same section as the refusal, and reported as QUOTA so the caller
+	 * counts it outside Total instead of as an open-parent fault. */
+	int quota = reserved == -5;
 	se_op_task_semantic_end(owner, &task);
 	/* A repeated begin belongs to the original owner path, not a second
 	 * transfer. In particular, never abort or quarantine its live transaction. */
 	if (reserved != 0 || !invocation)
-		return SE_OL_CORRUPT;
+		return quota ? SE_OL_QUOTA : SE_OL_CORRUPT;
 
 	struct se_route_anchor *route = SE_OC_ROUTE_LOOKUP(claim->slot);
 	if (!route)
@@ -81,6 +86,8 @@ abort:
 		se_exec_abort_locked(task, owner->lease.cookie, bprm,
 				     invocation);
 		task->flags |= SE_TASK_QUARANTINED;
+		/* Real fault, drop any quota-only mark. */
+		task->flags &= ~SE_TASK_QUOTA_HOLD;
 		se_op_task_semantic_end(owner, &task);
 	}
 	return SE_OL_CORRUPT;
@@ -130,15 +137,30 @@ se_op_exec_reader_recover(struct se_ol_payload_handle *owner,
 	return SE_OL_OK;
 }
 
+/* Clear the quota-only quarantine marker under the TASK lock. Used
+ * when an abort that set the marker does not finish (recover/release fails): a
+ * real fault then, so the marker must not survive (real-fault-wins). */
+static __attribute__((always_inline)) inline void
+se_op_exec_reader_clear_quota_hold(struct se_ol_payload_handle *owner)
+{
+	struct se_task_state *task = 0;
+	if (se_op_task_semantic_begin(owner, &task) == SE_OL_OK) {
+		task->flags &= ~SE_TASK_QUOTA_HOLD;
+		se_op_task_semantic_end(owner, &task);
+	}
+}
 /* Emergency terminal when the source cannot certify a completed policy
  * evaluation. Mark the whole TASK history unusable rather than silently
  * carrying known roles across an unobserved successful exec. Audit remains
  * nonblocking; a strict source must already have denied the exec. This is
- * not the normal success path or a replacement for WORK completion. */
+ * not the normal success path or a replacement for WORK completion.
+ * limit: the exec's own WORK share was full (a container limit),
+ * so the first-time quarantine is marked quota-only; cleared below on any
+ * failure after it, and never set when the TASK was already quarantined. */
 static __attribute__((always_inline)) inline int
 se_op_exec_reader_abort_quarantined(struct se_ol_payload_handle *owner,
 				    struct se_binding_snapshots *binding,
-				    __u64 bprm, __u64 invocation)
+				    __u64 bprm, __u64 invocation, int limit)
 {
 	/* Authentication of the route may fail before recovery can return its
 	 * invocation. Invalidate the exact live TASK history first, so an Audit
@@ -159,9 +181,22 @@ se_op_exec_reader_abort_quarantined(struct se_ol_payload_handle *owner,
 		se_exec_owned_fault_locked(task, bprm);
 		if (!(task->flags & SE_TASK_QUARANTINED)) {
 			task->flags |= SE_TASK_QUARANTINED;
+			/* A first-time quarantine caused only by the
+			 * container's WORK limit is marked quota-only. */
+			if (limit)
+				task->flags |= SE_TASK_QUOTA_HOLD;
 			if (task->eligibility_version < ~0ULL - 1)
 				task->eligibility_version++;
 		}
+		/* Real-fault-wins. An abort NOT caused by the limit
+		 * (limit == 0) that lands on an already-marked TASK - e.g. an
+		 * Audit owned exec that faulted after the WORK charge - clears
+		 * the mark here, outside the guard, so the TASK's later
+		 * refusals count in Total, not QUOTA. A limit abort (limit == 1) on a
+		 * TASK already quarantined by a real fault does not mark it (the
+		 * guard is skipped), which is correct. */
+		if (!limit)
+			task->flags &= ~SE_TASK_QUOTA_HOLD;
 	}
 	se_op_task_semantic_end(owner, &task);
 	if (!exact)
@@ -169,8 +204,11 @@ se_op_exec_reader_abort_quarantined(struct se_ol_payload_handle *owner,
 	__u64 recovered = 0;
 	if (se_op_exec_reader_recover(owner, binding, bprm, &recovered) !=
 		    SE_OL_OK ||
-	    recovered != invocation)
+	    recovered != invocation) {
+		/* Recovery failed after the mark: a real fault, clear it. */
+		se_op_exec_reader_clear_quota_hold(owner);
 		return SE_OL_CORRUPT;
+	}
 	task = 0;
 	status = se_op_task_semantic_begin(owner, &task);
 	if (status != SE_OL_OK)
@@ -182,18 +220,26 @@ se_op_exec_reader_abort_quarantined(struct se_ol_payload_handle *owner,
 	if (!aborted) {
 		task->flags |= SE_TASK_QUARANTINED;
 	}
+	/* These two cases return CORRUPT below (a real fault), so the
+	 * quota-only mark must not survive. Cleared under the same lock. */
+	if (aborted || slot >= SE_OC_ACCOUNTS)
+		task->flags &= ~SE_TASK_QUOTA_HOLD;
 	se_op_task_semantic_end(owner, &task);
 	if (aborted || slot >= SE_OC_ACCOUNTS)
 		return SE_OL_CORRUPT;
 	struct se_route_anchor *route = SE_OC_ROUTE_LOOKUP(slot);
-	if (!route)
+	if (!route) {
+		se_op_exec_reader_clear_quota_hold(owner);
 		return SE_OL_CORRUPT;
+	}
 	bpf_spin_lock(&route->lock);
 	int released = se_exec_reader_release_locked(
 		binding,
 		&((struct se_pool_task_wire *)owner->payload)->semantic,
 		owner->lease.cookie, invocation);
 	bpf_spin_unlock(&route->lock);
+	if (released)
+		se_op_exec_reader_clear_quota_hold(owner);
 	return released ? SE_OL_CORRUPT : SE_OL_OK;
 }
 

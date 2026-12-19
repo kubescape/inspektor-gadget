@@ -88,6 +88,8 @@ func TestSharedNodeAttachFailFastInStart(t *testing.T) {
 // closed (no node, every attempt torn down) and is NotReady.
 func TestSharedNodeAttachStateThroughStartNode(t *testing.T) {
 	sharedEnableQualification(t)
+	// The kernel probe of the optional settle program is not under test.
+	sharedStubFsmountSettle(t, nil)
 	refusal := func() error { return &nativeattach.ErrAttachCapacity{Target: "bpf_lsm_task_alloc", Err: unix.E2BIG} }
 	for _, tc := range []struct {
 		name     string
@@ -118,7 +120,7 @@ func TestSharedNodeAttachStateThroughStartNode(t *testing.T) {
 				done <- errors.New("test gadget ends after attaching")
 				return stop, done, nil
 			}
-			small := &nativeattach.Retry{Initial: time.Millisecond, Max: 2 * time.Millisecond, MaxAttempts: 3, Budget: time.Second}
+			small := &nativeattach.Retry{Initial: time.Millisecond, Max: 2 * time.Millisecond, MaxAttempts: 3, Budget: time.Minute}
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			n, err := StartNode(WithSharedNodeQualification(ctx, SharedNodeQualification{Run: run, attachRetry: small}), config)
@@ -151,6 +153,8 @@ func TestSharedNodeAttachStateThroughStartNode(t *testing.T) {
 // may run beside something possibly still attached.
 func TestSharedNodeAttachRetryStopsOnTeardownFailure(t *testing.T) {
 	sharedEnableQualification(t)
+	// The kernel probe of the optional settle program is not under test.
+	sharedStubFsmountSettle(t, nil)
 	runs := 0
 	teardown := errors.New("injected teardown failure")
 	run := func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error) {
@@ -170,5 +174,91 @@ func TestSharedNodeAttachRetryStopsOnTeardownFailure(t *testing.T) {
 	// The host sees the refusal the returned error wraps as the last state.
 	if len(states) == 0 || !errors.As(states[len(states)-1], &capErr) || capErr.Target != "bpf_lsm_task_alloc" {
 		t.Fatalf("attach states %v, want the refusal last", states)
+	}
+}
+
+// sharedStubFsmountSettle replaces the kernel probe of the optional settle
+// program for one test (nil: the program is kept).
+func sharedStubFsmountSettle(t *testing.T, err error) {
+	t.Helper()
+	old := sharedFsmountSettleAvailable
+	sharedFsmountSettleAvailable = func() error { return err }
+	t.Cleanup(func() { sharedFsmountSettleAvailable = old })
+}
+
+// A start whose load or attach error names the optional settle program is
+// retried once without it; any other error, or a second such error, ends the
+// start. A probe that already refused the program omits it from the first
+// attempt.
+func TestSharedNodeStartRetriesWithoutFsmountSettle(t *testing.T) {
+	sharedEnableQualification(t)
+	settleErr := errors.New("program " + sharedFsmountSettleProgram + ": load program: invalid argument")
+	for _, tc := range []struct {
+		name    string
+		probe   error
+		errs    []error // per attempt; nil: the gadget attaches
+		omitted []bool  // per attempt: the settle program is omitted
+	}{
+		{"retried without it", nil, []error{settleErr, nil}, []bool{false, true}},
+		{"retried once", nil, []error{settleErr, settleErr}, []bool{false, true}},
+		{"other error", nil, []error{errors.New("load program other: invalid argument")}, []bool{false}},
+		{"probe refused", errors.New("no fentry"), []error{nil}, []bool{true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sharedStubFsmountSettle(t, tc.probe)
+			config := sharedQualifiedConfig()
+			var omitted []bool
+			run := func(ctx context.Context, opt gadgetcontext.Option) (func(context.Context) error, <-chan error, error) {
+				gc := gadgetcontext.New(ctx, config.Image, opt)
+				value, _ := gc.GetVar(operators.NativeOmitProgramsKey)
+				names, _ := value.([]string)
+				omitted = append(omitted, len(names) == 1 && names[0] == sharedFsmountSettleProgram)
+				done := make(chan error, 1)
+				stop := func(context.Context) error { return nil }
+				if err := tc.errs[len(omitted)-1]; err != nil {
+					return stop, done, err
+				}
+				done <- errors.New("test gadget ends after attaching")
+				return stop, done, nil
+			}
+			small := &nativeattach.Retry{Initial: time.Millisecond, Max: time.Millisecond, MaxAttempts: 3, Budget: time.Minute}
+			_, err := StartNode(WithSharedNodeQualification(t.Context(), SharedNodeQualification{Run: run, attachRetry: small}), config)
+			if err == nil {
+				t.Fatal("StartNode started a gadget that ended")
+			}
+			if len(omitted) != len(tc.errs) {
+				t.Fatalf("attempts %d (omitted %v), want %d: %v", len(omitted), omitted, len(tc.errs), err)
+			}
+			for i := range omitted {
+				if omitted[i] != tc.omitted[i] {
+					t.Fatalf("attempt %d omitted %v, want %v", i+1, omitted, tc.omitted)
+				}
+			}
+		})
+	}
+}
+
+// StartNode probes the optional settle program once and gives that result to
+// every attempt: three refused attempts, one probe.
+func TestSharedNodeStartProbesSettleOncePerStart(t *testing.T) {
+	sharedEnableQualification(t)
+	probes := 0
+	old := sharedFsmountSettleAvailable
+	sharedFsmountSettleAvailable = func() error { probes++; return nil }
+	t.Cleanup(func() { sharedFsmountSettleAvailable = old })
+	config := sharedQualifiedConfig()
+	attempts := 0
+	run := func(ctx context.Context, opt gadgetcontext.Option) (func(context.Context) error, <-chan error, error) {
+		_ = gadgetcontext.New(ctx, config.Image, opt)
+		attempts++
+		return func(context.Context) error { return nil }, make(chan error, 1),
+			&nativeattach.ErrAttachCapacity{Target: "bpf_lsm_task_alloc", Err: unix.E2BIG}
+	}
+	small := &nativeattach.Retry{Initial: time.Millisecond, Max: time.Millisecond, MaxAttempts: 3, Budget: time.Minute}
+	if _, err := StartNode(WithSharedNodeQualification(t.Context(), SharedNodeQualification{Run: run, attachRetry: small}), config); err == nil {
+		t.Fatal("StartNode started after three refusals")
+	}
+	if attempts != 3 || probes != 1 {
+		t.Fatalf("attempts %d probes %d, want 3 attempts and 1 probe", attempts, probes)
 	}
 }

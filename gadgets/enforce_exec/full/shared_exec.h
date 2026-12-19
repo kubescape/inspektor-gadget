@@ -19,6 +19,16 @@
 #define SE_TASK_QUARANTINED 2U
 #define SE_TASK_LIVE 4U
 #define SE_TASK_QUALIFIED (SE_TASK_VERIFIED | SE_TASK_LIVE)
+/* Product publisher only: a TASK quarantined ONLY because the
+ * container's own WORK share was full, never because of an engine fault. It is
+ * a separate bit, always set together with SE_TASK_QUARANTINED (so every
+ * flags check that already fails for a quarantined TASK keeps failing - no
+ * check compares flags against an unknown bit mask except the pool META
+ * ~3u). While it is set, the refusals of this process count in QUOTA (outside
+ * Total), not SOURCE, until it exits; a real fault on the same TASK clears it
+ * (real-fault-wins). Cleared when a TASK slot is created or reused; never
+ * inherited by a fork child (a child is exactly SE_TASK_LIVE). */
+#define SE_TASK_QUOTA_HOLD 8U
 struct se_exec_policy {
 	__u64 uid, epoch;
 };
@@ -102,8 +112,17 @@ se_exec_reserve_locked(struct se_task_state *task, __u64 cookie,
 	    source->execution_class > 2 || !source->count ||
 	    source->count > 8 || (source->writers >> source->count))
 		return -1;
-	if (source->execution_class == 2 && task->flags != SE_TASK_QUALIFIED)
+	if (source->execution_class == 2 && task->flags != SE_TASK_QUALIFIED) {
+		/* A Strict exec refused only because the TASK is
+		 * quarantined by the container's own WORK limit is QUOTA, not a
+		 * fault. Read under this TASK lock, in the same section as the
+		 * refusal. A real-fault quarantine, or a not-yet-qualified TASK,
+		 * stays -1 (counted in Total). */
+		if ((task->flags & SE_TASK_QUARANTINED) &&
+		    (task->flags & SE_TASK_QUOTA_HOLD))
+			return -5;
 		return -1;
+	}
 	for (__u32 i = 0; i < 8; i++) {
 		if (i >= source->count)
 			break;
@@ -362,6 +381,13 @@ se_exec_owned_fault_locked(struct se_task_state *task, __u64 bprm)
 		se_exec_fault_locked(&task->exec);
 	else if (!task->exec.owned) {
 		task->flags |= SE_TASK_QUARANTINED;
+		/* This unowned-exec quarantine is a real fault; drop
+		 * any quota-only mark (real-fault-wins). Safe for the quota SET
+		 * path: se_op_exec_reader_abort_quarantined reaches this helper
+		 * only with an owned exec (its `exact` requires task->exec.owned,
+		 * and neither se_exec_fault_locked nor recover clears owned), so
+		 * it never takes this branch and never loses its fresh mark. */
+		task->flags &= ~SE_TASK_QUOTA_HOLD;
 		if (task->eligibility_version < ~0ULL - 1)
 			task->eligibility_version++;
 	}
@@ -696,8 +722,17 @@ se_exec_finish_bounded_locked(struct se_task_state *task, __u64 cookie,
 		}
 	}
 finish:
+	/* A tracking hard fault on this owned exec is a real fault,
+	 * so even when the exec otherwise finishes (an Audit exec that faulted
+	 * but did not turn invalid), drop any quota-only mark (real-fault-wins).
+	 * A limit never reaches here with a hard fault: it fails at the WORK
+	 * charge and ends in the abort, never in this bounded finish. */
+	if (tx->hard_fault & SE_EXEC_HARD_FAULT)
+		task->flags &= ~SE_TASK_QUOTA_HOLD;
 	if (invalid) {
 		task->flags |= SE_TASK_QUARANTINED;
+		/* real fault, drop any quota-only mark. */
+		task->flags &= ~SE_TASK_QUOTA_HOLD;
 		if (task->eligibility_version < ~0ULL - 1)
 			task->eligibility_version++;
 	}

@@ -64,7 +64,10 @@ _Static_assert(sizeof(struct se_task_state) == 960, "task identity wire");
 static inline void se_task_quarantine(struct se_task_state *task)
 {
 	bpf_spin_lock(&task->lock);
-	task->flags = (task->flags & ~SE_TASK_LIVE) | SE_TASK_QUARANTINED;
+	/* Identity death is a real fault; drop any quota-only mark
+	 * (real-fault-wins). */
+	task->flags = (task->flags & ~SE_TASK_LIVE & ~SE_TASK_QUOTA_HOLD) |
+		      SE_TASK_QUARANTINED;
 	bpf_spin_unlock(&task->lock);
 }
 static inline int se_task_birth(__u64 address, __u32 slot, __u64 scope)
@@ -117,7 +120,9 @@ static inline int se_task_death(__u64 address)
 	if (!task)
 		return SE_TASK_ID_OK; /* no record/charge owned for this death */
 	bpf_spin_lock(&task->lock);
-	task->flags = (task->flags & ~SE_TASK_LIVE) | SE_TASK_QUARANTINED;
+	/* Real fault, drop any quota-only mark (real-fault-wins). */
+	task->flags = (task->flags & ~SE_TASK_LIVE & ~SE_TASK_QUOTA_HOLD) |
+		      SE_TASK_QUARANTINED;
 	if (task->exec.owned || task->reader.owned || task->reader_invocation) {
 		bpf_spin_unlock(&task->lock);
 		return SE_TASK_ID_BUSY;

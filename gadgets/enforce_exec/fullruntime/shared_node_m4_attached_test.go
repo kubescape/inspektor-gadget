@@ -28,7 +28,8 @@ import (
 )
 
 // sharedM4Witness is one snapshot of the product fail-closed witness
-// (opaque_real_fail_closed_rates, 12 cells) and opaque_real_attempts.
+// (opaque_real_fail_closed_rates, FailClosedRateCounters cells) and
+// opaque_real_attempts.
 type sharedM4Witness struct {
 	rates    [FailClosedRateCounters]uint64
 	attempts [FailClosedRateAttempts]uint64

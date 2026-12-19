@@ -132,6 +132,39 @@ func TestOpaqueExecCapsuleTaskStorageContract(t *testing.T) {
 	}
 }
 
+// TestOpaqueExecCapsuleProductAdoptionContract compiles the task-storage
+// capsule with the product publisher: every admission of an exec frozen on
+// a route whose adoption was refused as AdoptionIdentity keeps that cause,
+// with and without the later-admission report, at -O0 and -O2.
+func TestOpaqueExecCapsuleProductAdoptionContract(t *testing.T) {
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range capsuleLaterVariants {
+		for _, optimization := range []string{"-O0", "-O2"} {
+			t.Run(variant.name+optimization, func(t *testing.T) {
+				binary := filepath.Join(t.TempDir(), "exec-capsule-product")
+				args := append([]string{
+					"-std=gnu11", optimization, "-Wall", "-Wextra",
+					"-Werror", "-iquote", "../full", "-iquote",
+					"../fullpolicy/bpf", "-DENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE=1",
+				}, variant.defines...)
+				args = append(args, "testdata/opaque_exec_capsule_task_storage_contract.c", "-o", binary)
+				if out, err := exec.CommandContext(t.Context(), cc, args...).CombinedOutput(); err != nil {
+					t.Fatalf("compile product capsule fixture: %v\n%s", err, out)
+				}
+				for _, mode := range []string{"audit", "strict"} {
+					out, err := exec.CommandContext(t.Context(), binary, "adoption-identity-frozen", mode).CombinedOutput()
+					if want := "adoption-identity-frozen/" + mode + ": PASS"; err != nil || !strings.Contains(string(out), want) {
+						t.Fatalf("product capsule contract %s: %v\n%s", mode, err, out)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestOpaqueExecCapsuleRequiresSourcePin keeps the capsule unusable without
 // the explicit source-pin route candidate.
 func TestOpaqueExecCapsuleRequiresSourcePin(t *testing.T) {
@@ -216,9 +249,10 @@ func TestOpaqueExecCapsuleTaskStorageSourcePins(t *testing.T) {
 	// of a clean proposal (G020 H2, the exec'ing task's own storage), and
 	// the two kernel-witness marks (S1 review N1: the task_alloc child's
 	// fork mark, the exec mark reserved at bprm_creds_for_exec), and the
-	// root barrier's setns target stash (K3, the proc_ns_file fexit).
-	if n := strings.Count(src, "BPF_LOCAL_STORAGE_GET_F_CREATE"); n != 7 {
-		t.Errorf("BPF_LOCAL_STORAGE_GET_F_CREATE appears %d times, want exactly the two CREATE adapters, the birth park's put, the staged verdict event, the two witness marks and the setns target stash", n)
+	// root barrier's setns target stash (K3, the proc_ns_file fexit) and
+	// its fsmount mark.
+	if n := strings.Count(src, "BPF_LOCAL_STORAGE_GET_F_CREATE"); n != 8 {
+		t.Errorf("BPF_LOCAL_STORAGE_GET_F_CREATE appears %d times, want exactly the two CREATE adapters, the birth park's put, the staged verdict event, the two witness marks, the setns target stash and the fsmount mark", n)
 	}
 	for _, mark := range []string{
 		"bpf_task_storage_get(\n\t\t&d1_fork_marks, child, 0, BPF_LOCAL_STORAGE_GET_F_CREATE);",
@@ -249,7 +283,7 @@ func TestOpaqueExecCapsuleTaskStorageSourcePins(t *testing.T) {
 		// Live mode switch addition B: the same lookup serves the
 		// re-claim and the frozen-Audit-now-Strict check, and every
 		// unpinned freeze records its route (slot, incarnation).
-		"int ir = v.flags & SE_CAP_F_IDENT ?\n\t\t\t\t\t se_route_claim_ident_locked(\n\t\t\t\t\t\t ia, &c->owner.token, cls,\n\t\t\t\t\t\t claim) :\n\t\t\t\t\t fault;",
+		"int ir = fault;\n\t\t\tif (v.flags & SE_CAP_F_IDENT) {\n\t\t\t\tir = se_route_claim_ident_locked(\n\t\t\t\t\tia, &c->owner.token, cls, claim);\n\t\t\t}",
 		"if (ir == SE_ROUTE_AUDIT_FAULT &&\n\t\t\t    se_cap_frozen_audit_now_strict_locked(\n\t\t\t\t    ia, &c->owner.token)) {\n" +
 			"\t\t\t\tir = SE_ROUTE_STRICT_FAULT;\n\t\t\t\tSE_CAP_K3_FROZEN_AUDIT_UNDER_STRICT_LOCKED(ia, ik3);\n\t\t\t}\n" +
 			"\t\t\tif (ir == SE_ROUTE_AUDIT_FAULT)\n\t\t\t\tSE_CAP_K3_FROZEN_FAULT_ROUTE_LOCKED(claim, &c->owner.token);\n\t\t\tbpf_spin_unlock(&ia->lock);",

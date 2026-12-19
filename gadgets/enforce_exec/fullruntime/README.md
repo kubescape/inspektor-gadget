@@ -414,14 +414,14 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `amd64` | `sha256:01f5d7dee78155d9a5c2a303297a42dea66c4eec9fa6f36f2953756f7c6da718` | `sha256:ac0a44c89e501c81d2f8f43fa5894104402f71ae0740423eba1a8f149ff45bc2` |
-| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `arm64` | `sha256:2ec5761b045b769c84a12d4731ee3e9d016a314d6623309809fb55075bd8a5f6` | `sha256:ac0a44c89e501c81d2f8f43fa5894104402f71ae0740423eba1a8f149ff45bc2` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:df0f092d05fcf6c53ed8eb9d0cd6be00eda77a350ff16e375e2e3155c0466b4f` | `sha256:df8bf9f466b9a336ab88f3ae8d53bc9d84221979f4f1cc3ddfb7d0864141e4e1` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:c1246e013cea1d89a9d6475bc78c9e18bbb48ff07b9908fb8992934c4ceb6a0b` | `sha256:df8bf9f466b9a336ab88f3ae8d53bc9d84221979f4f1cc3ddfb7d0864141e4e1` |
-| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `amd64` | `sha256:a86e00c844fedabce1643a5a9cf2fedc63fadbca9f39e2931a4fff82cb306a14` | `sha256:cf596db9a9113c83d3f8c32e73a4c09a236681ba2a3022ddefcbf29b4c120217` |
-| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `arm64` | `sha256:1b50c5defc4da4ffbc988f3b0698bd2b49308d6845a7ad217478d660538657d0` | `sha256:cf596db9a9113c83d3f8c32e73a4c09a236681ba2a3022ddefcbf29b4c120217` |
-| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `amd64` | `sha256:e4b93e462a1766a080c9674d0205ced6cbe450c13688195a50ac368d91ff794a` | `sha256:2603abbaae5a4646048e8c25e0e663674a8790770b98148bdf889c7d5cc68b37` |
-| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `arm64` | `sha256:84b20fe6c0287aa52b0e9dc5bd1ad6b4ac469914ee86082952d1758313fe61f4` | `sha256:2603abbaae5a4646048e8c25e0e663674a8790770b98148bdf889c7d5cc68b37` |
+| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `amd64` | `sha256:204320826f6cf434fd56f80ee9f190147f7fff2511ed9ac6f5c2e5c3a1d33492` | `sha256:27cf8ddb0d3bbcfa790bf0455ce50e35e4953d1cc9dead1aedc954fb07e1f728` |
+| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `arm64` | `sha256:184d1aa4ed2e433f1feddedaf5375d2d8c1a100839ad5eb404e99aa833d79a9d` | `sha256:27cf8ddb0d3bbcfa790bf0455ce50e35e4953d1cc9dead1aedc954fb07e1f728` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:2dda530d5f687801591e24da39ef6474373969b124ba12ad9e2500d7667b6ba3` | `sha256:8a3e4ec6dcd4b42c8a8fbecd1f4183961ab3f19fdb26eda6d7a15fd2c10949f1` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:532d8f9d514132bde717ae2f9ecfa47203d8807693a27117c4d46c81acd2a69e` | `sha256:8a3e4ec6dcd4b42c8a8fbecd1f4183961ab3f19fdb26eda6d7a15fd2c10949f1` |
+| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `amd64` | `sha256:6e4223835a2e06f7bf930916879f6483b15fddb708245e29036377ac6e2bd90d` | `sha256:3111e64d3721127449649dd55cf0e3ddb3ff9d55d83239ee0426b80fab736a2e` |
+| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `arm64` | `sha256:36c55a66afbe32ff32fb3911110912d9746c850c63b643a70856abf0ce0c6c2d` | `sha256:3111e64d3721127449649dd55cf0e3ddb3ff9d55d83239ee0426b80fab736a2e` |
+| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `amd64` | `sha256:7299ea9bd098ad40076623c90cd40ac9dcbd6d71a4716943a906eb5d46d7a24b` | `sha256:bccbd04e11f661b3b374f1cb50b291df798376f72e9ccbb16da513c7ee4b4edc` |
+| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `arm64` | `sha256:c904f0b9f0a73fb338ded8c7bdcd902092fe9fd8aa2a92ed43cf656aea2e9354` | `sha256:bccbd04e11f661b3b374f1cb50b291df798376f72e9ccbb16da513c7ee4b4edc` |
 
 The reference (tag) is not part of any digest.
 
@@ -711,7 +711,9 @@ and without the high bit.
   ([Scope, runtime helpers and operator consent](#scope-runtime-helpers-and-operator-consent)).
 - **Programs.** Seven `rb_*` programs are in the pinned attach set
   (`sharedCandidateAttachSet`, 16 trampoline links in all, with the
-  `proc_ns_file` fexit of the K3 setns target). The barrier's
+  `proc_ns_file` fexit of the K3 setns target; one more where the kernel has
+  it, the optional `mount_too_revealing` fentry, `sharedCandidateOptionalSet`).
+  The barrier's
   `task_alloc` body runs inline in `opaque_real_owner_child_source_candidate`,
   right after the previous verdict check and before the birth claim: a
   denied clone takes no birth claim, TASK or WORK (only the D1 witness mark,
@@ -738,7 +740,11 @@ and without the high bit.
   `bool proc_ns_file(const struct file *)` (`KernelCheckTraceTarget`): the
   product object cannot load there, and the gate says why before any load.
   It is a function of `fs/nsfs.c`, present on AL2023 6.1, 6.12 and 6.18
-  for x86_64 and aarch64. After start,
+  for x86_64 and aarch64. `mount_too_revealing` is not part of the gate: before
+  the load the agent checks its BTF prototype and the fields the program
+  reads, and attaches an empty fentry to it (`sharedFsmountSettleAvailable`); on failure it logs a warning and starts
+  without `real_owner_fsmount_settle` (`operators.NativeOmitProgramsKey`).
+  After start,
   each `rb_*` link is an attach receipt, checked on every `Ready`, and the
   ftrace and livepatch re-read at every `Ready` covers the barrier too.
   The start check adds preconditions to a product node: the agent needs
@@ -1464,7 +1470,29 @@ User-approved G025 capacity thresholds:
       container's), into a user namespace, through a pidfd, or of a kind
       that is not known stays sticky. The switch
       is refused while such a task lives and allowed after the last one
-      exits. Every other root barrier operation (mount, unshare, a
+      exits.
+      The private procfs of an exec entry is live history too. runc mounts
+      one in the container's PID namespace before it starts the command
+      (`fsopen`, `fsconfig`, `fsmount` of a procfs with `subset=pid`). For an
+      untracked task `fsopen` and `fsconfig(FSCONFIG_CMD_CREATE)` mount
+      nothing and move the sequence. `fsmount` moves both the sequence and
+      sticky and leaves a one-use mark of the task
+      (`real_owner_fsmount_marks`: route slot and incarnation). `fsmount` then
+      calls `mount_too_revealing(sb, flags)` with the superblock it is about
+      to mount; the fentry `real_owner_fsmount_settle` takes the mark and, under
+      the route lock and only in the same incarnation, takes that one sticky
+      count back if the superblock is a procfs with `subset=pid` of a PID
+      namespace other than the host's. The check is the namespace's level
+      (`pid_ns->level != 0`): any PID namespace below the host's passes, not
+      only the container's own. Such a mount shows only the tasks of that PID
+      namespace and no sysctl or sysrq file. A whole
+      procfs, a procfs of the host's PID namespace, any other filesystem,
+      every other `fsconfig` command (after `fsmount` the same context can
+      reconfigure the mounted superblock) and `move_mount` stay sticky. So
+      does every `fsmount` where the program does not run: the function is
+      missing, inlined or has another prototype, or the run was skipped as a
+      recursion on its CPU.
+      Every other root barrier operation (mount, unshare, a
       namespace clone, chroot, pivot_root, a new user namespace) and every
       event of a tracked task stays sticky. `TestK3ExitTable` pins each row's code and checks that this
       table names it.
@@ -1513,7 +1541,7 @@ User-approved G025 capacity thresholds:
       | `fork: source refusal` | birth admission fault, terminal fault, ENTRY, failed prepare, failed birth receipt or park | birth |
       | `fork: missing target` | the source's tail call missed | birth |
       | `fork: target failure` | the target constructed no TASK | birth |
-      | `root barrier` | chroot, pivot_root, user namespace, namespace clone, unshare or setns, mount operations | sticky where the class is read (`real_owner_root_barrier_coverage`), the sequence for a setns by an untracked task into the route's own mount namespace, or with nstype 0 into one that is neither a mount nor a user namespace (`se_k3_setns_own_locked`); a Strict route is covered and denies |
+      | `root barrier` | chroot, pivot_root, user namespace, namespace clone, unshare or setns, mount operations | sticky where the class is read (`real_owner_root_barrier_coverage`), the sequence for a setns by an untracked task into the route's own mount namespace, or with nstype 0 into one that is neither a mount nor a user namespace (`se_k3_setns_own_locked`), or for its `fsopen`, `fsconfig(FSCONFIG_CMD_CREATE)` and settled private procfs `fsmount` (`se_k3_settle_locked`); a Strict route is covered and denies |
       | `mapping gate` | an executable mapping the gate denies | `em_k3_would_deny`: re-check, sticky; a Strict re-check denies (`se_k3_refuse_class`); a final pass never judges again (the Audit class decides), and both hook exits clamp a positive value to 0, because AL2023 6.12's verifier refuses an LSM exit of 1 that 6.18 proves unreachable |
 
       A terminal that fails before its commit keeps its receipt: the retry
@@ -1731,6 +1759,40 @@ User-approved G025 capacity thresholds:
   withdrawal and the tombstone to the reaper. The witness
   `opaque_real_exit_credit` (`exit_credit.go`) counts every path; any slow
   path or fault is Degraded. `TASK_FREED` wakeups are counted, never reaped.
+  Node-health split (`sharedLiveExitCredit.check`/`softWindow` and
+  `ExitCreditVerdict.SoftDegradedOnly` in `shared_host.go`/`exit_credit.go`).
+  Two **soft** causes, each a windowed Degraded for `FailClosedRateDegradedWindow`
+  (60 s) and then healthy, never a sticky node fault (`ErrSharedExitCreditDegraded`,
+  never latched so a later real fault is still seen), so one container cannot take
+  the node NotReady or keep it so:
+    - **account-overflow alone** - one binding's own exit-tombstone share
+      (`SE_EXIT_TOMBSTONE_ACCOUNT`, 4096) full of its own exited, not-yet-reaped
+      processes. Windowed from the last refusal.
+    - **the high-water mark** - the node table reaching 75 %
+      (`ExitCreditHighWaterPercent`, 6144 of 8192). Degraded for the 60 s window
+      after the last crossing: a new `HighCrossed` (that counter rises only on an
+      upward crossing, so a peak that drained between two checks is still
+      caught), the `HighWater` gauge rising to at or above the mark, or Live at
+      the mark now. The window keys on a rise since the last check, not on the
+      absolute `HighCrossed` counter or `HighWater` gauge, which stay set for
+      ever against the fixed baseline, so a single transient crossing does not
+      keep the node Degraded and a long period above the mark still clears the
+      full window after Live drops.
+      Safe to treat as a warning, not a lost-credit fault: the two bindings own
+      4096 each and the shares sum to the map size (8192), so the per-binding
+      shares alone cannot overflow the table. The gauge in
+      `opaque_real_exit_accounts` belongs to the TASK range, not the container,
+      and is never reset; when a range is recycled while an old container's
+      tombstones are still held, they still count in that range's share, and
+      `real_owner_exit_tomb_delete` removes the tombstone row **before** it
+      lowers the gauge, so the gauge never undercounts and the table never holds
+      more than 2 × 4096. A new container in a recycled range therefore starts
+      with the share that is left (`shared_exit_credit_recycle_test.go` pins
+      both: no other writer of that map, and delete before decrement).
+  Every other slow path or fault (whole-map overflow, stale, lease-fault,
+  held-stuck, tomb-fault, unsettled-fault, busy, blocked, dir-pending, an
+  unreadable or inconsistent witness) stays a sticky NotReady until the node
+  stops; either soft cause together with any of them is NotReady too.
   - Lifetime: a tombstone an earlier lifetime at the same address left
     behind (failed delete, missed `task_free`) is never trusted. At exit any
     tombstone at the key is an earlier lifetime's (the exit fires once per
@@ -1806,7 +1868,7 @@ thresholds in `fail_closed_rate.go`):
 - **NotReady** when the fail-closed rate is above 0.1% over 5 min.
 - An unreadable or missing witness, or a counter that moved backwards, is
   **unknown**, never a zero rate.
-- Product-publisher objects (G019 M4) have a 13-cell witness:
+- Product-publisher objects have a 16-cell witness:
   - cell 11 is **ENTRY**: an exec or a fork on an OWNED route by a task
     that has no TASK at all, such as a runtime exec entry (`kubectl exec`)
     or a migration into the cgroup. It is reported apart, like the WORK
@@ -1831,9 +1893,35 @@ thresholds in `fail_closed_rate.go`):
     (one birth attempt [0] plus ADMISSION), or at the constructor target's
     re-admission (ADMISSION against the birth attempt the source counted;
     a non-fault target re-admission stays CONSTRUCT). One class per attempt.
+  - cell 13 is **ADOPTION**: an exec or a fork refused only because the
+    adoption of its route was refused as `AdoptionIdentity`: a container that
+    outlived its agent and whose tasks are no longer only its init's
+    (`opaque_real_adopt_verify` sets the route's `adopting` to
+    `SE_ROUTE_ADOPTION_IDENTITY`). The verdict is the ADMISSION fault's: Strict
+    denies, Audit allows. It is not an engine fault, so it is no attempt and
+    in no rate: one busy container that waits for its restart neither makes
+    the node NotReady nor dilutes a real fault of its neighbours. The node is
+    Degraded while it happens. A capsule or frozen-class fault on such a route
+    stays ADMISSION, and so does every other adoption refusal, and one that
+    only the agent found (the kernel's verify did not see it).
+    A frozen exec admitted a second time whose route was not recorded with an
+    identity token also stays ADMISSION.
+  - cell 14 is **QUOTA**: a fork or exec refused only because the container's
+    own share of the slot pool is full (`SE_OL_QUOTA`), not a node fault. It is
+    one attempt the engine did not fault, so it is out of Total and its
+    attempt is taken out of every rate's denominator: a single container at its
+    own share neither takes the node NotReady nor dilutes a neighbour's real
+    fault. The node is Degraded while it happens. A process refused at its
+    container's own limit stays refused until it exits; its later refusals are
+    counted under the same own-limit reason, also after the share has emptied.
+  - cell 15 is **UNSUPPORTED**: a fork that IG does not support, refused by
+    design. It is counted apart, out of Total and out of every rate's
+    denominator, for the same reason as QUOTA: it is not an enforcement fault of a managed task. The node
+    is Degraded while it happens.
   - `opaque_real_attempts` counts OWNED birth claims [0] and exec admissions
-    [1] (OWNED or ADMISSION faults); their sum is the shared denominator
-    (`FailClosedProductRate`).
+    [1] (OWNED or ADMISSION faults). Their sum minus QUOTA and UNSUPPORTED is
+    the shared denominator of every rate (`FailClosedProductRate`); Total is
+    at most their sum minus ENTRY, ADMISSION, QUOTA and UNSUPPORTED.
   - Other objects keep 11 cells (`FailClosedRateCells`).
 
 Root-task adoption (G019 M4, product publisher): a first publication marks
@@ -2213,7 +2301,7 @@ link).
   `pkg/operators/ebpf/nativeattach`: in a fixed order (`nativeattach.Rank`:
   task_free first (the release and the exec capsule's death retire), then the
   `sched_process_exit` tp_btf, task_alloc, the `proc_ns_file`
-  fexit (the K3 setns target, before the root barrier), movement/cgroup/other hooks, then
+  fexit and the `mount_too_revealing` fentry (K3, before the root barrier), movement/cgroup/other hooks, then
   decision hooks: bprm_execve fexit, fentry, creds_for_exec,
   bprm_check_security), all-or-nothing. Stop closes the links in exact
   reverse, so every "attached before" also holds as "detached after": the
@@ -2400,24 +2488,33 @@ through `FailClosedProductRate`:
 | State | Rule | Node health |
 |---|---|---|
 | Healthy | none of the below | - |
-| Degraded (`ErrSharedFailClosedDegraded`) | any fail-closed refusal (Strict), unevaluated child (Audit), ADMISSION fault or root barrier fault within 60 s (threshold 0); clears after a quiet window | `Ready`, `Inspect` (binding `Fault`), qualified operator readiness |
-| NotReady (`ErrSharedFailClosedNotReady`) | Total, ADMISSION or root barrier rate above 0.1% over 5 min (over the node's age while it is younger) | as Degraded |
-| Unknown (wraps NotReady) | unreadable witness, a counter moving backwards, or counts `FailClosedProductRate` refuses (ENTRY + ADMISSION + Total above the attempts); sticky until node teardown. A poller with no sample for 3 intervals is Unknown while stalled | as Degraded, and the `StopNode` result |
+| Degraded (`ErrSharedFailClosedDegraded`) | any fail-closed refusal (Strict), unevaluated child (Audit), ADMISSION fault, ADOPTION, QUOTA or UNSUPPORTED refusal, or root barrier fault within 60 s (threshold 0); clears after a quiet window | `NodeEnforcer.Degraded` (`Ready` and operator readiness on a qualification node), never a binding `Fault` |
+| NotReady (`ErrSharedFailClosedNotReady`) | Total, ADMISSION or root barrier rate above 0.1% over 5 min (over the node's age while it is younger) | `Ready`, `Inspect` (binding `Fault`), operator readiness |
+| Unknown (wraps NotReady) | unreadable witness, a counter moving backwards, or counts `FailClosedProductRate` refuses (ENTRY + ADMISSION + QUOTA + UNSUPPORTED + Total above the attempts); sticky until node teardown. A poller with no sample for 3 intervals is Unknown while stalled | as NotReady, and the `StopNode` result |
 
-ENTRY [11] and ADMISSION [12] are outside Total; the denominator of Total is
-the attempts minus ENTRY minus ADMISSION, and every rate is per attempt.
-ENTRY never degrades. The root barrier class (`FailClosedRootBarrier`,
+ENTRY [11], ADMISSION [12], QUOTA [14] and UNSUPPORTED [15] are outside
+Total. Total is at most the attempts minus ENTRY, ADMISSION, QUOTA and
+UNSUPPORTED. Every rate (Total, ENTRY, ADMISSION, root barrier, exec map) is
+per attempt with QUOTA and UNSUPPORTED taken out; ENTRY and ADMISSION stay in
+that denominator. QUOTA and UNSUPPORTED keep the node Degraded while they
+happen and never make it NotReady.
+ENTRY never degrades. ADOPTION [13] is no attempt and in no rate: it keeps the
+node Degraded and never makes it NotReady. The root barrier class (`FailClosedRootBarrier`,
 `root_barrier_faults`, both cells) is outside Total too and degrades by its
 own rate per attempt; a barrier fault is judged on a root or mount operation,
 not on an attempt, so with no attempt in the window each fault counts as a
 whole attempt. A gated product object must carry the barrier's fault counter,
-or startup is refused. A window's attempts start one sample before its base
-sample, so an attempt counted before the base read whose failure lands after
-it (a fork's target re-admission) never reads as an inconsistent witness; the
-rate is diluted by at most one interval per window. `NodeEnforcer.FailClosedHealth`
+or startup is refused. A window's attempts, and the QUOTA and UNSUPPORTED
+taken out of them, start one sample before its base sample, so an attempt
+counted before the base read whose failure lands after it (a fork's target
+re-admission) never reads as an inconsistent witness; the rate is diluted by
+at most one interval of other attempts per window, never by own-share or
+unsupported refusals. When a refusal in flight at that earlier sample makes
+QUOTA and UNSUPPORTED exceed the attempts, the denominator keeps Total, ENTRY
+and ADMISSION. `NodeEnforcer.FailClosedHealth`
 reports the state, both window verdicts and the counters since node start.
 Only a product object served by its own product publisher is gated (it must
-carry the 13-cell witness with `opaque_real_attempts`, or startup is
+carry the 16-cell witness with `opaque_real_attempts`, or startup is
 refused). An object behind a qualification publisher override (the bootstrap
 publisher, whose untracked tasks are refused by design) is reported only, and
 a legacy 11-cell witness has no denominator: its failures are reported and its
@@ -2434,6 +2531,25 @@ never also GAP. Migration relabel (gap 5) is a binding status
 (`MigrationOutUnenforced`), never a counted refusal. The G019 gaps 1-3
 refusals land in CONSTRUCT [5], QUALIFY [6] and OPEN_PARENT [8], not in
 GAP.
+
+**Exec slot leak check.** The leak check counts an exec slot as held when its
+owning task is gone. A poll that sees a held TASK slot while the binding's exit
+gauge cannot be read is unreadable: the check then reports Unreadable, never a
+leak count. The check is due for 5 min after the binding's last own-limit
+refusal, and stays due while a leak is suspected, while the last result was
+Unreadable, or while held TASK slots are counted as unreaped; that last one
+ends after three readable polls in a row see no held TASK slot, and an exit
+gauge that stays at its share after that does not start the check again (a new
+own-limit refusal does). It does not track which cgroup a live owner runs in: see
+gap 5 (migration relabel) below.
+
+Known limit (status only): held TASK slots count as unreaped while the
+binding's exit gauge was at its share. That mark clears when three readable
+polls see no held TASK slot, or on a poll interval with no check due and the
+gauge below its share. While own-limit refusals keep the check due, a mark
+left from an earlier full share stays until a check sees 0 held, and a real
+leak in that time is reported as unreaped processes, not as a suspected leak.
+Only the reported reason changes, never a verdict.
 
 **Ancestor membership is node-wide (accepted residual, G020 re-review).** The
 ancestor walk ends complete at the workload's edge: the first parent without a
@@ -2476,3 +2592,27 @@ revision with `SharedBindingPolicy.AllowClassChange` on a node that
 advertises it ("Live mode switch: Go API") sends the class-change flag.
 The pinned product images advertise it; an older product image without
 the annotation keeps this refusal.
+
+### Known limit: construct-failure under contention for the TASK pool
+
+Processes of one container that start at the same moment contend for a free
+slot in the shared TASK pool. `se_oc_reserve_any` tries 8 times to take a
+slot; if all 8 attempts lose, the start is not constructed and is counted
+`construct-failure` (fail-closed rate cell 5) in
+`real_owner_child_claimed_construct`. Its verdict is `*mode_out =
+claim.execution_class`: a **Strict** (class 2) start is refused, an **Audit**
+start runs. Either way the node is Degraded for the 60 s
+`FailClosedRateDegradedWindow` while it is happening. It returns to Ready
+after that only while the 5 min `FailClosedRateNotReadyWindow` rate stays
+under the NotReady line (0.1 %): construct failures count in Total, so enough
+of them in 5 min make the node NotReady until that rate falls back.
+It is a refusal of one start, never an account fault.
+
+Measured rate: 45 `construct-failure` refusals in about 73 million start
+attempts (completed plus refused), across 12 runs of 180 s (10 fork, 2 exec) at
+24 vCPU with host load, object `g19pkg128`, on kernel 6.18.56.
+
+A lost race at the container's own share is its own limit: when every bounded
+attempt to take a WORK slot was lost inside the container's own WORK account,
+the refusal counts in QUOTA (cell 14, outside Total), like a full share. A
+refusal that lost to anything else stays in Total.

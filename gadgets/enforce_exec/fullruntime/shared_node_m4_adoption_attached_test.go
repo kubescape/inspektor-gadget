@@ -213,7 +213,16 @@ func (e *sharedM4Env) cgroup(name string) string {
 	e.t.Helper()
 	path := filepath.Join(e.root, "ig15-g019-m4-"+name)
 	if err := os.Mkdir(path, 0o755); err != nil {
-		e.t.Fatal(err)
+		// A leftover cgroup from an aborted run must not fail a fresh run:
+		// kill any stragglers in it, remove it, and recreate once.
+		if !errors.Is(err, os.ErrExist) {
+			e.t.Fatal(err)
+		}
+		sharedM4KillCgroup(path)
+		_ = os.Remove(path)
+		if err := os.Mkdir(path, 0o755); err != nil {
+			e.t.Fatal(err)
+		}
 	}
 	e.t.Cleanup(func() {
 		sharedM4KillCgroup(path)

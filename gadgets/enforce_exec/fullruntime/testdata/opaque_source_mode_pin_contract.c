@@ -138,7 +138,7 @@ int main(int argc, char **argv)
 		if (abandoned) {
 			assert(se_op_exec_reader_abort_quarantined(
 				       &f.owner, &bindings[0], 0x1234,
-				       f.invocation) == SE_OL_OK);
+				       f.invocation, 0) == SE_OL_OK);
 			assert(payloads[0].semantic.flags &
 			       SE_TASK_QUARANTINED);
 			assert(payloads[0].semantic.flags & SE_TASK_LIVE);

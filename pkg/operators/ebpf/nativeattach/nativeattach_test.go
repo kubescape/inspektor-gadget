@@ -43,10 +43,12 @@ func TestOrderLifecycleMovementDecision(t *testing.T) {
 		// reads it (by name it would be last).
 		"a_capable": lsm("capable"),
 		"z_ns_file": tracing("proc_ns_file", ebpf.AttachTraceFExit),
+		// The settle of an fsmount the capable hook counts.
+		"z_settle": tracing("mount_too_revealing", ebpf.AttachTraceFEntry),
 	}
 	// D1: the sched_process_exec tp_btf (kernel witness) attaches after the
 	// exec terminals (including lsm/bprm_committed_creds and tp_btf/sys_exit).
-	want := []string{"h_free", "l_exit", "g_alloc", "i_alloc", "z_ns_file", "a_capable", "e_migrate", "f_newtask", "j_command", "k_publisher", "d1_committed", "d2_sys_exit", "d_terminal", "c_entry", "m_exec", "b_begin", "a_check"}
+	want := []string{"h_free", "l_exit", "g_alloc", "i_alloc", "z_ns_file", "z_settle", "a_capable", "e_migrate", "f_newtask", "j_command", "k_publisher", "d1_committed", "d2_sys_exit", "d_terminal", "c_entry", "m_exec", "b_begin", "a_check"}
 	for range 20 { // map order is random; the result must not be
 		if got := Order(programs); !reflect.DeepEqual(got, want) {
 			t.Fatalf("order %v, want %v", got, want)

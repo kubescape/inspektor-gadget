@@ -332,7 +332,10 @@ func TestExitCreditBPFSource(t *testing.T) {
 			"\t\tif (advanced != SE_OL_OK)\n\t\t\treturn advanced;\n\t}\n\treturn se_of_withdraw_delete(meta, archive, cookie);",
 		// A: the birth receipt is retired at exit, not counted as failed.
 		"#ifdef SE_REAL_OWNER_BIRTH_QUALIFY\n\t/* Retire this task's birth receipt at exit, charged or not:",
-		"\t(void)bpf_map_delete_elem(&opaque_birth_receipts, &key);\n#endif\n\t/* An uncharged task carries nothing: one directory lookup. */",
+		// The failure-frame retirement at exit now sits between the birth-receipt
+		// delete and the uncharged-task lookup, so assert the two apart.
+		"\t(void)bpf_map_delete_elem(&opaque_birth_receipts, &key);\n#endif",
+		"\t/* An uncharged task carries nothing: one directory lookup. */",
 		// Guards: the feature needs the product reap events; the test-only
 		// tombstone override needs the disposable bootstrap and a bound.
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n" +

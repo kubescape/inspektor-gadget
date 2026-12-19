@@ -150,6 +150,11 @@ type sharedHostState struct {
 	// Degraded window's clock (nil: time.Now). Tests only override them.
 	verdictCounters func(operators.GadgetContext) (sharedVerdictCountersRead, func() error, error)
 	verdictClock    func() time.Time
+	// fsmountSettleChecked: StartNode already probed the optional settle
+	// program; fsmountSettleRefused is why it is omitted (nil: kept), from
+	// that probe or from an earlier start that failed on the program.
+	fsmountSettleChecked bool
+	fsmountSettleRefused error
 	// strictRefused is why Strict publication is refused on this node
 	// (design 13.8: the agent is not in the initial pid/time namespaces).
 	strictRefused error
@@ -233,6 +238,15 @@ var sharedCandidateAttachSet = map[string]string{
 	sharedExecMapMprotect: "bpf_lsm_file_mprotect",
 	// The root barrier's setns target (README, "Root barrier").
 	sharedSetnsStashProgram: "proc_ns_file",
+}
+
+// sharedCandidateOptionalSet is the part of the trampoline attach set a
+// kernel may lack: the program is then omitted from the load
+// (operators.NativeOmitProgramsKey) and the node starts without it. Only a
+// program whose absence refuses more, never less, belongs here.
+var sharedCandidateOptionalSet = map[string]string{
+	// Absent: every fsmount of a runtime exec entry stays sticky history.
+	sharedFsmountSettleProgram: "mount_too_revealing",
 }
 
 // sharedCandidateProbeSet is the pinned non-trampoline part of the steady
@@ -371,8 +385,9 @@ func sharedExitCreditCapacity(resources *operators.NativeResources) (uint64, err
 
 func sharedCandidateAttached(name string) bool {
 	_, trampoline := sharedCandidateAttachSet[name]
+	_, optional := sharedCandidateOptionalSet[name]
 	_, probe := sharedCandidateProbeSet[name]
-	return trampoline || probe
+	return trampoline || optional || probe
 }
 
 const sharedProgramDisabled = "gadget_program_disabled"
@@ -390,6 +405,11 @@ func validateSharedCandidateAttachSet(resources *operators.NativeResources) erro
 			if !ok || p.Target == "" || p.Target == sharedProgramDisabled {
 				return fmt.Errorf("shared candidate attach program %s missing or disabled", name)
 			}
+		}
+	}
+	for name, target := range sharedCandidateOptionalSet {
+		if p, ok := resources.Programs[name]; ok && p.Target != target {
+			return fmt.Errorf("shared candidate optional program %s targets %q, want %q", name, p.Target, target)
 		}
 	}
 	commands, err := sharedCandidateCommandsOf(resources.Programs)
@@ -446,6 +466,16 @@ func WithNodeEnforcer(node *NodeEnforcer) gadgetcontext.Option {
 		// lock. A capacity refusal fails Start at once (rolled back) and
 		// StartNode retries the whole host start outside the lock.
 		gc.SetVar(operators.NativeAttachRetryKey, false)
+		var err error
+		if node != nil && node.host.fsmountSettleChecked {
+			err = node.host.fsmountSettleRefused
+		} else {
+			err = sharedFsmountSettleAvailable()
+		}
+		if err != nil {
+			gc.Logger().Warnf("shared node: %s is not used on this kernel, so a runtime exec entry that mounts a private procfs (runc) keeps an Audit container from a live switch to Strict until it restarts: %v", sharedFsmountSettleProgram, err)
+			gc.SetVar(operators.NativeOmitProgramsKey, []string{sharedFsmountSettleProgram})
+		}
 		if node != nil && node.config.RecoveryDevelopment {
 			gc.SetVar(operators.NativeRecoveryTestRunKey, true)
 		}
@@ -619,6 +649,12 @@ func validateSharedProductManifest(resources *operators.NativeResources) error {
 	// together) adds its map and command to the generated manifest; a
 	// manifest that already lists them is unchanged by the union.
 	wantMaps, wantPrograms := sharedProductManifestMaps, sharedProductManifestPrograms
+	// An optional program may have been omitted on this kernel.
+	wantPrograms = slices.DeleteFunc(slices.Clone(wantPrograms), func(name string) bool {
+		_, optional := sharedCandidateOptionalSet[name]
+		_, loaded := resources.Programs[name]
+		return optional && !loaded
+	})
 	if _, ok := resources.Programs[sharedClassChangeCensusCommand]; ok {
 		wantMaps = sharedSortedUnion(wantMaps, sharedClassChangeMaps)
 		wantPrograms = sharedSortedUnion(wantPrograms, sharedClassChangePrograms)
@@ -1187,6 +1223,11 @@ func (n *NodeEnforcer) startLiveCandidate(gc operators.GadgetContext, admitted *
 		return fmt.Errorf("shared candidate was not admitted")
 	}
 	want := len(sharedCandidateAttachSet) + len(sharedCandidateProbeSet)
+	for name := range sharedCandidateOptionalSet {
+		if _, ok := admitted.Programs[name]; ok {
+			want++
+		}
+	}
 	receipts := make(map[string]*operators.NativeAttachment, want)
 	for name := range admitted.Programs {
 		value, _ := gc.GetVar(operators.NativeAttachmentPrefix + name)
@@ -1428,25 +1469,68 @@ func borrowSharedExitCredit(gc operators.GadgetContext) (sharedExitCreditRead, e
 	}, nil
 }
 
+// ErrSharedExitCreditDegraded marks the one credit-at-exit window that is
+// Degraded, not a node fault (errors.Is): an account-overflow-only window (one
+// binding's share of exited, not-yet-reaped processes full). Every other
+// unhealthy window is a sticky NotReady fault and does NOT wrap it, so the
+// checks router routes it to the degraded bucket, the same split failClosed
+// uses, and liveHealthFault (the teardown check) leaves it out.
+var ErrSharedExitCreditDegraded = errors.New("credit at exit Degraded")
+
 // sharedLiveExitCredit is node health over the credit-at-exit witness: the
 // window from node start (baseline) to each check. A lease fault, a stuck
-// held lease, a tombstone fault, a stale tombstone, a faulted settlement, a
-// refused insert or the high-water mark (ExitCreditCheck: Degraded), or an
-// unreadable or inconsistent witness (Unknown) is a sticky fault: those
-// slots stay charged fail-closed and the reaper never sees them as faults.
-// Busy (-EBUSY bucket) and the high-water mark are sticky Degraded too, by
-// design: both mean credit at exit is no longer guaranteed for every exit
-// (fail-closed), even if the gauge later drops; only node teardown clears it.
+// held lease, a tombstone fault, a stale tombstone, a faulted settlement, or a
+// refused insert that is not one of the two soft causes below (ExitCreditCheck:
+// Degraded with a hard cause: whole-table Overflow, Busy, Blocked, DirPending),
+// or an unreadable or inconsistent witness (Unknown), is a sticky fault: those
+// slots stay charged fail-closed and the reaper never sees them as faults, so
+// only node teardown clears it.
+//
+// Two soft causes are the exception, each a windowed Degraded, never a
+// sticky node fault, so one container cannot take the node NotReady or keep it
+// so, and a later real fault is still seen (the sticky fault is not latched):
+//   - account-overflow: one binding's own exit-tombstone share full of its own
+//     exited, not-yet-reaped processes. Windowed from the last refusal.
+//   - the high-water mark: the node table reaching ExitCreditHighWaterPercent
+//     of capacity. The shares sum to the map size (two bindings, 4096 each,
+//     8192 total), so the shares alone cannot overflow the table; the mark is a
+//     warning, not a lost-credit fault. Windowed: Degraded for
+//     FailClosedRateDegradedWindow after the last crossing - a new HighCrossed
+//     (that counter rises only on an upward crossing, so a peak that drained
+//     between two checks is still caught), the HighWater gauge rising to at or
+//     above the mark, or Live at the mark now. Not sticky: a single transient
+//     crossing does not keep the node Degraded for ever against the fixed
+//     baseline, and a long period above the mark still clears the full window
+//     after Live drops.
+//
+// Each soft cause keeps its own seen/at state so one neither extends nor hides
+// the other; when both apply the message names both.
 type sharedLiveExitCredit struct {
 	read     sharedExitCreditRead
 	capacity uint64
 	baseline [ExitCreditCounters]uint64
 	mu       sync.Mutex
-	fault    error // sticky, the first unhealthy window
+	fault    error // sticky, the first hard (non-soft) unhealthy window
 	closed   bool  // the collection is closing: never read again
+	// account-overflow soft window
+	overflowSeen uint64    // the largest account-overflow delta observed
+	overflowAt   time.Time // when account-overflow last rose (window anchor)
+	// high-water-mark soft window (separate state; the two do not interact)
+	markCrossSeen uint64           // the largest HighCrossed delta observed
+	markGaugeSeen uint64           // the largest HighWater gauge observed
+	markAt        time.Time        // when a crossing at the mark last happened (window anchor)
+	now           func() time.Time // injectable clock (tests); nil means time.Now
 }
 
-// check reads the witness (unless closed) and returns the sticky fault.
+func (e *sharedLiveExitCredit) clock() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+	return time.Now()
+}
+
+// check reads the witness (unless closed) and returns the sticky fault, or a
+// windowed ErrSharedExitCreditDegraded for a soft-only window, or nil.
 func (e *sharedLiveExitCredit) check() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1459,11 +1543,66 @@ func (e *sharedLiveExitCredit) check() error {
 	case ExitCreditHealthy:
 		return nil
 	case ExitCreditDegraded:
+		if v.SoftDegradedOnly() {
+			return e.softWindow(v)
+		}
 		e.fault = fmt.Errorf("shared candidate credit at exit degraded, node degraded: %s", v)
 	default:
 		e.fault = fmt.Errorf("shared candidate credit at exit unknown, node degraded: %w", err)
 	}
 	return e.fault
+}
+
+// softWindow returns the windowed degraded error for a soft-only verdict
+// (account-overflow and/or the high-water mark), or nil once both windows have
+// run out. It is never latched in e.fault: against the fixed baseline both
+// soft deltas stay set for ever after they first move, so the windows, not the
+// verdict, decide when the node is healthy again. A later hard cause is still
+// seen on its own check and takes the node NotReady then.
+func (e *sharedLiveExitCredit) softWindow(v ExitCreditVerdict) error {
+	now := e.clock()
+	// account-overflow: re-open when the account-overflow delta rises.
+	if v.AccountOverflowed() {
+		if d := v.Delta[ExitCreditAccountOverflow]; d > e.overflowSeen {
+			e.overflowSeen = d
+			e.overflowAt = now
+		}
+	}
+	// high-water mark: re-open the window (markAt = now) on a genuine crossing
+	// since the last check - a new HighCrossed (that counter rises only on an
+	// upward crossing to the mark, so a crossing that peaked and drained
+	// between two checks is still caught), or the HighWater gauge rising to at
+	// or above the mark, or Live at the mark right now. The gauge-at-mark guard
+	// matters: with account-overflow active a gauge that rises below the mark
+	// must not open the mark window. markActive is then purely the 60 s timer,
+	// so a long time above the mark still keeps it Degraded for the full window
+	// after Live finally drops, and the fixed-baseline HighCrossed/gauge (which
+	// stay set for ever) cannot keep it Degraded once no crossing is recent.
+	hc, gauge := v.Delta[ExitCreditHighCrossed], v.Delta[ExitCreditHighWater]
+	gaugeAtMark := gauge*100 >= v.Capacity*ExitCreditHighWaterPercent
+	crossed := hc > e.markCrossSeen || (gauge > e.markGaugeSeen && gaugeAtMark) || v.MarkReached()
+	if hc > e.markCrossSeen {
+		e.markCrossSeen = hc
+	}
+	if gauge > e.markGaugeSeen {
+		e.markGaugeSeen = gauge
+	}
+	if crossed {
+		e.markAt = now
+	}
+	overflowActive := v.AccountOverflowed() && now.Sub(e.overflowAt) < FailClosedRateDegradedWindow
+	markActive := !e.markAt.IsZero() && now.Sub(e.markAt) < FailClosedRateDegradedWindow
+	switch {
+	case overflowActive && markActive:
+		return fmt.Errorf("shared candidate credit at exit degraded: one container's share of exited, not yet cleaned up processes is full, and the node's table of exited, not yet cleaned up processes is over %d%% full (live=%d capacity=%d): %s: %w",
+			ExitCreditHighWaterPercent, v.Delta[ExitCreditLive], v.Capacity, v, ErrSharedExitCreditDegraded)
+	case overflowActive:
+		return fmt.Errorf("shared candidate credit at exit degraded: one container's share of exited, not yet cleaned up processes is full: %s: %w", v, ErrSharedExitCreditDegraded)
+	case markActive:
+		return fmt.Errorf("shared candidate credit at exit degraded: the node's table of exited, not yet cleaned up processes is over %d%% full (live=%d capacity=%d): %s: %w",
+			ExitCreditHighWaterPercent, v.Delta[ExitCreditLive], v.Capacity, v, ErrSharedExitCreditDegraded)
+	}
+	return nil
 }
 
 // close takes the final reading before the collection closes.
@@ -1596,7 +1735,11 @@ func (n *NodeEnforcer) liveHealthFault() error {
 		result = n.host.live.reaper.fault()
 	}
 	if n.host.live.exit != nil {
-		result = errors.Join(result, n.host.live.exit.check())
+		// Only a sticky NotReady/Unknown fault is a teardown failure; an
+		// account-overflow-only window is a live Degraded, never sticky.
+		if err := n.host.live.exit.check(); err != nil && !errors.Is(err, ErrSharedExitCreditDegraded) {
+			result = errors.Join(result, err)
+		}
 	}
 	if n.host.live.capsule != nil {
 		result = errors.Join(result, n.host.live.capsule.check())
@@ -1643,11 +1786,16 @@ func (n *NodeEnforcer) checkLiveRoute(slot uint32, want SharedRouteState) error 
 	return nil
 }
 
+// checkLiveReceipts is the node health every binding depends on: the NotReady
+// inputs only. A Degraded input is a warning, reported by NodeEnforcer.Degraded
+// (or a qualification node's Ready). As a binding Fault it would make every
+// container on the node unprotected for what one container did.
 func (n *NodeEnforcer) checkLiveReceipts() error {
 	n.mu.Lock()
 	health := n.liveHealthLocked()
 	n.mu.Unlock()
-	return health.check()
+	notReady, _ := health.checks()
+	return errors.Join(notReady...)
 }
 
 // sharedLiveHealth is a snapshot of the live candidate's health inputs, taken
@@ -1715,7 +1863,11 @@ func (h sharedLiveHealth) checks() (notReady, degraded []error) {
 		add(&notReady, h.reaper.fault())
 	}
 	if h.exit != nil {
-		add(&notReady, h.exit.check())
+		if err := h.exit.check(); errors.Is(err, ErrSharedExitCreditDegraded) {
+			add(&degraded, err) // account-overflow-only window: Degraded, not NotReady
+		} else {
+			add(&notReady, err)
+		}
 	}
 	if h.capsule != nil {
 		add(&notReady, h.capsule.check())
@@ -1812,10 +1964,13 @@ func startLiveSharedNode(ctx context.Context, config SharedNodeConfig, run func(
 			config.AttachState(err)
 		}
 	}
+	// The optional settle program's kernel probe reads the kernel BTF: once
+	// per start, its result shared by every attempt.
+	settleRefused := sharedFsmountSettleAvailable()
 	var node *NodeEnforcer
 	var final error
 	err := retry.Run(ctx, func() error {
-		n, startErr, stopErr := startLiveSharedNodeOnce(ctx, config, run, seams, product)
+		n, startErr, stopErr := startLiveSharedNodeOnce(ctx, config, run, seams, product, settleRefused)
 		if startErr == nil {
 			node = n
 			return nil
@@ -1855,11 +2010,25 @@ func startLiveSharedNode(ctx context.Context, config SharedNodeConfig, run func(
 // startLiveSharedNodeOnce runs one host start (run: the host's one
 // StartGadget call) of a fresh NodeEnforcer. On failure it returns the start
 // error and the result of the joined teardown (StopNode).
-func startLiveSharedNodeOnce(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams SharedNodeQualification, product bool) (*NodeEnforcer, error, error) {
+func startLiveSharedNodeOnce(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams SharedNodeQualification, product bool, settleRefused error) (*NodeEnforcer, error, error) {
+	n, err, stopErr := startLiveSharedNodeAttempt(ctx, config, run, seams, product, settleRefused)
+	// The settle program is optional: a load or attach error that names it is
+	// retried once without it, after a clean teardown. A text match: the
+	// loader gives no typed error, only the program name in its message.
+	if settleRefused == nil && err != nil && stopErr == nil && strings.Contains(err.Error(), sharedFsmountSettleProgram) {
+		n, err, stopErr = startLiveSharedNodeAttempt(ctx, config, run, seams, product, err)
+	}
+	return n, err, stopErr
+}
+
+// startLiveSharedNodeAttempt is one host start. settleRefused, when not nil,
+// omits the settle program and is logged as the reason.
+func startLiveSharedNodeAttempt(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams SharedNodeQualification, product bool, settleRefused error) (*NodeEnforcer, error, error) {
 	n, err := NewNodeEnforcer(config)
 	if err != nil {
 		return nil, err, nil
 	}
+	n.host.fsmountSettleChecked, n.host.fsmountSettleRefused = true, settleRefused
 	q := seams
 	started := make(chan error, 1)
 	n.host.qualified, n.host.product = !product, product

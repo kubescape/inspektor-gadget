@@ -30,7 +30,8 @@ import (
 // CLONE_INTO_CGROUP, so the entry and every task it forks have no TASK. Its
 // unevaluated births and its setns into the container's mount namespace
 // move the taint sequence, not sticky: the switch is refused while the
-// entry lives and commits after it exits. Every other root barrier
+// entry lives and commits after it exits. Its private procfs is in
+// shared_node_class_change_fsmount_attached_test.go. Every other root barrier
 // operation and every event of a tracked task stays sticky. Same
 // environment as shared_node_class_change_live_attached_test.go; an
 // object without the untracked rule fails (sticky).

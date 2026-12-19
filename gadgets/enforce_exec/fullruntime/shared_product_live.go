@@ -114,7 +114,45 @@ func (n *NodeEnforcer) borrowSharedProductPublisher(gc operators.GadgetContext, 
 	if err := n.withImageIndex(p, maps[sharedImageBindingsMap]); err != nil {
 		return nil, errors.Join(err, p.Close())
 	}
-	return p.withBindings(maps["se_bindings"]).withRoots(maps[sharedBindingRootsMap]).withSetnsStash(gc), nil
+	return p.withBindings(maps["se_bindings"]).withRoots(maps[sharedBindingRootsMap]).
+		withAccounts(gc).withSetnsStash(gc), nil
+}
+
+// The RDONLY maps the leak check reads: the per-binding TASK (exec slot) and
+// WORK (evaluation) accounts, the exited-but-unreaped TASK gauge, and the WORK
+// charge records it cross-checks against se_opaque_meta owners.
+const (
+	sharedTaskAccountsMap = "se_opaque_accounts"
+	sharedWorkAccountsMap = "se_opaque_work_accounts"
+	sharedExitAccountsMap = "opaque_real_exit_accounts"
+	sharedTaskChargesMap  = "se_opaque_charges"
+	sharedWorkChargesMap  = "se_opaque_work_charges"
+	sharedTaskMetaMap     = "se_opaque_meta"
+)
+
+// withAccounts gives the commander the account, exit-gauge and WORK-charge maps
+// the leak check reads. A map the operator did not publish leaves that handle
+// nil, so the check reports the value unknown rather than zero. Never nil.
+func (p *sharedLiveProductPublisher) withAccounts(gc operators.GadgetContext) *sharedLiveProductPublisher {
+	cmd, ok := p.cmd.(*productCommander)
+	if !ok {
+		return p
+	}
+	borrow := func(name string) sharedBytesMap {
+		if m, _ := gc.GetVar(operators.MapPrefix + name); m != nil {
+			if em, _ := m.(*ebpf.Map); em != nil {
+				return em
+			}
+		}
+		return nil
+	}
+	cmd.taskAccounts = borrow(sharedTaskAccountsMap)
+	cmd.workAccounts = borrow(sharedWorkAccountsMap)
+	cmd.exitAccounts = borrow(sharedExitAccountsMap)
+	cmd.taskCharges = borrow(sharedTaskChargesMap)
+	cmd.workCharges = borrow(sharedWorkChargesMap)
+	cmd.taskMeta = borrow(sharedTaskMetaMap)
+	return p
 }
 
 // withSetnsStash gives a class-change commander the recursion-miss reader of

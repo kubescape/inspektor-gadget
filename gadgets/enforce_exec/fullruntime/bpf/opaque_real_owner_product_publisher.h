@@ -1405,6 +1405,24 @@ real_owner_adopt_identity(struct task_struct *task,
 	return 0;
 }
 
+/* Pass 1 refused: the cgroup's tasks are not (only) the published init's,
+ * as after an agent restart. The route stays refused; its claims are told
+ * apart from an engine fault (REAL_OWNER_RATE_ADOPTION). */
+static __attribute__((noinline)) int
+real_owner_adopt_mark_identity(__u32 slot, __u64 cgroup)
+{
+	struct se_route_anchor *route = SE_ROUTE_LOOKUP(&slot);
+	if (!route)
+		return 0;
+	bpf_spin_lock(&route->lock);
+	if (route->phase == SE_ROUTE_ACTIVE &&
+	    route->adopting == SE_ROUTE_ADOPTING &&
+	    route->cgroup_identity == cgroup && route->payload_slot == slot)
+		route->adopting = SE_ROUTE_ADOPTION_IDENTITY;
+	bpf_spin_unlock(&route->lock);
+	return 0;
+}
+
 SEC("syscall.s")
 int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 {
@@ -1464,6 +1482,13 @@ int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 	if (!started || state->bad || !state->iterated ||
 	    state->iterated > SE_PROFILE_TASK_QUOTA || state->leaders != 1) {
 		real_owner_adopt_fail(state);
+		/* Not the iterator's own failure, nor only exiting tasks
+		 * within the TASK quota (AdoptionThreadExited), as the agent
+		 * reports it. */
+		if (started && state->iterated &&
+		    (state->iterated > SE_PROFILE_TASK_QUOTA ||
+		     !(state->bad && state->bad == state->exiting)))
+			real_owner_adopt_mark_identity(slot, r->cgroup);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}
 	return OPAQUE_REAL_CMD_OK;
@@ -1897,6 +1922,8 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 	root->root_mnt_id = anchor.root_mnt_id;
 	root->root_dev = anchor.root_dev;
 	root->root_mismatches = 0;
+	root->refused_task = 0;
+	root->refused_work = 0;
 	if (SE_SMP_MB()) {
 		real_owner_adopt_fail(state);
 		return OPAQUE_REAL_CMD_INVARIANT;

@@ -49,6 +49,13 @@ const (
 	// of the value's size refuses the load. The constants set are reported
 	// in NativeResources.Constants. Ordinary gadgets ignore it.
 	NativeConstantsKey = "ebpf/native-constants"
+	// NativeOmitProgramsKey optionally holds a []string the native owner
+	// installs before instantiation: programs of the image's object that this
+	// kernel cannot load or attach and the owner can run without. They are
+	// removed from the collection before its resource manifest is published,
+	// so the owner's admission sees them absent. The object digest is
+	// unchanged. Ordinary gadgets ignore it.
+	NativeOmitProgramsKey = "ebpf/native-omit-programs"
 	// NativeProgramDigestKey holds a string the eBPF operator sets only when
 	// NativeOwnerRequiredKey is true: the lowercase hex sha256 of the eBPF
 	// program layer bytes it loads, recorded before any parsing. A second

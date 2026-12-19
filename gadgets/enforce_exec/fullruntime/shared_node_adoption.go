@@ -28,6 +28,10 @@ type sharedAdoptionReporter interface {
 // during the pass), for the binding status (SharedBindingStatus.RootMismatches).
 type sharedRootMismatchReporter interface {
 	rootMismatches(slot uint32, scope uint64) (uint64, bool)
+	// bindingRefusals reports the slot's own-limit QUOTA refusal counts (a
+	// full TASK share, a full WORK share). known is false when the anchor
+	// for scope is not readable: the counts are then unknown, never zero.
+	bindingRefusals(slot uint32, scope uint64) (task, work uint64, known bool)
 }
 
 func (p *productRoutePublisher) rootMismatches(slot uint32, scope uint64) (uint64, bool) {
@@ -35,6 +39,37 @@ func (p *productRoutePublisher) rootMismatches(slot uint32, scope uint64) (uint6
 		return r.rootMismatches(slot, scope)
 	}
 	return 0, false
+}
+
+func (p *productRoutePublisher) bindingRefusals(slot uint32, scope uint64) (uint64, uint64, bool) {
+	if r, ok := p.cmd.(sharedRootMismatchReporter); ok {
+		return r.bindingRefusals(slot, scope)
+	}
+	return 0, 0, false
+}
+
+// sharedLeakReporter is implemented by a publisher whose commander runs the
+// periodic account leak check: the agreed per-binding refusal
+// window, account usage and suspected-leak state for the binding status.
+type sharedLeakReporter interface {
+	leakReport(slot uint32, scope uint64) (sharedLeakReport, bool)
+	// heldLeaks lists bindings whose range a suspected or unverifiable leak still
+	// holds, across ACTIVE and WITHDRAWN routes, for the node-level Degraded text.
+	heldLeaks() []SharedHeldLeak
+}
+
+func (p *productRoutePublisher) leakReport(slot uint32, scope uint64) (sharedLeakReport, bool) {
+	if r, ok := p.cmd.(sharedLeakReporter); ok {
+		return r.leakReport(slot, scope)
+	}
+	return sharedLeakReport{}, false
+}
+
+func (p *productRoutePublisher) heldLeaks() []SharedHeldLeak {
+	if r, ok := p.cmd.(sharedLeakReporter); ok {
+		return r.heldLeaks()
+	}
+	return nil
 }
 
 // sharedRouteRecycler is implemented by a publisher whose withdrawn routes
@@ -65,6 +100,23 @@ func (n *NodeEnforcer) AdoptionReport() ([]SharedAdoptionStatus, map[string]uint
 	}
 	slots, counts := r.adoptionReport()
 	return slots, counts, nil
+}
+
+// HeldLeaks lists every exec binding whose range still holds a suspected or
+// unverifiable account leak, across ACTIVE and WITHDRAWN routes (so a gone
+// container's withdrawn route is included until its slot is recycled), for the
+// node-agent's node-level Degraded text. Without a live adopting publisher it
+// reports nothing.
+func (n *NodeEnforcer) HeldLeaks() ([]SharedHeldLeak, error) {
+	publisher, err := n.livePublisher(false)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := publisher.(sharedLeakReporter)
+	if !ok {
+		return nil, nil
+	}
+	return r.heldLeaks(), nil
 }
 
 // adoptionDegraded is the node-health form of AdoptionReport: one error per

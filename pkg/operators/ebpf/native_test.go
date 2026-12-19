@@ -36,6 +36,22 @@ func TestNativeManifestDoesNotRetainMutableSpecs(t *testing.T) {
 	}
 }
 
+func TestNativeOmitPrograms(t *testing.T) {
+	for _, owner := range []bool{true, false} {
+		gc := newResolverGadgetCtx(t, nil)
+		gc.SetVar(operators.NativeOwnerRequiredKey, owner)
+		gc.SetVar(operators.NativeOmitProgramsKey, []string{"optional", "absent"})
+		i := &ebpfInstance{config: viper.New(), collectionSpec: &ebpf.CollectionSpec{Programs: map[string]*ebpf.ProgramSpec{"hook": {Name: "hook"}, "optional": {Name: "optional"}}}}
+		i.omitNativePrograms(gc)
+		i.publishNativeResources(gc)
+		v, _ := gc.GetVar(operators.NativeResourcesKey)
+		programs := v.(*operators.NativeResources).Programs
+		if _, kept := programs["optional"]; kept == owner || programs["hook"].Target != "" || len(programs) > 2 {
+			t.Errorf("owner %v: programs %v", owner, programs)
+		}
+	}
+}
+
 func TestNativeAttachmentGuard(t *testing.T) {
 	var err error
 	info := &link.Info{ID: 9, Program: 7}
