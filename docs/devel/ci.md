@@ -374,6 +374,7 @@ emulated (`VIMTO_DISABLE_KVM=1`), which is slower. The job fails when an object 
 match its pin or the kernel rejects any program, and the step summary
 reports the verified instruction count of the largest program against the
 verifier limit of 1,000,000.
+The job also fails when that program verifies more than 900,000 instructions (90% of the limit; `KERNEL_LOAD_MAX_INSNS` in `kernel-load.sh`, which the job does not set).
 
 A change to the BPF sources, the image metadata (`candidate/gadget.yaml`,
 the packaged attach declaration, the verdict emitter switch, the geometry

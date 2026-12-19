@@ -17,7 +17,9 @@
 # Red (exit 1) when an object is missing or does not match its pin
 # (fullruntime/testdata/shared_product_objects.tsv), when the kernel rejects
 # any program, when a loaded program reports no verified instruction count,
-# or when the kernel is not the expected one.
+# when the largest program verifies more than KERNEL_LOAD_MAX_INSNS
+# instructions (default 900000, 90% of the limit; lowered only to test the
+# gate), or when the kernel is not the expected one.
 set -uo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -26,12 +28,14 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PINS=$HERE/../../fullruntime/testdata/shared_product_objects.tsv
 # The verifier's per-program limit (BPF_COMPLEXITY_LIMIT_INSNS).
 LIMIT=1000000
+MAX_INSNS=${KERNEL_LOAD_MAX_INSNS:-900000}
 
 die() { echo "kernel-load.sh: $*" >&2; exit 2; }
 [[ $# == 3 || $# == 4 ]] || die "usage: kernel-load.sh <objects-dir> <verdict-load> <kernel> [<summary.md>]"
 OBJS=$1 VL=$2 WANT=$3 SUMMARY=${4:-/dev/null}
 [[ $(id -u) == 0 ]] || die "must run as root"
 [[ -x $VL ]] || die "no verdict-load at $VL"
+[[ $MAX_INSNS =~ ^[1-9][0-9]*$ ]] || die "KERNEL_LOAD_MAX_INSNS must be a positive integer, not '$MAX_INSNS'"
 case $(uname -m) in x86_64) ARCH=amd64 ;; aarch64) ARCH=arm64 ;; *) die "unsupported machine $(uname -m)" ;; esac
 REL=$(uname -r)
 [[ $REL == "$WANT" || $REL == "$WANT".* ]] || die "kernel $REL is not $WANT"
@@ -87,7 +91,12 @@ done
 	echo
 } >>"$SUMMARY"
 if ((max > 0)); then
-	echo "LARGEST $ARCH $REL $maxobj $maxprog verified_insns=$max limit=$LIMIT ($((max * 100 / LIMIT))%)"
+	echo "LARGEST $ARCH $REL $maxobj $maxprog verified_insns=$max limit=$LIMIT ($((max * 100 / LIMIT))%) headroom-max=$MAX_INSNS"
+fi
+if ((max > MAX_INSNS)); then
+	echo "FAIL headroom: $maxprog in $maxobj verifies $max instructions, more than $MAX_INSNS"
+	echo "**Red:** \`$maxprog\` verifies $max instructions, more than the headroom maximum of $MAX_INSNS." >>"$SUMMARY"
+	fail=1
 fi
 if ((fail)); then
 	echo "RESULT FAIL $ARCH $REL"

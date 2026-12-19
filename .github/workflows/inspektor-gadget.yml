@@ -1677,8 +1677,9 @@ jobs:
     # Loads (never attaches) the four product objects of the architecture,
     # as built and pin-checked by test-enforce-exec-product-objects, into a
     # real kernel in a vimto VM, and fails when the kernel rejects any
-    # program. The step summary reports the verified instruction count of
-    # the largest program against the verifier limit of 1M. The kernels are
+    # program or when the largest program verifies more than 900,000
+    # instructions (90% of the verifier limit of 1M). The step summary
+    # reports the verified instruction count of that program. The kernels are
     # ci-kernels images pinned by digest; each has CONFIG_BPF_LSM=y and BTF
     # (a load needs both; bpf in the active LSM list is needed only to attach).
     needs: test-enforce-exec-product-objects
