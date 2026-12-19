@@ -2,8 +2,7 @@
 
 This package is the shared CO-RE exec enforcement engine: one node-wide
 `NodeEnforcer` per node, started with `StartNode`, that loads one product
-object per profile (`g19pkg64/128/256/512`, one CO-RE object for every
-kernel), binds up to two containers and publishes their compiled policies.
+object (`g19pkg128`, one CO-RE object for every kernel), binds up to two containers and publishes their compiled policies.
 `New()` is the data operator (`enforce-exec-owner`) that claims the shared
 node's host gadget; every other gadget gets no instance from it.
 
@@ -321,12 +320,12 @@ capsule terminal (there were two `sys_exit` programs). Every syscall of every
 task on the node still pays for the syscall-tracepoint slow path that any
 `sys_exit` program enables.
 
-**One CO-RE object per profile.** The product objects are not built per
+**One CO-RE object for every kernel.** The product objects are not built per
 kernel: per-kernel builds had identical instructions after CO-RE relocation
 and differed only in unrelocated placeholders and in the BTF/DWARF copied
 from each kernel's `vmlinux.h`. `sharedProductObjects` (`kernel_matrix.go`,
-`testdata/shared_product_objects.tsv`) pins four sha256 per architecture
-and release (`g19pkg64/128/256/512` for amd64 and for arm64), for every
+`testdata/shared_product_objects.tsv`) pins one sha256 per architecture
+and release (`g19pkg128` for amd64 and for arm64), for every
 kernel of that architecture. The overlay `private_data`
 layout is derived from the overlay BTF shape and relocated by the object
 (`struct ovl_file___se_image`), and `FMODE_BACKING`, a preprocessor constant
@@ -351,9 +350,9 @@ always happen: it needs an address freed in the window to be reused before
 the node stops.
 
 **Rebuilding the pinned objects.** `bpf/build-product.sh`
-rebuilds the four product objects of one architecture
+rebuilds the product object of one architecture
 (`ENFORCE_EXEC_PRODUCT_ARCH=amd64`, the default, or `arm64`;
-`g19pkg64/128/256/512`; one CO-RE object per profile for every kernel) with the exact flag set of the
+`g19pkg128`; one CO-RE object for every kernel) with the exact flag set of the
 qualification build plus `ENFORCE_EXEC_D1_LSM_ONLY` (at neutral paths, see
 below), and `--check` compares
 each sha256 with that architecture's rows of
@@ -391,13 +390,13 @@ name is part of the object bytes), never at the checkout path, and refuses an ob
 that embeds `/home/`, `/root/` or the checkout path. The objects are
 byte-identical from any checkout path (measured for stage 1: the pinned
 toolchain image and the CI image with `install-product-toolchain.sh`, at two
-checkout paths, built the same four sha256). Prefix maps are not used: a
+checkout paths, built the same sha256). Prefix maps are not used: a
 measured `-fdebug-prefix-map` build changed the FWD order of the objects.
 
 ### Product images
 
-The two pinned objects of each profile (amd64 and arm64) are packaged into
-one product gadget image per profile, built in the default build by
+The two pinned objects (amd64 and arm64) are packaged into
+one product gadget image, built in the default build by
 `BuildSharedProductImage` (`shared_product_oci.go`): an index holding
 exactly two manifests, `linux/amd64` then `linux/arm64`, each with the
 merged product metadata as config (`candidate/gadget.yaml`, the packaged
@@ -414,23 +413,15 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `amd64` | `sha256:204320826f6cf434fd56f80ee9f190147f7fff2511ed9ac6f5c2e5c3a1d33492` | `sha256:27cf8ddb0d3bbcfa790bf0455ce50e35e4953d1cc9dead1aedc954fb07e1f728` |
-| `g19pkg64` | `enforce-exec-shared:g19pkg64` | `arm64` | `sha256:184d1aa4ed2e433f1feddedaf5375d2d8c1a100839ad5eb404e99aa833d79a9d` | `sha256:27cf8ddb0d3bbcfa790bf0455ce50e35e4953d1cc9dead1aedc954fb07e1f728` |
 | `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:2dda530d5f687801591e24da39ef6474373969b124ba12ad9e2500d7667b6ba3` | `sha256:8a3e4ec6dcd4b42c8a8fbecd1f4183961ab3f19fdb26eda6d7a15fd2c10949f1` |
 | `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:532d8f9d514132bde717ae2f9ecfa47203d8807693a27117c4d46c81acd2a69e` | `sha256:8a3e4ec6dcd4b42c8a8fbecd1f4183961ab3f19fdb26eda6d7a15fd2c10949f1` |
-| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `amd64` | `sha256:6e4223835a2e06f7bf930916879f6483b15fddb708245e29036377ac6e2bd90d` | `sha256:3111e64d3721127449649dd55cf0e3ddb3ff9d55d83239ee0426b80fab736a2e` |
-| `g19pkg256` | `enforce-exec-shared:g19pkg256` | `arm64` | `sha256:36c55a66afbe32ff32fb3911110912d9746c850c63b643a70856abf0ce0c6c2d` | `sha256:3111e64d3721127449649dd55cf0e3ddb3ff9d55d83239ee0426b80fab736a2e` |
-| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `amd64` | `sha256:7299ea9bd098ad40076623c90cd40ac9dcbd6d71a4716943a906eb5d46d7a24b` | `sha256:bccbd04e11f661b3b374f1cb50b291df798376f72e9ccbb16da513c7ee4b4edc` |
-| `g19pkg512` | `enforce-exec-shared:g19pkg512` | `arm64` | `sha256:c904f0b9f0a73fb338ded8c7bdcd902092fe9fd8aa2a92ed43cf656aea2e9354` | `sha256:bccbd04e11f661b3b374f1cb50b291df798376f72e9ccbb16da513c7ee4b4edc` |
 
 The reference (tag) is not part of any digest.
 
 - **Pins.** `testdata/shared_product_images.tsv` (profile, image, arch,
-  object sha256, manifest and index digest; one row per profile and
-  architecture) mirrors `sharedProductImagePins`
+  object sha256, manifest and index digest; one row per architecture) mirrors `sharedProductImagePins`
   (`TestSharedProductImagePinsMatchTestdata`). `SharedProductImagePins()`
-  exports them, one per profile in profile order (`g19pkg64`, `128`, `256`,
-  `512`), each with its `Platforms` (arch, object sha256 and manifest
+  exports them: one image, `g19pkg128`, with its `Platforms` (arch, object sha256 and manifest
   digest, amd64 then arm64), its `IndexDigest` and the objects'
   `SharedProfile`. Its geometry is compiled into
   the object and annotated on the image (the geometry the qualification ran
@@ -594,7 +585,7 @@ product object, new pins and a new qualification.
   `ErrSharedNativeUnavailable` ("actual possible CPUs N exceed shared
   profile (limit L, hard limit 64)"): the node is not started (fail closed),
   so there is **no shared enforcement** on such hosts (for example 96- or
-  192-vCPU instances). The product profiles set `PossibleCPUs` to 64.
+  192-vCPU instances). The product profile sets `PossibleCPUs` to 64.
 
 - **2 bindings per node** in every product object (`SE_PROFILE_BINDINGS=2`):
   at most two enforced containers per node. A third `Bind` is refused with
@@ -608,9 +599,8 @@ product object, new pins and a new qualification.
   entry stays retained and counts toward binding capacity until teardown; a
   concurrent `Bind` can also briefly see `ErrSharedBindingCapacity` while pins
   close); non-live nodes keep their physical scopes until teardown.
-- **TASK and WORK per binding**: `g19pkg64` 64 / 8, `g19pkg128` 128 / 32,
-  `g19pkg256` 256 / 32, `g19pkg512` 512 / 16. node-agent uses
-  `g19pkg128`. WORK bounds concurrent evaluations: 32 WORK give a burst of
+- **TASK and WORK per binding**: `g19pkg128` 128 / 32, the only product
+  profile, which node-agent uses. WORK bounds concurrent evaluations: 32 WORK give a burst of
   15 concurrent births without a fail-closed refusal
   (`ConcurrentBirthCapacity`).
 - **A TASK is one task, so threads count.** Adoption adopts every thread

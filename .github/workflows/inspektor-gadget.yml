@@ -1605,13 +1605,13 @@ jobs:
 
   test-enforce-exec-product-objects:
     name: Exec enforcement product objects match their pins
-    # Rebuilds g19pkg{64,128,256,512} for amd64 and arm64 (stage 1: one CO-RE
-    # object per profile and architecture for every kernel) with the pinned
+    # Rebuilds g19pkg128 for amd64 and arm64 (stage 1: one CO-RE
+    # object per architecture for every kernel) with the pinned
     # toolchain (Debian clang-21 1:21.1.8-3~bpo13+2 and libbpf-dev 1:1.5.0-3,
     # every package from one snapshot.debian.org timestamp; the BPF bytecode
     # does not depend on the build host, so both are built here) and compares
-    # each sha256 with sharedProductObjects, then packages the two objects of
-    # each profile into its kernel-neutral product gadget image, an index over
+    # each sha256 with sharedProductObjects, then packages the two objects
+    # into the kernel-neutral product gadget image, an index over
     # the linux/amd64 and linux/arm64 manifests (cmd/productimages), and
     # compares the manifest and index digests with SharedProductImagePins. Build only:
     # loading the objects on a kernel is the manual product-load run

@@ -110,7 +110,7 @@ func TestSharedProductImagePinsMatchTestdata(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(lines) != len(pins)*len(sharedProductArches) || len(pins) != len(sharedProductProfiles) || len(pins) != 4 {
+	if len(lines) != len(pins)*len(sharedProductArches) || len(pins) != len(sharedProductProfiles) || len(pins) != 1 {
 		t.Fatalf("%d testdata lines, %d pins, want %d", len(lines), len(pins), len(sharedProductProfiles))
 	}
 	var want []string
@@ -201,7 +201,7 @@ func sharedProductTestObjects(elf []byte) map[string][]byte {
 func TestBuildSharedProductImage(t *testing.T) {
 	elf := sharedMinimalObject(t)
 	objects := sharedProductTestObjects(elf)
-	pin := SharedProductImagePins()[1]
+	pin := SharedProductImagePins()[0]
 	var first SharedProductImagePin
 	for k := range 2 {
 		store := memory.New()
@@ -278,7 +278,7 @@ func TestBuildSharedProductImage(t *testing.T) {
 func TestBuildSharedProductImageChecksDigests(t *testing.T) {
 	amd, arm := sharedMinimalObject(t), append(sharedMinimalObject(t), 0)
 	objects := map[string][]byte{"amd64": amd, "arm64": arm}
-	pinned := SharedProductImagePins()[1]
+	pinned := SharedProductImagePins()[0]
 	built, err := buildSharedProductImage(t.Context(), memory.New(), objects, pinned.Profile)
 	if err != nil {
 		t.Fatal(err)

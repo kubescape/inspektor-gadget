@@ -346,14 +346,14 @@ Without these secrets, the release job will not be run.
 
 The job `test-enforce-exec-product-objects` needs no secrets and pushes
 nothing. In the pinned Debian trixie container, with the pinned toolchain,
-it rebuilds the four shared product objects of each architecture, amd64 and
-arm64 (stage 1: one CO-RE object per profile and architecture for every
+it rebuilds the shared product object `g19pkg128` of each architecture,
+amd64 and arm64 (stage 1: one CO-RE object per architecture for every
 kernel; `ENFORCE_EXEC_PRODUCT_ARCH=<arch>
 gadgets/enforce_exec/fullruntime/bpf/build-product.sh --check`) at the
 neutral paths `/src/inspektor-gadget` and `/src/btf`, and compares each
 sha256 with `fullruntime/testdata/shared_product_objects.tsv`. It then
-packages the two objects of each profile into the product gadget image of
-that profile, an index over the `linux/amd64` and `linux/arm64` manifests
+packages the two objects into the product gadget image, an index over the
+`linux/amd64` and `linux/arm64` manifests
 (`go run ./gadgets/enforce_exec/fullruntime/cmd/productimages`), and
 compares the manifest and index digests with
 `fullruntime/testdata/shared_product_images.tsv`

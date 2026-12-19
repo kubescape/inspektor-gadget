@@ -85,7 +85,7 @@ images() {
 echo "== image pins"
 images "$out/layout1" >"$out/images1.log" || true
 cat -- "$out/images1.log"
-[[ $(grep -c '^\(OK\|FAIL\) ' "$out/images1.log") == 4 ]] || { echo "productimages did not build the 4 images" >&2; exit 1; }
+[[ $(grep -c '^\(OK\|FAIL\) ' "$out/images1.log") == 1 ]] || { echo "productimages did not build the one image" >&2; exit 1; }
 mapfile -t rows < <(grep -v '^#' -- "$images_tsv" | grep .)
 # A line: OK|FAIL <image> manifests amd64 <m> arm64 <m> index <i>[,] ...
 while read -r _ image _ a1 m1 a2 m2 _ index _; do

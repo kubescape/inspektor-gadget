@@ -166,7 +166,7 @@ const sharedProductImageRepository = "enforce-exec-shared"
 var sharedProductProfiles = []struct {
 	Name       string
 	Task, Work uint64
-}{{"g19pkg64", 64, 8}, {"g19pkg128", 128, 32}, {"g19pkg256", 256, 32}, {"g19pkg512", 512, 16}}
+}{{"g19pkg128", 128, 32}}
 
 // sharedProductImageProfile is the SharedProfile of the product q(task,
 // work) object. Its geometry is compiled into the object and annotated on
@@ -213,21 +213,9 @@ type sharedProductImagePin struct {
 // the objects and the images and requires these digests. The image
 // reference (its tag) is not part of any digest.
 var sharedProductImagePins = []sharedProductImagePin{
-	{Profile: "g19pkg64", Index: "sha256:27cf8ddb0d3bbcfa790bf0455ce50e35e4953d1cc9dead1aedc954fb07e1f728", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "90cd85a2e57ff777746079dba0ec3c114d2ff39a399de05174ef4791a6821df3", ManifestDigest: "sha256:204320826f6cf434fd56f80ee9f190147f7fff2511ed9ac6f5c2e5c3a1d33492"},
-		{Arch: "arm64", ObjectSHA256: "d0863c7336b910f0869cedd9840f41a6e7baf14889b324aea2719172a5908c84", ManifestDigest: "sha256:184d1aa4ed2e433f1feddedaf5375d2d8c1a100839ad5eb404e99aa833d79a9d"},
-	}},
 	{Profile: "g19pkg128", Index: "sha256:8a3e4ec6dcd4b42c8a8fbecd1f4183961ab3f19fdb26eda6d7a15fd2c10949f1", Platforms: []SharedProductImagePlatform{
 		{Arch: "amd64", ObjectSHA256: "df87db93ebacf404eb3bf5d6a8c64da8c655dda2b2128fc15fe3227defe53efc", ManifestDigest: "sha256:2dda530d5f687801591e24da39ef6474373969b124ba12ad9e2500d7667b6ba3"},
 		{Arch: "arm64", ObjectSHA256: "fcccb5db80fb642fcf8bbd32c7b6ec9e9f0ac8e75eb479ce95430c780099f600", ManifestDigest: "sha256:532d8f9d514132bde717ae2f9ecfa47203d8807693a27117c4d46c81acd2a69e"},
-	}},
-	{Profile: "g19pkg256", Index: "sha256:3111e64d3721127449649dd55cf0e3ddb3ff9d55d83239ee0426b80fab736a2e", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "4603d8ca678bde3fb30e3131703ae79d30517d14756f8c86796d402bbe8693ab", ManifestDigest: "sha256:6e4223835a2e06f7bf930916879f6483b15fddb708245e29036377ac6e2bd90d"},
-		{Arch: "arm64", ObjectSHA256: "460e7eacf90ef3362f25f13aceb800dee2ac7b85af42deaad580ae15a3cdc9be", ManifestDigest: "sha256:36c55a66afbe32ff32fb3911110912d9746c850c63b643a70856abf0ce0c6c2d"},
-	}},
-	{Profile: "g19pkg512", Index: "sha256:bccbd04e11f661b3b374f1cb50b291df798376f72e9ccbb16da513c7ee4b4edc", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "cf65be7de63262a8d429b083f6a59cbb730a5326ae31844a8f5b537c976ecdc4", ManifestDigest: "sha256:7299ea9bd098ad40076623c90cd40ac9dcbd6d71a4716943a906eb5d46d7a24b"},
-		{Arch: "arm64", ObjectSHA256: "1ad8fe2fc55cd40719e2e0d9fc06d763b9a48e2f28a2ec718b00320f9c74a01e", ManifestDigest: "sha256:c904f0b9f0a73fb338ded8c7bdcd902092fe9fd8aa2a92ed43cf656aea2e9354"},
 	}},
 }
 
@@ -252,7 +240,7 @@ type SharedProductImagePlatform struct {
 // kernel the product kernel gate (SharedProductKernel) admits, each kernel
 // pulling the manifest of its architecture.
 type SharedProductImagePin struct {
-	// Profile names the object geometry (g19pkg64/128/256/512).
+	// Profile names the object geometry (g19pkg128).
 	Profile string
 	// Image is the local image reference in an image archive (tracers.tar):
 	// enforce-exec-shared:<profile>.
@@ -270,7 +258,7 @@ type SharedProductImagePin struct {
 }
 
 // SharedProductImagePins returns every pinned product image, one per
-// profile, in profile order (g19pkg64, 128, 256, 512). The slice and its
+// profile, in profile order (g19pkg128 only). The slice and its
 // Platforms are copies.
 func SharedProductImagePins() []SharedProductImagePin {
 	out := make([]SharedProductImagePin, 0, len(sharedProductImagePins))

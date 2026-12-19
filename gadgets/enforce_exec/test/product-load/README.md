@@ -1,7 +1,7 @@
 # Product object-load run
 
-Loads the 4 shared product objects (`g19pkg{64,128,256,512}.bpf.o`: one
-CO-RE object per profile, for every kernel) on a disposable test machine
+Loads the shared product object (`g19pkg128.bpf.o`: one CO-RE object for
+every kernel) on a disposable test machine
 with any kernel (for example a DigitalOcean droplet), runs the product node
 tests there, then judges the result. The pass rule is strict: every expected
 row has exactly one PASS, and a skip, a missing row, a duplicate, an
@@ -33,7 +33,7 @@ run loads BPF LSM programs and toggles ftrace.
 
 ```sh
 # On the workstation (needs Docker for build-product.sh's pinned container, and Go):
-export PRODUCT_LOAD_PROFILES="64 128 256 512"   # the default; must include 128
+export PRODUCT_LOAD_PROFILES="128"   # the default and only profile
 host.sh build  /path/run-1
 host.sh remote /path/run-1 root@<droplet-ip>     # scp bundle, guest.sh as root, fetch results/kernel
 host.sh judge  /path/run-1
@@ -49,8 +49,8 @@ architecture comes from `bundle/arch`), copy
 (`name<TAB>exit-code<TAB>detail` per step, e.g. `guest	0	guest.sh exit`)
 before `host.sh judge`.
 
-A full run judges both groups (`build,kernel`) and all four profiles, and
-must hold exactly 77 rows (`host.sh` passes `-rows 77`). Anything narrower
+A full run judges both groups (`build,kernel`) and the profile, and
+must hold exactly 35 rows (`host.sh` passes `-rows 35`). Anything narrower
 (`PRODUCT_LOAD_JUDGE_GROUPS` or a profile subset) is refused unless
 `PRODUCT_LOAD_PARTIAL=1`, and the verdict line and `results.tsv` header name
 the judged groups and profiles. `all` stops after a failed build.
@@ -65,9 +65,9 @@ design without `IG_ENFORCE_EXEC_PRODUCT_OBJECTS` and
 
 ## What a run checks
 
-- **build** (the workstation): `build-product.sh --check` (4 object pin
-  rows, `fullruntime/testdata/shared_product_objects.tsv`), the layout
-  builder (one image per profile, `local/shared-product:pkg<N>`; built twice
+- **build** (the workstation): `build-product.sh --check` (1 object pin
+  row, `fullruntime/testdata/shared_product_objects.tsv`), the layout
+  builder (one image, `local/shared-product:pkg128`; built twice
   in-process, then a second process must produce an identical layout), and
   the three userspace object tests with `IG_ENFORCE_EXEC_PRODUCT_OBJECTS`.
 - **kernel** (the test machine, as root): the bundle manifest, then the
@@ -75,7 +75,7 @@ design without `IG_ENFORCE_EXEC_PRODUCT_OBJECTS` and
   `/sys/kernel/notes` are recorded (no pinned build is compared); `bpf` LSM,
   `ftrace_enabled` and no livepatch taint are required, as the product
   kernel gate requires them. An identity failure stops the run. Then
-  `verdict-load` on all 4 objects (each must first match its pinned
+  `verdict-load` on the object (it must first match its pinned
   sha256), and for each profile in `PRODUCT_LOAD_PROFILES`:
   - `TestSharedProductNodeReadyAttached` with two fresh cgroups (Strict 126
     in A, Audit 0 in B, an in-test restart); it never toggles ftrace and its

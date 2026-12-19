@@ -44,7 +44,7 @@ import (
 //                              images (built by the tag-only builder)
 //   IG_SHARED_PRODUCT_IMAGE    the image reference of this kernel's product image
 //   IG_SHARED_PRODUCT_OBJECT   the product object that image carries
-//   IG_SHARED_PRODUCT_PROFILE  64, 128 (default), 256 or 512
+//   IG_SHARED_PRODUCT_PROFILE  128 (the default and the only product profile)
 //   IG_SHARED_PRODUCT_CGROUP_A, IG_SHARED_PRODUCT_CGROUP_B
 //                              two dedicated ig-product-load-* cgroups
 //   IG_SHARED_PRODUCT_FTRACE_NEG=1  required by TestSharedProductNodeFtraceNegativeAttached
@@ -68,7 +68,7 @@ func sharedProductAttachedProfile(t *testing.T) SharedProfile {
 	}
 	profile, _, ok := sharedProductProfileNamed(v)
 	if !ok {
-		t.Fatalf("IG_SHARED_PRODUCT_PROFILE %q: want 64, 128, 256 or 512", v)
+		t.Fatalf("IG_SHARED_PRODUCT_PROFILE %q: want 128", v)
 	}
 	return profile
 }

@@ -2,7 +2,7 @@
 # Copyright 2026 The Inspektor Gadget authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Builds the shared product objects g19pkg{64,128,256,512}.bpf.o: ONE CO-RE
+# Builds the shared product object g19pkg128.bpf.o: ONE CO-RE
 # object per profile for every kernel (compiled against one vmlinux.h,
 # relocated at load), with the LSM-only exec outcome
 # (ENFORCE_EXEC_D1_LSM_ONLY). With --check it compares each sha256 with
@@ -142,7 +142,7 @@ q() {
 		"-DSE_PROFILE_WORK_RETRIES=$(($2 < 16 ? $2 : 16))"
 }
 # The product profiles, in pin order: name TASK WORK.
-PROFILES=("g19pkg64 64 8" "g19pkg128 128 32" "g19pkg256 256 32" "g19pkg512 512 16")
+PROFILES=("g19pkg128 128 32")
 
 # gadgets/common/root_barrier.h: the root barrier, included by the product
 # source with a relative path.
