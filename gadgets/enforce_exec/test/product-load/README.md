@@ -22,6 +22,7 @@ kernel.
 | `guest.sh` | Runs as root on the test machine: identity, raw load, Ready per profile, restart child, negatives, ftrace negative, hygiene |
 | `verdict-load/` | Loads (never attaches) an object and prints its programs |
 | `kernel-load.sh` | Runs as root on the kernel under test: loads every pinned object of its architecture with `verdict-load` and reports the largest verified program (CI job `test-enforce-exec-product-load`, in vimto VMs) |
+| `vm_test.go` | Tag `product_load_vm`: `TestBoot` and `TestKernelLoad` (runs `kernel-load.sh`), run by vimto's go test mode in the CI job |
 | `../../fullruntime/shared_product_layout_build_test.go` | The tag-only OCI layout builder (`-tags 'enforce_exec_shared_qualification enforce_exec_product_layout'`) |
 
 ## Run on a droplet

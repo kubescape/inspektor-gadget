@@ -1725,7 +1725,7 @@ jobs:
         ARCH: ${{ matrix.arch }}
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends "$([[ $ARCH == arm64 ]] && echo qemu-system-arm || echo qemu-system-x86)"
+        sudo apt-get install -y "$([[ $ARCH == arm64 ]] && echo qemu-system-arm || echo qemu-system-x86)"
         # Without KVM the VM is emulated: the same kernel verifier, slower.
         if [[ -e /dev/kvm ]]; then
           sudo chmod 666 /dev/kvm
@@ -1739,30 +1739,33 @@ jobs:
       run: |
         GOBIN=$(go env GOPATH)/bin go install lmb.io/vimto@fc25e09ed4cd35afaa77eb340cc5879397aa484d # v0.4.0
         go build -o verdict-load ./gadgets/enforce_exec/test/product-load/verdict-load
-    # vimto runs as root and in the background (& wait $!), as in
-    # gadgets-kernel-unittest (gadgets/Makefile test-unit). That job needs
-    # no exec subcommand only because vimto treats a leading go as go test.
-    # sudo keeps PATH and VIMTO_DISABLE_KVM only when they are passed explicitly.
+    # As gadgets-kernel-unittest (gadgets/Makefile test-unit) does: vimto as
+    # root in its go test mode, in the background (& wait $!). go test builds
+    # the static test binary (CGO_ENABLED=0) and runs it with vimto exec.
+    # sudo keeps only the variables it is given (root uses its own Go caches).
     - name: Boot ${{ matrix.arch }} ${{ matrix.kernel }}
       timeout-minutes: 3
       env:
         IMAGE: ${{ matrix.image }}
       run: |
-        sudo ${VIMTO_DISABLE_KVM:+VIMTO_DISABLE_KVM=1} PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M exec -- uname -r |& tee boot.log & wait $!
+        ls -l /proc/$$/fd/0; nproc; ls -l /dev/kvm || true
+        sudo --preserve-env=VIMTO_DISABLE_KVM CGO_ENABLED=0 PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M -- \
+          go test -tags product_load_vm -v -count=1 -timeout 2m -run '^TestBoot$' ./gadgets/enforce_exec/test/product-load/ |& tee boot.log & wait $!
     - name: Load the product objects into ${{ matrix.arch }} ${{ matrix.kernel }}
       timeout-minutes: 10
       env:
         IMAGE: ${{ matrix.image }}
-        KERNEL: ${{ matrix.kernel }}
-      # The VM sees the host root read-only; only the working directory is
-      # writable, so the summary is written there and appended afterwards.
+        KERNEL_LOAD_OBJECTS: ${{ github.workspace }}/product-images/objects
+        KERNEL_LOAD_VERDICT_LOAD: ${{ github.workspace }}/verdict-load
+        KERNEL_LOAD_KERNEL: ${{ matrix.kernel }}
+      # The VM sees the host root read-only; the test writes the summary to
+      # its working directory, which vimto shares writable.
       run: |
         rc=0
-        # Absolute paths: vimto mounts the directory of the command.
-        sudo ${VIMTO_DISABLE_KVM:+VIMTO_DISABLE_KVM=1} PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M exec -- \
-          "$PWD/gadgets/enforce_exec/test/product-load/kernel-load.sh" "$PWD/product-images/objects" "$PWD/verdict-load" "$KERNEL" "$PWD/kernel-load.md" \
-          |& tee kernel-load.log & wait $! || rc=$?
-        cat kernel-load.md >>"$GITHUB_STEP_SUMMARY" || rc=1
+        ls -l /proc/$$/fd/0; nproc; ls -l /dev/kvm || true
+        sudo --preserve-env=VIMTO_DISABLE_KVM,KERNEL_LOAD_OBJECTS,KERNEL_LOAD_VERDICT_LOAD,KERNEL_LOAD_KERNEL CGO_ENABLED=0 PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M -- \
+          go test -tags product_load_vm -v -count=1 -timeout 8m -run '^TestKernelLoad$' ./gadgets/enforce_exec/test/product-load/ |& tee kernel-load.log & wait $! || rc=$?
+        cat gadgets/enforce_exec/test/product-load/kernel-load.md >>"$GITHUB_STEP_SUMMARY" || rc=1
         grep -q '^RESULT PASS ' kernel-load.log || rc=1
         exit "$rc"
     - name: Upload the load log
@@ -1773,7 +1776,7 @@ jobs:
         path: |
           boot.log
           kernel-load.log
-          kernel-load.md
+          gadgets/enforce_exec/test/product-load/kernel-load.md
         if-no-files-found: ignore
 
   check-gadget-docs:
