@@ -32,6 +32,9 @@ type sharedRootMismatchReporter interface {
 	// full TASK share, a full WORK share). known is false when the anchor
 	// for scope is not readable: the counts are then unknown, never zero.
 	bindingRefusals(slot uint32, scope uint64) (task, work uint64, known bool)
+	// bindingStalls reports the part of those counts made while the node
+	// reaper was stalled (a node fault). Same known rule.
+	bindingStalls(slot uint32, scope uint64) (task, work uint64, known bool)
 }
 
 func (p *productRoutePublisher) rootMismatches(slot uint32, scope uint64) (uint64, bool) {
@@ -44,6 +47,13 @@ func (p *productRoutePublisher) rootMismatches(slot uint32, scope uint64) (uint6
 func (p *productRoutePublisher) bindingRefusals(slot uint32, scope uint64) (uint64, uint64, bool) {
 	if r, ok := p.cmd.(sharedRootMismatchReporter); ok {
 		return r.bindingRefusals(slot, scope)
+	}
+	return 0, 0, false
+}
+
+func (p *productRoutePublisher) bindingStalls(slot uint32, scope uint64) (uint64, uint64, bool) {
+	if r, ok := p.cmd.(sharedRootMismatchReporter); ok {
+		return r.bindingStalls(slot, scope)
 	}
 	return 0, 0, false
 }

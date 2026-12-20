@@ -18,7 +18,7 @@ const (
 	sharedProductRecycleRequestBytes  = 32  // struct opaque_real_route_recycle_request
 	sharedProductAdoptRequestBytes    = 40  // struct opaque_real_adopt_request
 	sharedProductAdoptStateBytes      = 128 // struct opaque_real_adopt_state
-	sharedProductBindingRootBytes     = 64  // struct se_binding_root
+	sharedProductBindingRootBytes     = 80  // struct se_binding_root
 	sharedProductDropRequestBytes     = 48  // struct opaque_real_route_drop_request
 )
 
@@ -94,11 +94,13 @@ func decodeSharedProductAdoptState(raw []byte) (sharedProductAdoptState, error) 
 // status reads: the binding scope the record is for, its root mismatch
 // count (passes whose root was not the anchor: every path fact UNKNOWN),
 // and its own-limit QUOTA refusal counts (a full TASK share, a full WORK
-// share). All three are zeroed by the finish that records the anchor, so
-// they restart per container; a reader compares only samples of one scope.
+// share), and the part of those refusals counted while the node reaper was
+// stalled. All are zeroed by the finish that records the anchor, so they
+// restart per container; a reader compares only samples of one scope.
 type sharedBindingRoot struct {
 	Scope, RootMismatches    uint64
 	RefusedTask, RefusedWork uint64
+	StalledTask, StalledWork uint64
 }
 
 func decodeSharedBindingRoot(raw []byte) (sharedBindingRoot, error) {
@@ -110,6 +112,8 @@ func decodeSharedBindingRoot(raw []byte) (sharedBindingRoot, error) {
 		RootMismatches: binary.LittleEndian.Uint64(raw[40:]),
 		RefusedTask:    binary.LittleEndian.Uint64(raw[48:]),
 		RefusedWork:    binary.LittleEndian.Uint64(raw[56:]),
+		StalledTask:    binary.LittleEndian.Uint64(raw[64:]),
+		StalledWork:    binary.LittleEndian.Uint64(raw[72:]),
 	}, nil
 }
 

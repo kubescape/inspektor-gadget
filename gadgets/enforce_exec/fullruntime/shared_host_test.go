@@ -304,14 +304,16 @@ func TestOpaqueRealVerdictCandidateCompileGuards(t *testing.T) {
 			"\t\t/* Withdraw the directory entry before this address can be reused\n" +
 			"\t\t * (full/shared_pool_opaque_final_free_candidate.h). Any refusal\n" +
 			"\t\t * leaves the reaper's ordinary withdrawal as the fallback. */\n" +
+			"\t\tint withdrawn = 0;\n" +
 			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_READER_LIFECYCLE_PROBE\n" +
 			"\t\t/* Mirror se_or_task_terminal_guard: a receipt left at this key\n" +
 			"\t\t * keeps the key for its consumer; only the reaper retires it. */\n" +
 			"\t\tif (!bpf_map_lookup_elem(&se_exec_terminal_receipts,\n" +
 			"\t\t\t\t\t &receipt_key))\n" +
 			"#endif\n" +
-			"\t\t\t(void)se_of_withdraw_directory(&lease, physical);\n" +
-			"\t\t(void)se_of_release(&lease, physical);\n",
+			"\t\t\twithdrawn = se_of_withdraw_directory(&lease, physical) ==\n" +
+			"\t\t\t\t    SE_OL_OK;\n" +
+			"\t\tint released = se_of_release(&lease, physical) == SE_OL_OK;\n",
 		// G019 M0: first-exec qualification is built with the verdict
 		// candidate, not only under the successful-birth diagnostic, and
 		// both first-use callers still propagate a qualification fault.

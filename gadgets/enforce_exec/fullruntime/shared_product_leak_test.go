@@ -226,6 +226,39 @@ func TestObserveBindingLeakRefusalWithoutCensus(t *testing.T) {
 	}
 }
 
+// TestObserveBindingLeakStalledActive: refusals BPF counted while the reaper
+// was stalled make the binding stalledActive for the refusal window; own-limit
+// refusals alone do not.
+func TestObserveBindingLeakStalledActive(t *testing.T) {
+	const scope = 0xF
+	c := sharedLeakTestCommander()
+	c.profile.Bindings = 1
+	c.classChange = false
+	c.routes = sharedFakeMap{0: sharedRouteBytes(1, 0xc0, scope, 1, sharedTestRouteActive)}
+	c.taskAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 5, 0, 0, scope)}
+	c.workAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 0, 0, 0, scope)}
+	root := func(refused, stalled uint64) []byte {
+		b := sharedRootBytes(scope, refused, 0)
+		binary.LittleEndian.PutUint64(b[64:], stalled)
+		return b
+	}
+	t0 := time.Unix(1_000_000, 0)
+	c.roots = sharedFakeMap{0: root(5, 0)} // own-limit only
+	c.runLeakChecks(context.Background(), t0)
+	if rep, _ := c.leakReport(0, scope); !rep.refusedTaskActive || rep.stalledActive {
+		t.Fatalf("own limit: refused %v stalled %v, want true false", rep.refusedTaskActive, rep.stalledActive)
+	}
+	c.roots = sharedFakeMap{0: root(9, 4)} // 4 more, all while stalled
+	c.runLeakChecks(context.Background(), t0.Add(time.Second))
+	if rep, _ := c.leakReport(0, scope); !rep.refusedTaskActive || !rep.stalledActive {
+		t.Fatalf("stalled: refused %v stalled %v, want true true", rep.refusedTaskActive, rep.stalledActive)
+	}
+	c.runLeakChecks(context.Background(), t0.Add(time.Second+sharedRefusalWindow+time.Second))
+	if rep, _ := c.leakReport(0, scope); rep.stalledActive {
+		t.Error("past the window with no move: not stalled")
+	}
+}
+
 // TestObserveBindingLeakGaugeLatch: the exit gauge is read every ACTIVE tick and
 // latches at its share, even with no leak check due, so a child reaped before an
 // agreement does not turn standing unreaped processes into a leak.

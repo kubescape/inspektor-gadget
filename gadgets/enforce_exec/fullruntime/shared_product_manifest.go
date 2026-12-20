@@ -15,8 +15,8 @@ package fullruntime
 // map and program name sets of the shared product object, generated from
 // the product objects of every architecture (the name sets are identical
 // across architectures) with sha256:
-//   - amd64 df87db93ebacf404eb3bf5d6a8c64da8c655dda2b2128fc15fe3227defe53efc
-//   - arm64 fcccb5db80fb642fcf8bbd32c7b6ec9e9f0ac8e75eb479ce95430c780099f600
+//   - amd64 f88aed58730079b8f086483ba8bb981d1800c9a2d4a9d6e2b579db237d0ddc05
+//   - arm64 5aaebc6e3577b03fe62699908a2eb103ebfe9069f2ebff1aaca0cb70accd8cff
 //
 // Product admission refuses any other name set (validateSharedProductManifest).
 var sharedProductManifestMaps = []string{
@@ -63,6 +63,7 @@ var sharedProductManifestMaps = []string{
 	"opaque_real_prepare_strict",
 	"opaque_real_reap_event_drops",
 	"opaque_real_reap_events",
+	"opaque_real_reaper_beat",
 	"opaque_real_rule_audit",
 	"opaque_real_rule_strict",
 	"opaque_real_stage_audit",
@@ -104,6 +105,7 @@ var sharedProductManifestMaps = []string{
 	"se_image_witness",
 	"se_k3_routes",
 	"se_objects",
+	"se_ol_visit_claims",
 	"se_opaque_accounts",
 	"se_opaque_archive",
 	"se_opaque_charges",

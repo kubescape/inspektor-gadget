@@ -14,6 +14,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/ringbuf"
+	"golang.org/x/sys/unix"
 )
 
 // G019 M1 event-driven product reaper for the exec verdict candidate
@@ -103,7 +104,12 @@ const (
 	reapWorkClaimHeld = 6 // SE_OWK_CLAIM_HELD
 	reapTaskProgress  = 1 // SE_OR_PROGRESS
 	reapTaskReturned  = 2 // SE_OR_RETURNED
-	reapTaskFault     = 4 // SE_OR_FAULT and above
+	reapTaskFault     = 4 // SE_OR_FAULT and above, except:
+	// reapTaskClaimHeld: the synchronous TASK return
+	// (ENFORCE_EXEC_POOL_OPAQUE_TASK_SYNC_RETURN_CANDIDATE) holds the TASK's
+	// visit claim; nothing was touched. It returns the credit, or emits a
+	// fresh TASK_DEAD wakeup when it stops early.
+	reapTaskClaimHeld = 5 // SE_OR_CLAIM_HELD
 	reapMaxSteps      = 32
 	// An event-driven reap refused as "not yet" is retried every
 	// reapRetryEvery, at most reapRetryLimit times, then left to the sweep.
@@ -113,6 +119,15 @@ const (
 
 // ReaperDefaultSweep is the fallback sweep period (user decision, G019).
 const ReaperDefaultSweep = 50 * time.Millisecond
+
+// ReaperHeartbeatMap is the optional heartbeat cell: the reaper writes its
+// CLOCK_MONOTONIC time there at most every reaperBeatEvery and at least
+// every sweep while it runs. BPF judges an own-limit refusal made more than
+// REAL_OWNER_REAPER_STALL_NS (200 ms) after the last beat as one made while
+// the reaper was stalled (a node fault: SharedBindingStatus.StalledTask).
+const ReaperHeartbeatMap = "opaque_real_reaper_beat"
+
+const reaperBeatEvery = 10 * time.Millisecond
 
 // ReapLatencyBuckets are the upper bounds of the reap latency histogram
 // (event read -> credit returned); the last bucket is unbounded.
@@ -191,8 +206,8 @@ type ReaperStats struct {
 	// ("not yet") event visits retried, and Expired the event visits left
 	// to the sweep after reapRetryLimit retries.
 	EventReaps, Retries, Expired uint64
-	// ClaimHeld is the WORK visits that found the visit claim held by the
-	// synchronous return, and Settled the WORK visits answered STALE or
+	// ClaimHeld is the WORK and TASK visits that found the visit claim held
+	// by the synchronous return, and Settled the WORK visits answered STALE or
 	// ALREADY_RETURNED. Both end the visit for that cookie: no retry.
 	ClaimHeld, Settled uint64
 	// Freed is the TASK FREED witnesses read (credit at exit): counted,
@@ -249,6 +264,8 @@ type reaperBackend interface {
 	charge(kind ReapKind, slot uint32) (cookie uint64, phase uint32, metaCookie uint64, err error)
 	slots(kind ReapKind) uint32
 	drops() (uint64, error)
+	// beat writes the heartbeat (a no-op without ReaperHeartbeatMap).
+	beat(now time.Duration) error
 	close() error
 }
 
@@ -310,8 +327,12 @@ type reapRetry struct {
 // With ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE, BPF itself also
 // visits WORK charges (the synchronous WORK return at settle); every WORK
 // step, the reaper's and BPF's, then runs under a per-WORK visit claim, and
-// a reaper step that finds it held is answered reapWorkClaimHeld. TASK
-// steps keep the single-reaper rule.
+// a reaper step that finds it held is answered reapWorkClaimHeld. With
+// ENFORCE_EXEC_POOL_OPAQUE_TASK_SYNC_RETURN_CANDIDATE the same holds for
+// TASK charges (the synchronous TASK return at a settled death; per-TASK
+// visit claim, reapTaskClaimHeld): the delete stage above then never runs
+// twice at once for one charge either. Without it TASK steps keep the
+// single-reaper rule.
 // It is enforced per process: NewReaper refuses while, and Start refuses
 // unless, no other Reaper of this process is running over the same reap
 // command (by its kernel program ID), with ErrReaperActive. A reaper in
@@ -335,6 +356,7 @@ func NewReaper(c *ebpf.Collection, config ReaperConfig) (*Reaper, error) {
 			return nil, fmt.Errorf("reaper: object has no map %s (build with ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE)", name)
 		}
 	}
+	b.heartbeat = c.Maps[ReaperHeartbeatMap]
 	if b.program == nil {
 		return nil, errors.New("reaper: object has no program opaque_real_reap (build with ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE)")
 	}
@@ -479,9 +501,18 @@ func (r *Reaper) Faults() []ReapFault {
 
 func (r *Reaper) run(ctx context.Context) error {
 	nextSweep := time.Now()
+	var lastBeat time.Duration
 	for {
 		if ctx.Err() != nil {
 			return nil
+		}
+		if mono, err := monotonicNow(); err != nil {
+			return fmt.Errorf("reaper: heartbeat clock: %w", err)
+		} else if mono-lastBeat >= reaperBeatEvery {
+			if err := r.backend.beat(mono); err != nil {
+				return fmt.Errorf("reaper: heartbeat: %w", err)
+			}
+			lastBeat = mono
 		}
 		now := time.Now()
 		if !now.Before(nextSweep) {
@@ -669,11 +700,11 @@ func (r *Reaper) visit(key reapKey, cookie uint64, event bool, at time.Time) (bo
 			return true, nil
 		}
 		// Final for this cookie: no retry, no restart of the sequence.
-		if key.kind == ReapWork && reapWorkFinal(code) {
+		if reapFinal(key.kind, code) {
 			delete(r.started, key)
 			delete(r.retry, key)
 			r.count(func(s *ReaperStats) {
-				if code == reapWorkClaimHeld {
+				if code == reapWorkClaimHeld || key.kind == ReapTask {
 					s.ClaimHeld++
 				} else {
 					s.Settled++
@@ -764,20 +795,33 @@ func reapTerminal(kind ReapKind, phase uint32) bool {
 	return phase == ReapTaskPhaseDead || phase == ReapTaskPhaseAborted
 }
 
-// reapWorkFinal reports a WORK reap code that ends the visit of that cookie
-// without a fault: STALE, ALREADY_RETURNED, or the visit claim held.
-func reapWorkFinal(code uint32) bool {
+// reapFinal reports a reap code that ends the visit of that cookie without a
+// fault: WORK STALE, ALREADY_RETURNED, or a WORK or TASK visit claim held.
+func reapFinal(kind ReapKind, code uint32) bool {
+	if kind == ReapTask {
+		return code == reapTaskClaimHeld
+	}
 	return code == reapWorkStale || code == reapWorkAlreadyReturned || code == reapWorkClaimHeld
 }
 
 // reapOutcome classifies a reap command code. Neither returned, progress
 // nor fault means "not yet": WORK PENDING (WORK codes 3, 4 and 6 are final,
-// see reapWorkFinal, and visit handles them first), TASK EMPTY/PENDING.
+// see reapFinal, and visit handles them first), TASK EMPTY/PENDING (TASK
+// code 5 is final too).
 func reapOutcome(kind ReapKind, code uint32) (returned, progress, fault bool) {
 	if kind == ReapWork {
 		return code == reapWorkReturned, code == reapWorkProgress, code >= reapWorkFault && code != reapWorkClaimHeld
 	}
-	return code == reapTaskReturned, code == reapTaskProgress, code >= reapTaskFault
+	return code == reapTaskReturned, code == reapTaskProgress, code >= reapTaskFault && code != reapTaskClaimHeld
+}
+
+// monotonicNow is CLOCK_MONOTONIC, the clock of bpf_ktime_get_ns.
+func monotonicNow() (time.Duration, error) {
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
+		return 0, err
+	}
+	return time.Duration(ts.Nano()), nil
 }
 
 // collectionReaper is the kernel backend over one loaded collection.
@@ -787,6 +831,7 @@ type collectionReaper struct {
 	events, dropMap       *ebpf.Map
 	taskCharges, taskMeta *ebpf.Map
 	workCharges, workMeta *ebpf.Map
+	heartbeat             *ebpf.Map // optional
 	record                ringbuf.Record
 }
 
@@ -846,6 +891,13 @@ func (b *collectionReaper) drops() (uint64, error) {
 	var n uint64
 	err := b.dropMap.Lookup(uint32(0), &n)
 	return n, err
+}
+
+func (b *collectionReaper) beat(now time.Duration) error {
+	if b.heartbeat == nil {
+		return nil
+	}
+	return b.heartbeat.Put(uint32(0), uint64(now))
 }
 
 func (b *collectionReaper) close() error {

@@ -975,7 +975,18 @@ struct {
  * HIGH_CROSSED counts the inserts that raised LIVE to REAL_OWNER_EXIT_HIGH_MARK
  * (each upward crossing of the mark exactly once: the atomic increment
  * returns that value to one insert per crossing), so a repeat peak below
- * the lifetime HIGH_WATER is still seen in its window. */
+ * the lifetime HIGH_WATER is still seen in its window.
+ * TASK_SYNC_* (ENFORCE_EXEC_POOL_OPAQUE_TASK_SYNC_RETURN_CANDIDATE): the
+ * synchronous TASK return of a death settled with its lease released (an
+ * exit SETTLED, a resumed DIR_PENDING at free, a fallback free that withdrew
+ * and released). Each ends as exactly one of RETURNED; ELSEWHERE (the
+ * reaper held the visit claim, or had already returned the charge: benign);
+ * PENDING or FAULT (a visit step refused: the charge waits for the reaper).
+ * TASK_SYNC_STUCK counts a TASK visit claim the reap command found held for
+ * REAL_OWNER_EXIT_HELD_STUCK_NS, once per claim. FREE_DEATH_FAULT counts a
+ * task_free fallback whose task still had a charge published at its key but
+ * se_of_record_death refused it (LIMIT, CORRUPT or STALE; CONTENDED is
+ * benign): that charge stays LIVE, so no reaper visit sees it. */
 #define REAL_OWNER_EXIT_INSERTED 0
 #define REAL_OWNER_EXIT_LIVE 1
 #define REAL_OWNER_EXIT_HIGH_WATER 2
@@ -998,7 +1009,13 @@ struct {
 #define REAL_OWNER_EXIT_LEASE_FAULT 19
 #define REAL_OWNER_EXIT_HELD_STUCK 20
 #define REAL_OWNER_EXIT_HIGH_CROSSED 21
-#define REAL_OWNER_EXIT_COUNTERS 22
+#define REAL_OWNER_EXIT_TASK_SYNC_RETURNED 22
+#define REAL_OWNER_EXIT_TASK_SYNC_ELSEWHERE 23
+#define REAL_OWNER_EXIT_TASK_SYNC_PENDING 24
+#define REAL_OWNER_EXIT_TASK_SYNC_FAULT 25
+#define REAL_OWNER_EXIT_TASK_SYNC_STUCK 26
+#define REAL_OWNER_EXIT_FREE_DEATH_FAULT 27
+#define REAL_OWNER_EXIT_COUNTERS 28
 /* The high-water mark: the least LIVE with LIVE * 100 >= 75% of the map
  * (fullruntime/exit_credit.go ExitCreditHighWaterPercent). */
 #define REAL_OWNER_EXIT_HIGH_MARK \
@@ -1980,7 +1997,8 @@ struct opaque_real_reap_command {
  * CASes the slot's claim from 0 to the charge cookie and releases it on
  * every path; any other visitor meanwhile gets SE_OWK_CLAIM_HELD and touches
  * nothing. The claim is never taken while a spin lock is held. TASK charges
- * keep the single-reaper rule (no claim). The reap command watches a claim
+ * have their own claim (se_ol_visit_claims, the synchronous TASK return
+ * below). The reap command watches a claim
  * it keeps finding held: still the same claim REAL_OWNER_WORK_CLAIM_STUCK_NS
  * after it first saw it counts WORK_SYNC_STUCK once (Degraded), so a lost
  * release can never hold a credit silently (the held-lease rule). */
@@ -2071,6 +2089,23 @@ real_owner_work_decision_snapshot(__u32 slot, __u64 cookie)
 #else
 #define SE_WORK_DECISION_SNAPSHOT(slot, cookie) ((void)0)
 #endif
+/* A visit claim found held (held: its value). Returns 1 exactly once per
+ * claim still the same REAL_OWNER_WORK_CLAIM_STUCK_NS after a visitor first
+ * found it held, so a lost release is counted instead of an endless "held". */
+static __attribute__((noinline)) int
+real_owner_claim_stuck(struct se_owk_visit_claim *claim, __u64 held)
+{
+	__u64 now = bpf_ktime_get_ns();
+	if (claim->seen != held) {
+		claim->seen = held;
+		claim->since = now;
+		claim->counted = 0;
+		return 0;
+	}
+	return !claim->counted &&
+	       now - claim->since >= REAL_OWNER_WORK_CLAIM_STUCK_NS &&
+	       __sync_val_compare_and_swap(&claim->counted, 0, 1) == 0;
+}
 /* One reap-command step under the visit claim. */
 static __attribute__((noinline)) int real_owner_work_reap_claimed(__u32 slot,
 								  __u64 cookie)
@@ -2081,18 +2116,8 @@ static __attribute__((noinline)) int real_owner_work_reap_claimed(__u32 slot,
 		return SE_OWK_CORRUPT;
 	__u64 held = __sync_val_compare_and_swap(&claim->claim, 0, cookie);
 	if (held) {
-		__u64 now = bpf_ktime_get_ns();
-		if (claim->seen != held) {
-			claim->seen = held;
-			claim->since = now;
-			claim->counted = 0;
-		} else if (!claim->counted &&
-			   now - claim->since >=
-				   REAL_OWNER_WORK_CLAIM_STUCK_NS &&
-			   __sync_val_compare_and_swap(&claim->counted, 0, 1) ==
-				   0) {
+		if (real_owner_claim_stuck(claim, held))
 			real_owner_work_sync_count(REAL_OWNER_WORK_SYNC_STUCK);
-		}
 		return SE_OWK_CLAIM_HELD;
 	}
 	claim->seen = 0;
@@ -2200,6 +2225,114 @@ static __attribute__((noinline)) void real_owner_work_sync_return(__u32 settled,
 #define SE_WORK_SYNC_RETURN(settled, site) \
 	real_owner_work_sync_return((settled), (site))
 #endif
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_TASK_SYNC_RETURN_CANDIDATE
+#if !defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE) || \
+	!defined(ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE)
+#error "the synchronous TASK return requires the synchronous WORK return and credit at exit"
+#endif
+/* Synchronous TASK return: the program that settles a death with its lease
+ * released returns the TASK credit itself, so a dead task's slot never waits
+ * for the userspace reaper (a stopped or starved node agent). The reaper
+ * stays the recovery path. Per-TASK visit claim, as for WORK: the
+ * synchronous return holds it for its whole sequence, the reap command for
+ * one step; a visitor that finds it held touches nothing. The claim is the
+ * only TASK return outside the reaper, so with it held a charge carrying the
+ * claimed cookie can be returned (and its slot reused) only by the holder:
+ * no credit is returned twice. */
+#define SE_OR_CLAIM_HELD 5
+#define REAL_OWNER_TASK_SYNC_STEPS 33
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, SE_OL_TASKS);
+	__type(key, __u32);
+	__type(value, struct se_owk_visit_claim);
+} se_ol_visit_claims SEC(".maps");
+/* One TASK reap-command step under the visit claim: SE_OR_CLAIM_HELD while
+ * the synchronous return holds it (the reaper treats it as final for that
+ * cookie: the holder finishes it or emits TASK_DEAD again). */
+static __attribute__((noinline)) int real_owner_task_reap_claimed(__u32 slot,
+								  __u64 cookie)
+{
+	struct se_oc_charge *charge = charge_lookup(slot);
+	struct se_owk_visit_claim *claim =
+		bpf_map_lookup_elem(&se_ol_visit_claims, &slot);
+	if (!charge || !claim)
+		return SE_OR_FAULT;
+	__u64 held = __sync_val_compare_and_swap(&claim->claim, 0, cookie);
+	if (held) {
+		if (real_owner_claim_stuck(claim, held))
+			real_owner_exit_count(REAL_OWNER_EXIT_TASK_SYNC_STUCK);
+		return SE_OR_CLAIM_HELD;
+	}
+	claim->seen = 0;
+	/* The charge no longer carries this cookie: returned (or reused) after
+	 * the caller read it. Nothing of that charge is left to reap. */
+	int result = *(volatile __u64 *)&charge->cookie != cookie ?
+			     SE_OR_PENDING :
+			     se_or_task_visit(slot);
+	(void)__sync_val_compare_and_swap(&claim->claim, cookie, 0);
+	return result;
+}
+struct real_owner_task_sync_ctx {
+	__u32 slot;
+	int result;
+};
+static long real_owner_task_sync_step(__u64 index, void *raw)
+{
+	struct real_owner_task_sync_ctx *ctx = raw;
+	(void)index;
+	ctx->result = se_or_task_visit(ctx->slot);
+	return ctx->result != SE_OR_PROGRESS;
+}
+/* Called at a settling program's top level, after its lease is released and
+ * TASK_DEAD was emitted (the bpf_loop ctx lives in this frame). The claim is
+ * tried once; under it the charge must still carry the settled cookie. The
+ * reaper's visit steps run unchanged, at most as many as one reaper visit
+ * runs. Anything but RETURNED or ELSEWHERE emits TASK_DEAD again, so the
+ * reaper always has a recovery wakeup. */
+static __attribute__((noinline)) void real_owner_task_sync_return(__u32 slot,
+								  __u64 cookie)
+{
+	if (slot >= SE_OL_TASKS || !cookie)
+		return;
+	struct se_oc_charge *charge = charge_lookup(slot);
+	struct se_owk_visit_claim *claim =
+		bpf_map_lookup_elem(&se_ol_visit_claims, &slot);
+	if (!charge || !claim) {
+		real_owner_exit_count(REAL_OWNER_EXIT_TASK_SYNC_FAULT);
+		SE_REAP_EVENT(TASK_DEAD, slot, cookie);
+		return;
+	}
+	if (__sync_val_compare_and_swap(&claim->claim, 0, cookie)) {
+		real_owner_exit_count(REAL_OWNER_EXIT_TASK_SYNC_ELSEWHERE);
+		return;
+	}
+	struct real_owner_task_sync_ctx ctx = {
+		.slot = slot,
+		.result = SE_OR_PENDING,
+	};
+	if (*(volatile __u64 *)&charge->cookie != cookie)
+		ctx.result = SE_OR_EMPTY;
+	else if (bpf_loop(REAL_OWNER_TASK_SYNC_STEPS, real_owner_task_sync_step,
+			  &ctx, 0) < 0)
+		ctx.result = SE_OR_PENDING;
+	(void)__sync_val_compare_and_swap(&claim->claim, cookie, 0);
+	if (ctx.result == SE_OR_RETURNED || ctx.result == SE_OR_EMPTY) {
+		real_owner_exit_count(ctx.result == SE_OR_RETURNED ?
+					      REAL_OWNER_EXIT_TASK_SYNC_RETURNED :
+					      REAL_OWNER_EXIT_TASK_SYNC_ELSEWHERE);
+		return;
+	}
+	real_owner_exit_count(ctx.result == SE_OR_FAULT ?
+				      REAL_OWNER_EXIT_TASK_SYNC_FAULT :
+				      REAL_OWNER_EXIT_TASK_SYNC_PENDING);
+	SE_REAP_EVENT(TASK_DEAD, slot, cookie);
+}
+#define SE_TASK_SYNC_RETURN(slot, cookie) \
+	real_owner_task_sync_return((slot), (cookie))
+#else
+#define SE_TASK_SYNC_RETURN(slot, cookie) ((void)0)
+#endif
 SEC("syscall")
 int opaque_real_reap(struct opaque_real_reap_command *args)
 {
@@ -2212,6 +2345,9 @@ int opaque_real_reap(struct opaque_real_reap_command *args)
 					     255;
 	if (kind != 2 || slot >= SE_OL_TASKS)
 		return 255;
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_TASK_SYNC_RETURN_CANDIDATE
+	return real_owner_task_reap_claimed(slot, cookie);
+#else
 	struct se_oc_charge *charge = charge_lookup(slot);
 	if (!charge)
 		return SE_OR_FAULT;
@@ -2220,6 +2356,7 @@ int opaque_real_reap(struct opaque_real_reap_command *args)
 	if (charge->cookie != cookie)
 		return SE_OR_PENDING;
 	return se_or_task_visit(slot);
+#endif
 }
 #endif
 
@@ -5482,8 +5619,10 @@ int BPF_PROG(opaque_real_owner_child_exit_candidate,
 				REAL_OWNER_EXIT_DIR_PENDING;
 	real_owner_exit_count(settled ? REAL_OWNER_EXIT_SETTLED_COUNT :
 					REAL_OWNER_EXIT_DIR_PENDING_COUNT);
-	if (settled)
+	if (settled) {
 		SE_REAP_EVENT(TASK_DEAD, lease.slot, lease.cookie);
+		SE_TASK_SYNC_RETURN(lease.slot, lease.cookie);
+	}
 	return 0;
 }
 
@@ -5712,13 +5851,18 @@ real_owner_exit_free(struct task_struct *physical)
 		return 1;
 #endif
 	(void)real_owner_exit_tomb_delete(key, tomb->account);
+	/* A DIR_PENDING exit whose withdrawal this free just completed and
+	 * released (a SETTLED exit already ran its own synchronous return). */
+	if (stage == REAL_OWNER_EXIT_DIR_PENDING)
+		SE_TASK_SYNC_RETURN(slot, cookie);
 	return 1;
 }
 #endif
 /* Exact physical death is the only source of the DEAD transition. This
  * callback settles exec/reader and certifies an empty native owner account.
- * Nonempty native refs remain pending for a future source-owned closer; this
- * callback never refunds a TASK or WORK credit. */
+ * Nonempty native refs remain pending for a future source-owned closer. It
+ * returns a TASK or WORK credit only through the synchronous returns, under
+ * their visit claims (SE_WORK_SYNC_RETURN, SE_TASK_SYNC_RETURN). */
 SEC("lsm/task_free")
 int BPF_PROG(opaque_real_owner_child_final_free_candidate,
 	     struct task_struct *physical)
@@ -5758,7 +5902,20 @@ int BPF_PROG(opaque_real_owner_child_final_free_candidate,
 	struct se_of_lease lease = {};
 	/* On failure the receipt survives and a reused address is quarantined:
 	 * fail-closed, an accepted availability cost. */
-	if (se_of_record_death(physical, &lease) == SE_OL_OK) {
+	int death = se_of_record_death(physical, &lease);
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE
+	/* An uncharged task is STALE (no entry at its key). With a charge still
+	 * published at the key, a refusal other than CONTENDED (this task never
+	 * owned it) leaves that charge LIVE for a freed task: counted, since no
+	 * reaper visit can see it. */
+	if (death != SE_OL_OK && death != SE_OL_CONTENDED) {
+		__u64 death_key = (__u64)physical;
+		const __u64 *published = SE_OL_LOOKUP(&death_key);
+		if (published && se_ol_load_scalar(published))
+			real_owner_exit_count(REAL_OWNER_EXIT_FREE_DEATH_FAULT);
+	}
+#endif
+	if (death == SE_OL_OK) {
 		(void)real_owner_child_exec_death(&lease, physical);
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE
 		SE_WORK_SYNC_RETURN(real_owner_child_work_death(&lease),
@@ -5784,20 +5941,26 @@ int BPF_PROG(opaque_real_owner_child_final_free_candidate,
 		/* Withdraw the directory entry before this address can be reused
 		 * (full/shared_pool_opaque_final_free_candidate.h). Any refusal
 		 * leaves the reaper's ordinary withdrawal as the fallback. */
+		int withdrawn = 0;
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_READER_LIFECYCLE_PROBE
 		/* Mirror se_or_task_terminal_guard: a receipt left at this key
 		 * keeps the key for its consumer; only the reaper retires it. */
 		if (!bpf_map_lookup_elem(&se_exec_terminal_receipts,
 					 &receipt_key))
 #endif
-			(void)se_of_withdraw_directory(&lease, physical);
-		(void)se_of_release(&lease, physical);
+			withdrawn = se_of_withdraw_directory(&lease, physical) ==
+				    SE_OL_OK;
+		int released = se_of_release(&lease, physical) == SE_OL_OK;
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE
 		real_owner_exit_count(REAL_OWNER_EXIT_FALLBACK_FREE);
 #endif
 #ifdef SE_REAP_EVENT
 		SE_REAP_EVENT(TASK_DEAD, lease.slot, lease.cookie);
 #endif
+		/* Only a clean withdrawal and release: a refused one is the
+		 * reaper's ordinary path, not a synchronous-return fault. */
+		if (withdrawn && released)
+			SE_TASK_SYNC_RETURN(lease.slot, lease.cookie);
 	}
 	return 0;
 }
@@ -6976,8 +7139,12 @@ struct se_binding_root {
 	 * the finish that records the anchor, so they restart per container;
 	 * userspace compares only samples with the same scope and incarnation. */
 	__u64 refused_task, refused_work;
+	/* The part of refused_task/refused_work counted while the node's reaper
+	 * was stalled (real_owner_reaper_stalled): a node fault, not the
+	 * container's own limit. Zeroed with them. */
+	__u64 stalled_task, stalled_work;
 };
-_Static_assert(sizeof(struct se_binding_root) == 64, "binding root anchor");
+_Static_assert(sizeof(struct se_binding_root) == 80, "binding root anchor");
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, SE_PROFILE_BINDINGS);
@@ -6988,6 +7155,29 @@ struct {
 /* +1 to this binding's own-limit QUOTA refusal count. The slot is the binding
  * slot (SE_OC_ACCOUNTS == SE_OWK_ACCOUNTS == SE_PROFILE_BINDINGS). Atomic, no
  * lock: a best-effort name for the node-agent status, never a verdict. */
+/* Reaper heartbeat: the node reaper writes its CLOCK_MONOTONIC time here
+ * (fullruntime/reaper.go, ReaperHeartbeatMap) at least every sweep while it
+ * runs. Written only from user space. */
+#define REAL_OWNER_REAPER_STALL_NS 200000000ULL
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__uint(map_flags, BPF_F_RDONLY_PROG);
+	__type(key, __u32);
+	__type(value, __u64);
+} opaque_real_reaper_beat SEC(".maps");
+/* The reaper has not beaten for REAL_OWNER_REAPER_STALL_NS, or never did:
+ * credits it alone returns (a synchronous return that stopped, a WORK whose
+ * claim it held) are not coming back. Judged at the refusal itself, so a
+ * stall of the whole node agent is still attributed when it resumes. */
+static __always_inline int real_owner_reaper_stalled(void)
+{
+	__u32 zero = 0;
+	const __u64 *beat = bpf_map_lookup_elem(&opaque_real_reaper_beat, &zero);
+	__u64 last = beat ? *(volatile const __u64 *)beat : 0;
+	__u64 now = bpf_ktime_get_ns();
+	return !last || (now > last && now - last > REAL_OWNER_REAPER_STALL_NS);
+}
 static void real_owner_binding_refused(__u32 slot, int work)
 {
 	if (slot >= SE_PROFILE_BINDINGS)
@@ -6996,10 +7186,16 @@ static void real_owner_binding_refused(__u32 slot, int work)
 		bpf_map_lookup_elem(&se_binding_roots, &slot);
 	if (!root)
 		return;
-	if (work)
+	int stalled = real_owner_reaper_stalled();
+	if (work) {
 		__sync_fetch_and_add(&root->refused_work, 1);
-	else
+		if (stalled)
+			__sync_fetch_and_add(&root->stalled_work, 1);
+	} else {
 		__sync_fetch_and_add(&root->refused_task, 1);
+		if (stalled)
+			__sync_fetch_and_add(&root->stalled_task, 1);
+	}
 }
 #endif
 /* A task's fs root and mount namespace identity (each read at its field's

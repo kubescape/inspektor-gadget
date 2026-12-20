@@ -90,6 +90,8 @@ func TestProductCommanderRootMismatches(t *testing.T) {
 		binary.LittleEndian.PutUint64(b[40:], mismatches)
 		binary.LittleEndian.PutUint64(b[48:], rtask)
 		binary.LittleEndian.PutUint64(b[56:], rwork)
+		binary.LittleEndian.PutUint64(b[64:], rtask/2) // stalled_task
+		binary.LittleEndian.PutUint64(b[72:], rwork/2) // stalled_work
 		return b
 	}
 	roots := &sharedFakeBytesMap{}
@@ -97,6 +99,7 @@ func TestProductCommanderRootMismatches(t *testing.T) {
 	roots.set(4, record(0x78, 9, 33, 44))
 	roots.set(5, record(0x79, 1, 0, 0)[:40])
 	roots.set(7, record(0x7b, 1, 11, 22)[:48]) // pre-refusal-count layout
+	roots.set(8, record(0x7c, 1, 11, 22)[:64]) // pre-stall-count layout
 	c := &productCommander{}
 	if _, ok := c.rootMismatches(3, 0x77); ok {
 		t.Fatal("counted without the roots map")
@@ -110,6 +113,15 @@ func TestProductCommanderRootMismatches(t *testing.T) {
 	}
 	if task, work, known := c.bindingRefusals(3, 0x77); !known || task != 11 || work != 22 {
 		t.Fatalf("slot 3 refusals: task %d work %d %v, want 11/22", task, work, known)
+	}
+	if task, work, known := c.bindingStalls(3, 0x77); !known || task != 5 || work != 11 {
+		t.Fatalf("slot 3 stalls: task %d work %d %v, want 5/11", task, work, known)
+	}
+	if _, _, known := c.bindingStalls(4, 0x77); known {
+		t.Fatal("slot 4's stalls of another scope counted")
+	}
+	if _, _, known := c.bindingStalls(8, 0x7c); known {
+		t.Fatal("a 64-byte record (pre-stall-count layout) decoded")
 	}
 	if _, ok := c.rootMismatches(4, 0x77); ok {
 		t.Fatal("slot 4's record of another scope counted")
@@ -136,6 +148,9 @@ func TestProductCommanderRootMismatches(t *testing.T) {
 	}
 	if task, work, known := p.bindingRefusals(3, 0x77); !known || task != 11 || work != 22 {
 		t.Fatalf("publisher refusals: task %d work %d %v, want 11/22", task, work, known)
+	}
+	if task, work, known := p.bindingStalls(3, 0x77); !known || task != 5 || work != 11 {
+		t.Fatalf("publisher stalls: task %d work %d %v, want 5/11", task, work, known)
 	}
 }
 
@@ -165,6 +180,8 @@ func TestProductFinishRootRuleSourcePins(t *testing.T) {
 		"root->root_mismatches = 0;",
 		"root->refused_task = 0;",
 		"root->refused_work = 0;",
+		"root->stalled_task = 0;",
+		"root->stalled_work = 0;",
 		"state->unrooted = 0;",
 	} {
 		if !strings.Contains(src, squashSpace(pin)) {

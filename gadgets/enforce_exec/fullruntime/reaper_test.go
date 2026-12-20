@@ -122,6 +122,8 @@ func (f *fakeReapBackend) slots(ReapKind) uint32 { return 8 }
 
 func (f *fakeReapBackend) drops() (uint64, error) { return f.dropped, nil }
 
+func (f *fakeReapBackend) beat(time.Duration) error { return nil }
+
 func (f *fakeReapBackend) close() error {
 	f.once.Do(func() { close(f.closed) })
 	return nil

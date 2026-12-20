@@ -266,11 +266,16 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	task, work, refusalsKnown := c.bindingRefusals(slot, route.Scope)
 	taskPrev, taskAt := prev.taskPrev, prev.taskAt
 	workPrev, workAt := prev.workPrev, prev.workAt
-	var rTaskActive, rWorkActive bool
+	stallPrev, stallAt := prev.stallPrev, prev.stallAt
+	var rTaskActive, rWorkActive, stalledActive bool
 	if refusalsKnown {
 		rTaskActive, taskAt = sharedRefusalActive(prev.taskPrev, task, prev.taskAt, now)
 		rWorkActive, workAt = sharedRefusalActive(prev.workPrev, work, prev.workAt, now)
 		taskPrev, workPrev = task, work
+		if stalledTask, stalledWork, ok := c.bindingStalls(slot, route.Scope); ok {
+			stalledActive, stallAt = sharedRefusalActive(prev.stallPrev, stalledTask+stalledWork, prev.stallAt, now)
+			stallPrev = stalledTask + stalledWork
+		}
 	}
 
 	// The check is due for sharedLeakDueWindow after the count last MOVED, which
@@ -296,6 +301,7 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 
 	report := prev.report
 	report.refusedTaskActive, report.refusedWorkActive = rTaskActive, rWorkActive
+	report.stalledActive = stalledActive
 	taskUsed, _, _ := c.taskAccount(slot, route.Scope)
 	workUsed, _, _ := c.workAccount(slot, route.Scope)
 	report.taskUsed, report.workUsed = uint64(taskUsed), uint64(workUsed)
@@ -325,6 +331,7 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	c.leaks[slot] = &sharedLeakWatch{
 		scope: route.Scope, taskPrev: taskPrev, workPrev: workPrev,
 		taskAt: taskAt, workAt: workAt,
+		stallPrev: stallPrev, stallAt: stallAt,
 		polls: polls, report: report,
 	}
 	c.leakMu.Unlock()
