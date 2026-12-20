@@ -171,9 +171,9 @@ func packagingForObject(t *testing.T, merged *viper.Viper, spec *ebpf.Collection
 }
 
 // candidateProbeLinks pins the non-trampoline links the live loader
-// attaches besides the trampoline attach set: TestOpaqueRealPolicyVerdictAttached
-// (4 failure-frame kprobes, the reader success tp_btf, the credit-at-exit
-// sched_process_exit tp_btf) and attachChildSource (raw_tp
+// attaches besides the trampoline attach set (4 failure-frame kprobes, the
+// reader success tp_btf, the credit-at-exit sched_process_exit tp_btf) and
+// attachChildSource (raw_tp
 // sched_process_fork, kprobe free_task). They take no trampoline slot.
 var candidateProbeLinks = map[string]string{
 	// D1 (LSM-only prototype): tracepoints only, no kprobe.

@@ -5,25 +5,8 @@ package fullruntime
 
 import (
 	"errors"
-	"fmt"
 	"testing"
-
-	"github.com/cilium/ebpf/btf"
 )
-
-// btfMemberOffsetAny reports whether structName has member (bitfields too).
-func btfMemberOffsetAny(spec *btf.Spec, structName, member string) (uint32, error) {
-	structs, err := btfStructs(spec, structName)
-	if err != nil || len(structs) != 1 {
-		return 0, fmt.Errorf("BTF struct %s: %d matches, %w", structName, len(structs), err)
-	}
-	for _, m := range structs[0].Members {
-		if m.Name == member {
-			return uint32(m.Offset), nil
-		}
-	}
-	return 0, fmt.Errorf("BTF %s.%s: no such member", structName, member)
-}
 
 // TestSharedFmodeBackingProbeDecides: the live probe decides the
 // FMODE_BACKING bit on every kernel; a failed probe refuses and is never cached, a success is cached.

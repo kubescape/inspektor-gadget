@@ -5,8 +5,7 @@
 # into its gadget.yaml. The eBPF operator reads `programs.<name>.attach_to`
 # from the gadget metadata, and `gadget_program_disabled` makes it never attach
 # that program (the native transaction also leaves it out of the family need
-# K). The candidate has no product image yet; the qualified loader is
-# TestOpaqueRealPolicyVerdictAttached.
+# K).
 #
 # Every trampoline program outside the qualified steady-state attach set is
 # listed here. The resulting attach set (G009, pinned by
