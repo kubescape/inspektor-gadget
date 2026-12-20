@@ -20,8 +20,20 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/inspektor-gadget/inspektor-gadget/gadgets/enforce_exec/fullpolicy"
-	execpolicy "github.com/inspektor-gadget/inspektor-gadget/gadgets/enforce_exec/policy"
 )
+
+// legacyEntry mirrors struct legacy_entry, the value of the program's
+// "policy" map (full/program.bpf.c).
+type legacyEntry struct {
+	Generation  uint64
+	Mode        uint32
+	DefaultDeny uint32
+	Count       uint32
+	Deny        uint32
+	Prefix      uint32
+	Length      uint32
+	Path        [256]byte
+}
 
 // This fixture attaches only on an explicitly opted-in disposable kernel. Every
 // observation is scoped to a newly created cgroup, never the test runner's group.
@@ -192,7 +204,7 @@ func TestFullExecKernel(t *testing.T) {
 			if err = collection.Maps["full_program"].Freeze(); err != nil {
 				t.Fatal(err)
 			}
-			if err = collection.Maps["policy"].Put(uint32(0), execpolicy.KernelEntry{Generation: generation, Mode: 2}); err != nil {
+			if err = collection.Maps["policy"].Put(uint32(0), legacyEntry{Generation: generation, Mode: 2}); err != nil {
 				t.Fatal(err)
 			}
 			if err = collection.Maps["policy"].Freeze(); err != nil {

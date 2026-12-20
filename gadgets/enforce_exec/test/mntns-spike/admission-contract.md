@@ -1,9 +1,9 @@
 # Candidate admission contract for a host mount namespace exception
 
-This records the supported-scope proposal from the diagnostic spike. The
-subsequent [native binding API](../../README.md#opt-in-restricted-bindings) now
-implements the descriptor/credential checks for explicit owner-admitted bindings.
-It does not discover or enforce future-entry/delegation guarantees. Strict cgroup
+This records the supported-scope proposal from the diagnostic spike. A native
+binding API of the former path-only engine implemented the descriptor/credential
+checks for explicit owner-admitted bindings; that engine has been removed. It
+did not discover or enforce future-entry/delegation guarantees. Strict cgroup
 scope remains the default; there is no automatic helper exemption.
 
 ## Kernel boundary
