@@ -21,7 +21,7 @@ kernel.
 | `host.sh` | `build`, `remote <ssh-target>`, `judge`, `all` |
 | `guest.sh` | Runs as root on the test machine: identity, raw load, Ready per profile, restart child, negatives, ftrace negative, hygiene |
 | `verdict-load/` | Loads (never attaches) an object and prints its programs |
-| `kernel-load.sh` | Runs as root on the kernel under test: loads every pinned object of its architecture with `verdict-load` and reports the largest verified program (CI job `test-enforce-exec-product-load`, in vimto VMs) |
+| `kernel-load.sh` | Runs as root on the kernel under test: loads every product object of its architecture with `verdict-load` (each must first match its sha256 in the `product-images.json` of the same build) and reports the largest verified program (CI job `test-enforce-exec-product-load`, in vimto VMs) |
 | `vm_test.go` | Tag `product_load_vm`: `TestBoot` and `TestKernelLoad` (runs `kernel-load.sh`), run by vimto's go test mode in the CI job |
 | `../../fullruntime/shared_product_layout_build_test.go` | The tag-only OCI layout builder (`-tags enforce_exec_product_layout`) |
 
@@ -67,8 +67,10 @@ design without `IG_ENFORCE_EXEC_PRODUCT_OBJECTS` and
 
 ## What a run checks
 
-- **build** (the workstation): `build-product.sh --check` (1 object pin
-  row, `fullruntime/testdata/shared_product_objects.tsv`), the layout
+- **build** (the workstation): `make enforce-exec-product-images`
+  (`build-product.sh --check` builds each object twice and requires the same
+  bytes: 1 rebuild row; `cmd/productimages` writes `product-images.json`,
+  whose objects become the bundle's `objects.tsv`), the layout
   builder (one image, `local/shared-product:pkg128`; built twice
   in-process, then a second process must produce an identical layout), and
   the three userspace object tests with `IG_ENFORCE_EXEC_PRODUCT_OBJECTS`.
@@ -77,8 +79,8 @@ design without `IG_ENFORCE_EXEC_PRODUCT_OBJECTS` and
   `/sys/kernel/notes` are recorded (no pinned build is compared); `bpf` LSM,
   `ftrace_enabled` and no livepatch taint are required, as the product
   kernel gate requires them. An identity failure stops the run. Then
-  `verdict-load` on the object (it must first match its pinned
-  sha256), and for each profile in `PRODUCT_LOAD_PROFILES`:
+  `verdict-load` on the object (it must first match its sha256 in
+  `objects.tsv`), and for each profile in `PRODUCT_LOAD_PROFILES`:
   - `TestSharedProductNodeReadyAttached` with two fresh cgroups (Strict 126
     in A, Audit 0 in B, an in-test restart); it never toggles ftrace and its
     node must stop clean. It logs the identity the product gate admitted

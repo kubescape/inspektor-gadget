@@ -2,7 +2,7 @@
 # Copyright 2026 The Inspektor Gadget authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Installs the toolchain of the pinned product objects into a Debian trixie
+# Installs the toolchain of the product objects into a Debian trixie
 # container (root; CI job test-enforce-exec-product-objects, and the
 # documented docker command in the README). Every package comes from one
 # snapshot.debian.org timestamp; the packages that decide the object bytes

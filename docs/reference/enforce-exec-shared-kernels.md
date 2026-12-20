@@ -66,17 +66,18 @@ the details.
 The product objects can be rebuilt from the repository:
 `make enforce-exec-product-objects` rebuilds them in a pinned Debian trixie
 container with the pinned toolchain (Debian `clang-21` `1:21.1.8-3~bpo13+2`,
-`libbpf-dev` `1:1.5.0-3`, from one snapshot.debian.org timestamp) and
-compares their sha256 with the pins; a CI job runs the same scripts. The
+`libbpf-dev` `1:1.5.0-3`, from one snapshot.debian.org timestamp), twice,
+and requires identical bytes; a CI job runs the same scripts. The
 build compiles at fixed neutral paths (`/src/...`), so the objects are
 byte-identical from any checkout and carry no build-host path.
 `make enforce-exec-product-images` also packages the objects into the
 product gadget images (one image per profile, an index over one manifest
-per architecture) and compares the manifest and
-index digests with `fullruntime.SharedProductImagePins()`. The images are
-not published to a registry: the node-agent image build rebuilds them into
-its `tracers.tar` and checks the manifest digest of its architecture; the builder fails on any
-digest that differs from the pins.
+per architecture), also twice, and writes their object, manifest and
+index digests to `product-images.json`. No digest is kept in the
+repository. The images are not published to a registry: the node-agent
+image build rebuilds them into its `tracers.tar` and records their manifest
+digests in the agent binary, which checks the manifest of its architecture
+at start and passes the object digest of that manifest to IG.
 
 Limits every host must plan for (details in the README sections "Geometry
 limits", "Host contract" and "Accepted residuals: root anchor and mounts"):

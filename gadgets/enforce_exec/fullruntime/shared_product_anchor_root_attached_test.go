@@ -103,7 +103,7 @@ func anchorRootStart(t *testing.T) *anchorRootEnv {
 	host, gcOf := anchorRootProductHost(t, layout, image, ev.operator())
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Hour)
 	t.Cleanup(cancel)
-	node, err := StartNode(WithSharedNodeHost(ctx, host), SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image})
+	node, err := StartNode(WithSharedNodeHost(ctx, host), SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image, ProductObjectSHA256: sharedProductAttachedObject(t)})
 	if err != nil {
 		t.Fatalf("StartNode: %v", err)
 	}

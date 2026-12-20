@@ -254,10 +254,11 @@ root can change the sysctl.
 `lsm/bprm_committed_creds` (success) or `tp_btf/sys_exit` (failure) on every
 kernel, and an `attach_to` override on any probe is refused. The loaded
 eBPF object's sha256 (recorded by the eBPF operator for native owners,
-`operators.NativeProgramDigestKey`) must be one of this release's product
-objects of the running architecture (`sharedProductObjects`,
-`testdata/shared_product_objects.tsv`), on every kernel of it alike (an
-object of the other architecture is refused); a rebuilt object with another digest is refused. Every
+`operators.NativeProgramDigestKey`) must be the caller's
+`SharedNodeConfig.ProductObjectSHA256`: the object of the manifest the
+consumer verified (node-agent reads it from the program layer of the
+manifest it checked). An empty expected digest, or any other object, is
+refused. IG keeps no table of product digests. Every
 other kernel or image is refused at agent start (`StartNode`) with an error
 that wraps `ErrSharedNativeUnavailable` and names the reason.
 
@@ -312,10 +313,9 @@ task on the node still pays for the syscall-tracepoint slow path that any
 **One CO-RE object for every kernel.** The product objects are not built per
 kernel: per-kernel builds had identical instructions after CO-RE relocation
 and differed only in unrelocated placeholders and in the BTF/DWARF copied
-from each kernel's `vmlinux.h`. `sharedProductObjects` (`kernel_matrix.go`,
-`testdata/shared_product_objects.tsv`) pins one sha256 per architecture
-and release (`g19pkg128` for amd64 and for arm64), for every
-kernel of that architecture. The overlay `private_data`
+from each kernel's `vmlinux.h`. One object per architecture
+(`g19pkg128` for amd64 and for arm64) serves every kernel of that
+architecture. The overlay `private_data`
 layout is derived from the overlay BTF shape and relocated by the object
 (`struct ovl_file___se_image`), and `FMODE_BACKING`, a preprocessor constant
 that BTF does not carry and that changed inside the 6.12 stable series, is
@@ -355,27 +355,25 @@ an ftrace-off window); recovery is to restart the node-agent. It does not
 always happen: it needs an address freed in the window to be reused before
 the node stops.
 
-**Rebuilding the pinned objects.** `bpf/build-product.sh`
-rebuilds the product object of one architecture
+**Building the objects.** `bpf/build-product.sh`
+builds the product object of one architecture
 (`ENFORCE_EXEC_PRODUCT_ARCH=amd64`, the default, or `arm64`;
 `g19pkg128`; one CO-RE object for every kernel) with the exact flag set of the
 qualification build plus `ENFORCE_EXEC_D1_LSM_ONLY` (at neutral paths, see
-below), and `--check` compares
-each sha256 with that architecture's rows of
-`testdata/shared_product_objects.tsv`. The BPF bytecode does not depend on
+below), and `--check` compiles
+each object a second time and fails unless both are byte-identical. No
+object digest is kept in the repository: a source change, a comment
+included, changes the object bytes (BTF line info and DWARF), and needs no
+other file change. The BPF bytecode does not depend on
 the build host, so both architectures are built on the same (amd64) runner.
 Build it in the pinned Debian trixie container: the CI job
 `test-enforce-exec-product-objects` does, for both architectures, and
 `make enforce-exec-product-objects` runs the same image and scripts with
 docker (objects in `enforce-exec-product-objects/amd64` and `/arm64`).
-After an intended change of the object bytes, `make enforce-exec-product-pins`
-(`bpf/rotate-product-pins.sh`) rotates every pin: it builds both
-architectures twice in the pinned image and requires identical bytes,
-replaces the object pins in the testdata, the Go tables and the image table
-under "Product images", regenerates
-`shared_product_manifest.go` (`internal/genproductmanifest`, which requires
-the same map and program name sets on both architectures), then the
-manifest and index pins, and checks the images again. `bpf/install-product-toolchain.sh` installs every
+A change that adds, removes or renames a map or a program regenerates
+`shared_product_manifest.go` by hand (`internal/genproductmanifest`, which
+requires the same map and program name sets on both architectures).
+`bpf/install-product-toolchain.sh` installs every
 package from one snapshot.debian.org timestamp, and checks the packages
 that decide the bytes against `bpf/product-toolchain-debs.sha256`:
 `clang-21` `1:21.1.8-3~bpo13+2` (its version string is in the object) and
@@ -387,7 +385,7 @@ relocated at load) is committed xz-compressed as
 `testdata/core-vmlinux/vmlinux.h.xz` (amd64) and `vmlinux-arm64.h.xz`
 (arm64, AL2023 6.18); the decompressed sha256 is checked.
 
-**Neutral build paths (pinset p1).** The objects carry, in DWARF and BTF,
+**Neutral build paths.** The objects carry, in DWARF and BTF,
 the absolute paths of the build (the BTF line text and FWD type order depend
 on them). The script therefore always compiles at fixed real directories it
 creates in the container, `/src/inspektor-gadget` (a copy of the BPF sources)
@@ -401,7 +399,7 @@ measured `-fdebug-prefix-map` build changed the FWD order of the objects.
 
 ### Product images
 
-The two pinned objects (amd64 and arm64) are packaged into
+The two objects (amd64 and arm64) are packaged into
 one product gadget image, built in the default build by
 `BuildSharedProductImage` (`shared_product_oci.go`): an index holding
 exactly two manifests, `linux/amd64` then `linux/arm64`, each with the
@@ -413,23 +411,17 @@ timestamps, the platforms are fixed), so the digests are a function of the
 objects and this source; a manifest is built exactly as a single-platform
 one, so an unchanged object keeps its manifest digest. The images are
 **never pushed to a registry**: the node-agent image build rebuilds them from
-source into its `tracers.tar` and must reproduce the pinned digests. The same
-image runs on every kernel the product gate admits, each pulling the
-manifest of its architecture.
+source into its `tracers.tar` and records their digests in the agent binary
+it ships with them. The same image runs on every kernel the product gate
+admits, each pulling the manifest of its architecture. The reference (tag)
+is not part of any digest.
 
-| Profile | Image (local reference) | Arch | Manifest digest | Index digest |
-|---|---|---|---|---|
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:ece5e835a93ca31924e1bbaeaa4f49cdf3d2fc58476b6ed907b523bd4a85e1db` | `sha256:b850cc9f95c9fe3d3d006bc14b848065dd8349afaed9b21c9ae58f674361921b` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:9fcdb506f1db228bf18af0e6b90f323202bed6f893106cce668d0fb4ce961f3d` | `sha256:b850cc9f95c9fe3d3d006bc14b848065dd8349afaed9b21c9ae58f674361921b` |
-
-The reference (tag) is not part of any digest.
-
-- **Pins.** `testdata/shared_product_images.tsv` (profile, image, arch,
-  object sha256, manifest and index digest; one row per architecture) mirrors `sharedProductImagePins`
-  (`TestSharedProductImagePinsMatchTestdata`). `SharedProductImagePins()`
-  exports them: one image, `g19pkg128`, with its `Platforms` (arch, object sha256 and manifest
-  digest, amd64 then arm64), its `IndexDigest` and the objects'
-  `SharedProfile`. Its geometry is compiled into
+- **Images.** `SharedProductImages()` lists them without digests: one
+  image, `g19pkg128` (`enforce-exec-shared:g19pkg128`), with the objects'
+  `SharedProfile`. `BuildSharedProductImage` returns a
+  `BuiltSharedProductImage`: the image with its `Platforms` (arch, object
+  sha256 and manifest digest, amd64 then arm64) and its `IndexDigest`. It
+  compares no digest with a recorded one. Its geometry is compiled into
   the object and annotated on the image (the geometry the qualification ran
   with, `TestSharedProductImageProfileMatchesQualification`). Its budget
   fields are host-side runtime limits, not in the object or the digests; the
@@ -440,40 +432,32 @@ The reference (tag) is not part of any digest.
 - **Names.** `enforce-exec-shared:<profile>`, tagged in a layout under its
   normalized name (`ghcr.io/inspektor-gadget/gadget/enforce-exec-shared:...`,
   like any short gadget name). The manifest-digest check is node-agent's,
-  not IG's: the agent resolves the name in `tracers.tar` and pins the
-  manifest digest of the architecture it checks, so a re-wrapped index (`ig image export`) is harmless. IG
+  not IG's: the agent resolves the name in `tracers.tar` and requires the
+  manifest digest of the architecture it checks (the one its image build
+  recorded), so a re-wrapped index (`ig image export`) is harmless. IG
   has no manifest or index check at run time; its runtime binding of an
-  image is the loaded object's sha256 (one of this release's product
-  objects of the running architecture), the probe targets (no `attach_to` override) and the geometry
-  annotations.
-- **Build.** `make enforce-exec-product-images` rebuilds the objects of both
-  architectures in the pinned container, then runs `cmd/productimages` on
-  the host (`-objects DIR` with `DIR/amd64` and `DIR/arm64`): it writes the
-  OCI layout `enforce-exec-product-objects/layout` and
-  `product-images.json`, prints one OK/FAIL line per image with the built
-  (and, on FAIL, the pinned) digests, and fails unless every digest equals
-  the pins. The CI job `test-enforce-exec-product-objects` runs the same
-  steps and uploads the objects (`objects/<arch>`), the layout, the JSON
-  and the check output (`check.log`) as the artifact
-  `enforce-exec-product-images`.
-- **The digest check is not optional.** `BuildSharedProductImage` itself
-  compares the built manifest digests and the index digest with the pin and returns an
-  error wrapping `ErrSharedProductImageMismatch` (with both digests) on any
-  difference. So the drift check applies to whoever builds the images: IG CI
-  and node-agent's image build alike. The digests depend on this source (the
-  metadata, the packaging, the emitter switch, the profile) and on the
-  modules that encode the metadata (viper, yaml.v3, oras, image-spec) **as
-  resolved by the building module**: node-agent's go.mod may select other
-  versions than IG's, and IG's `replace` directives (for example
-  `github.com/cilium/ebpf => github.com/matthyx/ebpf`) are not inherited by
-  a module that imports IG. A build that resolves differently fails instead
-  of shipping other digests. A change that is intended needs new pins (read
-  the built digests from the FAIL lines or `product-images.json`) and a
-  requalification.
+  image is the loaded object's sha256 (the caller's
+  `ProductObjectSHA256`), the probe targets (no `attach_to` override) and
+  the geometry annotations.
+- **Build.** `make enforce-exec-product-images` builds the objects of both
+  architectures in the pinned container (each twice, identical bytes), then
+  runs `cmd/productimages` on the host (`-objects DIR` with `DIR/amd64` and
+  `DIR/arm64`): it builds every image twice, fails unless both builds have
+  the same digests, writes the OCI layout `enforce-exec-product-objects/layout`
+  and `product-images.json` (object, manifest and index digests), and prints
+  one OK line per image. The CI job `test-enforce-exec-product-objects` runs
+  the same steps and uploads the objects (`objects/<arch>`), the layout, the
+  JSON and the output (`check.log`) as the artifact
+  `enforce-exec-product-images`. The digests depend on the objects, this
+  source (the metadata, the packaging, the emitter switch, the profile) and
+  on the modules that encode the metadata (viper, yaml.v3, oras, image-spec)
+  as resolved by the building module, which is why the consumer records the
+  digests of its own build instead of comparing them with IG's.
 
 That job only builds. The CI job `test-enforce-exec-product-load` loads
 (never attaches) the objects into amd64 6.12 and 6.18 and arm64 6.18
-kernels in vimto VMs (`test/product-load/kernel-load.sh`). Attaching them
+kernels in vimto VMs (`test/product-load/kernel-load.sh`), each object
+first checked against its sha256 in that build's `product-images.json`. Attaching them
 and checking enforcement is the manual product-load run (`test/product-load`:
 build a bundle on a workstation, run its guest script as root on any
 machine, judge the results).
@@ -585,7 +569,7 @@ allow and deny by path keep working.
 ### Geometry limits
 
 The geometry is fixed when the object is built; changing it needs a new
-product object, new pins and a new qualification.
+product object and a new qualification.
 
 - **At most 64 possible CPUs per host** (hard limit). `SharedProfile.Validate`
   refuses `PossibleCPUs` above 64, and the shared node refuses a host whose
@@ -655,7 +639,7 @@ Every host must follow these rules; the node enforces them by refusal.
   with `ErrSharedClassChange`, unless it sets
   `SharedBindingPolicy.AllowClassChange` on a node whose image advertises
   the switch (`NodeEnforcer.SupportsClassChange`; "Live mode switch: Go
-  API" below). The pinned product images advertise it
+  API" below). The product images advertise it
   (`SupportsClassChange` true). An older product image without the
   annotation keeps the refusal: changing the mode there needs a new
   container.
@@ -1597,7 +1581,7 @@ User-approved G025 capacity thresholds:
       commits the taint, and meanwhile the task's next exec (`exec: no
       policy program`, pending) or fork (`fork: source refusal`, terminal
       fault) leaves its own trace. A dead task is not counted.
-    - Go side: "Live mode switch: Go API" below. The pinned product
+    - Go side: "Live mode switch: Go API" below. The product
       objects carry `se_k3_routes` and `opaque_real_route_census`, so their
       images advertise the switch and an agent may send the flag.
 - **Live mode switch: Go API** (`shared_class_change.go`; tests
@@ -2601,7 +2585,7 @@ change needs a new binding. Withdrawal is terminal for the cgroup (D5), so
 that means a new container bound with the new class. A live switch is the exception: a
 revision with `SharedBindingPolicy.AllowClassChange` on a node that
 advertises it ("Live mode switch: Go API") sends the class-change flag.
-The pinned product images advertise it; an older product image without
+The product images advertise it; an older product image without
 the annotation keeps this refusal.
 
 ### Known limit: construct-failure under contention for the TASK pool

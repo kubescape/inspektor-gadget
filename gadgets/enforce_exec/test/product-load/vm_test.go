@@ -9,7 +9,8 @@
 //	sudo --preserve-env=... CGO_ENABLED=0 PATH="$PATH" vimto -kernel <image> -memory 4096M -- \
 //	  go test -tags product_load_vm -v -count=1 -run '^TestKernelLoad$' ./gadgets/enforce_exec/test/product-load/
 //
-// TestKernelLoad reads KERNEL_LOAD_OBJECTS and KERNEL_LOAD_VERDICT_LOAD
+// TestKernelLoad reads KERNEL_LOAD_OBJECTS, KERNEL_LOAD_IMAGES (the
+// product-images.json of the same build) and KERNEL_LOAD_VERDICT_LOAD
 // (absolute paths) and KERNEL_LOAD_KERNEL (major.minor), and writes the
 // Markdown summary to kernel-load.md in this directory: in the VM, the host
 // root is read-only and this directory (the test's working directory) is
@@ -40,7 +41,7 @@ func TestKernelLoad(t *testing.T) {
 		}
 		return v
 	}
-	objects, verdictLoad := path("KERNEL_LOAD_OBJECTS"), path("KERNEL_LOAD_VERDICT_LOAD")
+	objects, images, verdictLoad := path("KERNEL_LOAD_OBJECTS"), path("KERNEL_LOAD_IMAGES"), path("KERNEL_LOAD_VERDICT_LOAD")
 	kernel := os.Getenv("KERNEL_LOAD_KERNEL")
 	if kernel == "" {
 		t.Fatal("KERNEL_LOAD_KERNEL is not set")
@@ -49,7 +50,7 @@ func TestKernelLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(filepath.Join(wd, "kernel-load.sh"), objects, verdictLoad, kernel, filepath.Join(wd, "kernel-load.md"))
+	cmd := exec.Command(filepath.Join(wd, "kernel-load.sh"), objects, images, verdictLoad, kernel, filepath.Join(wd, "kernel-load.md"))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("kernel-load.sh: %v", err)

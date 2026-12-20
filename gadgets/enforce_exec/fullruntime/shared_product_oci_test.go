@@ -4,17 +4,13 @@
 package fullruntime
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"slices"
-	"strings"
 	"testing"
 
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -87,72 +83,28 @@ func TestPushSharedImageDeterministic(t *testing.T) {
 	}
 }
 
-// TestSharedProductImagePinsMatchTestdata: SharedProductImagePins equals
-// testdata/shared_product_images.tsv line by line: one kernel-neutral image
-// per profile, in profile order, named enforce-exec-shared:<profile>, one
-// line per architecture in arch order with the profile's index repeated,
-// whose object is the product object of its profile and architecture; each
-// compiled-in profile is valid.
-func TestSharedProductImagePinsMatchTestdata(t *testing.T) {
-	f, err := os.Open("testdata/shared_product_images.tsv")
-	if err != nil {
-		t.Fatal(err)
+// TestSharedProductImages: one kernel-neutral image per profile, in
+// profile order, named enforce-exec-shared:<profile>, with a valid
+// compiled-in profile; the result is a copy.
+func TestSharedProductImages(t *testing.T) {
+	images := SharedProductImages()
+	if len(images) != len(sharedProductProfiles) || len(images) != 1 {
+		t.Fatalf("%d images, want %d", len(images), len(sharedProductProfiles))
 	}
-	defer f.Close()
-	pins := SharedProductImagePins()
-	var lines []string
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		if line := scanner.Text(); line != "" && !strings.HasPrefix(line, "#") {
-			lines = append(lines, line)
+	for i, image := range images {
+		if want := sharedProductProfiles[i].Name; image.Profile != want {
+			t.Errorf("image %d: profile %s, want %s (profile order)", i, image.Profile, want)
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if len(lines) != len(pins)*len(sharedProductArches) || len(pins) != len(sharedProductProfiles) || len(pins) != 1 {
-		t.Fatalf("%d testdata lines, %d pins, want %d", len(lines), len(pins), len(sharedProductProfiles))
-	}
-	var want []string
-	for i, pin := range pins {
-		if want := sharedProductProfiles[i].Name; pin.Profile != want {
-			t.Errorf("pin %d: profile %s, want %s (profile order)", i, pin.Profile, want)
+		if image.Image != "enforce-exec-shared:"+image.Profile {
+			t.Errorf("image %d: image %s", i, image.Image)
 		}
-		if pin.Image != "enforce-exec-shared:"+pin.Profile {
-			t.Errorf("pin %d: image %s", i, pin.Image)
-		}
-		if _, err := pin.SharedProfile.Validate(); err != nil {
-			t.Errorf("pin %d: profile %+v: %v", i, pin.SharedProfile, err)
-		}
-		if !strings.HasPrefix(pin.IndexDigest, "sha256:") {
-			t.Errorf("pin %d: index %s", i, pin.IndexDigest)
-		}
-		if len(pin.Platforms) != len(sharedProductArches) {
-			t.Fatalf("pin %d: %d platforms, want %v", i, len(pin.Platforms), sharedProductArches)
-		}
-		for j, p := range pin.Platforms {
-			if p.Arch != sharedProductArches[j] {
-				t.Errorf("pin %d platform %d: arch %s, want %s (arch order)", i, j, p.Arch, sharedProductArches[j])
-			}
-			if p.ObjectSHA256 != sharedProductObjects[p.Arch][pin.Profile] {
-				t.Errorf("pin %d: %s object %s is not the %s product object", i, p.Arch, p.ObjectSHA256, pin.Profile)
-			}
-			if !strings.HasPrefix(p.ManifestDigest, "sha256:") {
-				t.Errorf("pin %d: %s manifest %s", i, p.Arch, p.ManifestDigest)
-			}
-			want = append(want, strings.Join([]string{pin.Profile, pin.Image, p.Arch, p.ObjectSHA256, p.ManifestDigest, pin.IndexDigest}, "\t"))
+		if _, err := image.SharedProfile.Validate(); err != nil {
+			t.Errorf("image %d: profile %+v: %v", i, image.SharedProfile, err)
 		}
 	}
-	for i := range lines {
-		if lines[i] != want[i] {
-			t.Errorf("testdata line %d %q, pin %q", i, lines[i], want[i])
-		}
-	}
-	// The result is a copy, its platforms included.
-	pins[0].IndexDigest = "changed"
-	pins[0].Platforms[0].ManifestDigest = "changed"
-	if again := SharedProductImagePins()[0]; again.IndexDigest == "changed" || again.Platforms[0].ManifestDigest == "changed" {
-		t.Fatal("SharedProductImagePins returned the table itself")
+	images[0].Image = "changed"
+	if SharedProductImages()[0].Image == "changed" {
+		t.Fatal("SharedProductImages returned the table itself")
 	}
 }
 
@@ -195,17 +147,16 @@ func sharedProductTestObjects(elf []byte) map[string][]byte {
 // two stores, tagged with the normalized local reference: an index over one
 // manifest per architecture, in arch order, each manifest the one a
 // single-platform push of that object builds (an unchanged amd64 object keeps
-// its manifest digest). The builders refuse a missing or an extra
-// architecture; the exported builder refuses objects that are not the pinned
-// ones and an unknown profile.
+// its manifest digest). Any objects build (no pin); a missing, swapped-out
+// or extra architecture and an unknown profile are refused.
 func TestBuildSharedProductImage(t *testing.T) {
 	elf := sharedMinimalObject(t)
 	objects := sharedProductTestObjects(elf)
-	pin := SharedProductImagePins()[0]
-	var first SharedProductImagePin
+	pin := SharedProductImages()[0]
+	var first BuiltSharedProductImage
 	for k := range 2 {
 		store := memory.New()
-		got, err := buildSharedProductImage(t.Context(), store, objects, pin.Profile)
+		got, err := BuildSharedProductImage(t.Context(), store, objects, pin.Profile)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,77 +201,18 @@ func TestBuildSharedProductImage(t *testing.T) {
 			}
 		}
 	}
-	if _, err := BuildSharedProductImage(t.Context(), memory.New(), objects, pin.Profile); err == nil || errors.Is(err, ErrSharedProductImageMismatch) {
-		t.Fatalf("objects outside the image pins: %v", err)
-	}
-	if _, err := buildSharedProductImage(t.Context(), memory.New(), objects, "g19pkg1024"); err == nil {
+	if _, err := BuildSharedProductImage(t.Context(), memory.New(), objects, "g19pkg1024"); err == nil {
 		t.Fatal("unknown profile built")
 	}
-	if _, err := buildSharedProductImage(t.Context(), memory.New(), map[string][]byte{"amd64": elf}, pin.Profile); err == nil {
+	if _, err := BuildSharedProductImage(t.Context(), memory.New(), map[string][]byte{"amd64": elf}, pin.Profile); err == nil {
 		t.Fatal("image without an arm64 object built")
 	}
-	if _, err := buildSharedProductImage(t.Context(), memory.New(), map[string][]byte{"amd64": elf, "riscv64": elf}, pin.Profile); err == nil {
+	if _, err := BuildSharedProductImage(t.Context(), memory.New(), map[string][]byte{"amd64": elf, "riscv64": elf}, pin.Profile); err == nil {
 		t.Fatal("image with a riscv64 object built")
 	}
 	extra := sharedProductTestObjects(elf)
 	extra["riscv64"] = elf
-	if _, err := buildSharedProductImage(t.Context(), memory.New(), extra, pin.Profile); err == nil {
+	if _, err := BuildSharedProductImage(t.Context(), memory.New(), extra, pin.Profile); err == nil {
 		t.Fatal("image with an extra riscv64 object built")
-	}
-}
-
-// TestBuildSharedProductImageChecksDigests: the exported builder returns
-// the image when its digests equal the pin, and an error wrapping
-// ErrSharedProductImageMismatch (with the built digests) when a manifest or
-// the index digest differs, so every caller fails on metadata or dependency
-// drift. It refuses an object that is the pin of the other architecture
-// only, before building anything.
-func TestBuildSharedProductImageChecksDigests(t *testing.T) {
-	amd, arm := sharedMinimalObject(t), append(sharedMinimalObject(t), 0)
-	objects := map[string][]byte{"amd64": amd, "arm64": arm}
-	pinned := SharedProductImagePins()[0]
-	built, err := buildSharedProductImage(t.Context(), memory.New(), objects, pinned.Profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved := sharedProductImagePins
-	t.Cleanup(func() { sharedProductImagePins = saved })
-	drift := "sha256:" + strings.Repeat("0", 64)
-	for name, tc := range map[string]struct {
-		mutate   func(*sharedProductImagePin)
-		mismatch bool
-	}{
-		"equal":                {func(*sharedProductImagePin) {}, false},
-		"amd64 manifest drift": {func(p *sharedProductImagePin) { p.Platforms[0].ManifestDigest = drift }, true},
-		"arm64 manifest drift": {func(p *sharedProductImagePin) { p.Platforms[1].ManifestDigest = drift }, true},
-		"index drift":          {func(p *sharedProductImagePin) { p.Index = drift }, true},
-	} {
-		pin := sharedProductImagePin{Profile: pinned.Profile, Platforms: slices.Clone(built.Platforms), Index: built.IndexDigest}
-		tc.mutate(&pin)
-		sharedProductImagePins = []sharedProductImagePin{pin}
-		got, err := BuildSharedProductImage(t.Context(), memory.New(), objects, pinned.Profile)
-		if tc.mismatch != errors.Is(err, ErrSharedProductImageMismatch) || !tc.mismatch && err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if !reflect.DeepEqual(got.Platforms, built.Platforms) || got.IndexDigest != built.IndexDigest {
-			t.Fatalf("%s: returned %+v %s, built %+v %s", name, got.Platforms, got.IndexDigest, built.Platforms, built.IndexDigest)
-		}
-		if tc.mismatch && (!strings.Contains(err.Error(), built.Platforms[1].ManifestDigest) || !strings.Contains(err.Error(), built.IndexDigest)) {
-			t.Fatalf("%s: error without the built digests: %v", name, err)
-		}
-	}
-	sharedProductImagePins = []sharedProductImagePin{{Profile: pinned.Profile, Platforms: slices.Clone(built.Platforms), Index: built.IndexDigest}}
-	for name, objects := range map[string]map[string][]byte{
-		"swapped":         {"amd64": arm, "arm64": amd},
-		"arm64 as amd64":  {"amd64": arm, "arm64": arm},
-		"missing arm64":   {"amd64": amd},
-		"riscv64 instead": {"amd64": amd, "riscv64": arm},
-		"extra riscv64":   {"amd64": amd, "arm64": arm, "riscv64": amd},
-		"no objects":      {},
-	} {
-		got, err := BuildSharedProductImage(t.Context(), memory.New(), objects, pinned.Profile)
-		if err == nil || errors.Is(err, ErrSharedProductImageMismatch) || got.IndexDigest != "" {
-			t.Errorf("%s: %+v %v, want a refusal", name, got, err)
-		}
 	}
 }

@@ -161,29 +161,29 @@ func withProbeTarget(r *operators.NativeResources, name, target string) *operato
 	return r
 }
 
-// TestSharedProductImageObjectAdmission: the loaded object must be one of
-// this release's product objects of the running architecture
-// (sharedProductObjects), on every kernel of it alike; an object of the other
-// architecture and an unknown digest are refused everywhere; a kernel the
-// gate refuses is refused whatever the object.
+// TestSharedProductImageObjectAdmission: the loaded object must be the one
+// the caller verified (SharedNodeConfig.ProductObjectSHA256), on every
+// kernel and architecture alike. Any object the caller names is admitted
+// (no release table); another object, an empty expected digest and an
+// expected digest in another case are refused; a kernel the gate refuses is
+// refused whatever the object.
 func TestSharedProductImageObjectAdmission(t *testing.T) {
+	object := strings.Repeat("ab", 32)
 	kernels := []*fakeProductKernel{arbitraryProductKernel(), otherProductKernel(), arm64ProductKernel()}
 	for _, k := range kernels {
 		useProductKernel(t, k)
-		for arch, objects := range sharedProductObjects {
-			for profile, obj := range objects {
-				err := admitSharedProductImage(sharedProductImageContext(obj), sharedProductImageMetadata(), sharedProductResources())
-				if arch == k.arch && err != nil {
-					t.Fatalf("%s: product object %s %s refused: %v", k.release, arch, profile, err)
-				}
-				if arch != k.arch && (!errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "not a product object of this release")) {
-					t.Fatalf("%s: %s product object %s on %s: %v", k.release, arch, profile, k.arch, err)
-				}
-			}
+		if err := admitSharedProductImage(sharedProductImageContext(object), sharedProductImageMetadata(), sharedProductResources(), object); err != nil {
+			t.Fatalf("%s: the expected object refused: %v", k.release, err)
 		}
-		err := admitSharedProductImage(sharedProductImageContext(strings.Repeat("cd", 32)), sharedProductImageMetadata(), sharedProductResources())
-		if !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "not a product object of this release") {
-			t.Fatalf("%s: unknown object: %v", k.release, err)
+		for name, c := range map[string]struct{ loaded, expected, reason string }{
+			"another object":     {strings.Repeat("cd", 32), object, "not the expected product object"},
+			"no expected digest": {object, "", "no expected product object"},
+			"uppercase expected": {object, strings.ToUpper(object), "not the expected product object"},
+		} {
+			err := admitSharedProductImage(sharedProductImageContext(c.loaded), sharedProductImageMetadata(), sharedProductResources(), c.expected)
+			if !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), c.reason) {
+				t.Fatalf("%s: %s: %v, want ErrSharedNativeUnavailable with %q", k.release, name, err, c.reason)
+			}
 		}
 	}
 	// A kernel without the bpf LSM: refused by the gate and by the image
@@ -195,7 +195,7 @@ func TestSharedProductImageObjectAdmission(t *testing.T) {
 		if _, err := SharedProductKernel(); !errors.Is(err, ErrSharedNativeUnavailable) {
 			t.Fatalf("%s without the bpf LSM admitted: %v", k.release, err)
 		}
-		err := admitSharedProductImage(sharedProductImageContext(sharedProductObjects[k.arch]["g19pkg128"]), sharedProductImageMetadata(), sharedProductResources())
+		err := admitSharedProductImage(sharedProductImageContext(object), sharedProductImageMetadata(), sharedProductResources(), object)
 		if !errors.Is(err, ErrSharedNativeUnavailable) {
 			t.Fatalf("product image admitted on %s without the bpf LSM: %v", k.release, err)
 		}
@@ -205,14 +205,13 @@ func TestSharedProductImageObjectAdmission(t *testing.T) {
 // TestSharedProductImageAdmissionRefusals (D1 form; was
 // TestSharedProductFailureTargets): the image's probes are the
 // tracepoint set on their own section targets (no per-kernel symbol, no
-// attach_to override), and the loaded object's sha256 is one of the
-// release's product objects of the running architecture (D3: the same set
-// on every kernel of it).
+// attach_to override), and the loaded object's sha256 is the caller's
+// expected one.
 func TestSharedProductImageAdmissionRefusals(t *testing.T) {
 	useProductKernel(t, arbitraryProductKernel())
-	elf := sharedProductObjects["amd64"]["g19pkg128"]
+	elf := strings.Repeat("ef", 32)
 	good := sharedProductResources
-	if err := admitSharedProductImage(sharedProductImageContext(elf), sharedProductImageMetadata(), good()); err != nil {
+	if err := admitSharedProductImage(sharedProductImageContext(elf), sharedProductImageMetadata(), good(), elf); err != nil {
 		t.Fatalf("product image refused: %v", err)
 	}
 	type tcase struct {
@@ -227,9 +226,9 @@ func TestSharedProductImageAdmissionRefusals(t *testing.T) {
 		"no object digest":                           {sharedProductImageContext(nil), sharedProductImageMetadata(), good(), "digest unavailable"},
 		"multi-layer digest":                         {sharedProductImageContext(""), sharedProductImageMetadata(), good(), "digest unavailable"},
 		"non-string digest":                          {sharedProductImageContext([]byte(elf)), sharedProductImageMetadata(), good(), "digest unavailable"},
-		"pre-D3 per-kernel object":                   {sharedProductImageContext("142ae885221167eaf258678f508999eb0528447b53355eb5d776ae009b6115ae"), sharedProductImageMetadata(), good(), "not a product object of this release"},
-		"unknown object":                             {sharedProductImageContext(strings.Repeat("ab", 32)), sharedProductImageMetadata(), good(), "not a product object of this release"},
-		"uppercase digest":                           {sharedProductImageContext(strings.ToUpper(elf)), sharedProductImageMetadata(), good(), "not a product object of this release"},
+		"pre-D3 per-kernel object":                   {sharedProductImageContext("142ae885221167eaf258678f508999eb0528447b53355eb5d776ae009b6115ae"), sharedProductImageMetadata(), good(), "not the expected product object"},
+		"unknown object":                             {sharedProductImageContext(strings.Repeat("ab", 32)), sharedProductImageMetadata(), good(), "not the expected product object"},
+		"uppercase digest":                           {sharedProductImageContext(strings.ToUpper(elf)), sharedProductImageMetadata(), good(), "not the expected product object"},
 		"exec witness moved off sched_process_exec":  {sharedProductImageContext(elf), sharedProductImageMetadata(), withProbeTarget(good(), "d1_witness_exec", "sys_enter"), "probe d1_witness_exec"},
 		"capsule terminal moved off sys_exit":        {sharedProductImageContext(elf), sharedProductImageMetadata(), withProbeTarget(good(), "real_owner_capsule_terminal", "sched_process_exec"), "probe real_owner_capsule_terminal"},
 		"sched_process_fork birth hook moved":        {sharedProductImageContext(elf), sharedProductImageMetadata(), withProbeTarget(good(), "opaque_real_owner_successful_birth_candidate", "sched_process_exec"), "probe opaque_real_owner_"},
@@ -237,7 +236,7 @@ func TestSharedProductImageAdmissionRefusals(t *testing.T) {
 		"no resources":                               {sharedProductImageContext(elf), sharedProductImageMetadata(), nil, "missing native resources"},
 	}
 	for name, tc := range cases {
-		if err := admitSharedProductImage(tc.gc, tc.metadata, tc.resources); !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), tc.reason) {
+		if err := admitSharedProductImage(tc.gc, tc.metadata, tc.resources, elf); !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), tc.reason) {
 			t.Errorf("%s: %v, want ErrSharedNativeUnavailable with %q", name, err, tc.reason)
 		}
 	}
@@ -245,7 +244,7 @@ func TestSharedProductImageAdmissionRefusals(t *testing.T) {
 	k := arbitraryProductKernel()
 	k.ftrace = "0"
 	useProductKernel(t, k)
-	if err := admitSharedProductImage(sharedProductImageContext(elf), sharedProductImageMetadata(), good()); !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "ftrace") {
+	if err := admitSharedProductImage(sharedProductImageContext(elf), sharedProductImageMetadata(), good(), elf); !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "ftrace") {
 		t.Fatalf("instantiation kernel gate: %v", err)
 	}
 	for _, gone := range []string{"opaque_real_owner_failure_outer_enter", "opaque_real_owner_failure_handler_enter", "real_owner_capsule_entry", "opaque_real_owner_birth_free_task_candidate"} {

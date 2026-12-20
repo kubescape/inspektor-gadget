@@ -128,6 +128,20 @@ func sharedProductAttachedEnv(t *testing.T) (string, string, SharedProfile) {
 	return layout, image, sharedProductAttachedProfile(t)
 }
 
+// sharedProductAttachedObject is the hex sha256 of IG_SHARED_PRODUCT_OBJECT,
+// the product object the image carries: the attached tests' expected object
+// (SharedNodeConfig.ProductObjectSHA256), as the consumer reads it from the
+// manifest it verified.
+func sharedProductAttachedObject(t *testing.T) string {
+	t.Helper()
+	object, err := os.ReadFile(os.Getenv("IG_SHARED_PRODUCT_OBJECT"))
+	if err != nil {
+		t.Fatalf("IG_SHARED_PRODUCT_OBJECT: %v", err)
+	}
+	sum := sha256.Sum256(object)
+	return hex.EncodeToString(sum[:])
+}
+
 // TestSharedProductNodeReadyAttached (plan section 5, steps 1-8): the
 // product node on a kernel the product gate admits: identity, Ready with zero
 // bindings, Strict deny and Audit pass-through with the per-binding
@@ -152,15 +166,7 @@ func TestSharedProductNodeReadyAttached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("kernel gate: %v", err)
 	}
-	object, err := os.ReadFile(os.Getenv("IG_SHARED_PRODUCT_OBJECT"))
-	if err != nil {
-		t.Fatalf("IG_SHARED_PRODUCT_OBJECT: %v", err)
-	}
-	sum := sha256.Sum256(object)
-	elf := hex.EncodeToString(sum[:])
-	if !sharedProductObject(elf) {
-		t.Fatalf("object sha256 %s is not a product ELF of this release", elf)
-	}
+	elf := sharedProductAttachedObject(t)
 	t.Logf("identity: release %s btf %s build-id %s elf-sha256 %s", id.Release, id.BTF, id.BuildID, elf)
 	t.Logf("product-kernel-admitted: arch=%s release=%s btf=%s build-id=%s", id.Arch, id.Release, id.BTF, id.BuildID)
 
@@ -168,7 +174,7 @@ func TestSharedProductNodeReadyAttached(t *testing.T) {
 	host, gcOf := sharedProductHost(t, layout, image)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
-	config := SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image}
+	config := SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image, ProductObjectSHA256: sharedProductAttachedObject(t)}
 	node, err := StartNode(WithSharedNodeHost(ctx, host), config)
 	if err != nil {
 		t.Fatalf("StartNode: %v", err)
@@ -568,7 +574,7 @@ func TestSharedProductNodeFtraceNegativeAttached(t *testing.T) {
 	host, gcOf := sharedProductHost(t, layout, image)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
-	node, err := StartNode(WithSharedNodeHost(ctx, host), SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image})
+	node, err := StartNode(WithSharedNodeHost(ctx, host), SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image, ProductObjectSHA256: sharedProductAttachedObject(t)})
 	if err != nil {
 		t.Fatalf("StartNode: %v", err)
 	}
@@ -770,7 +776,7 @@ func sharedProductRestart(t *testing.T, ctx context.Context, host SharedNodeHost
 func sharedProductChild(t *testing.T) {
 	layout, image, profile := sharedProductAttachedEnv(t)
 	host, _ := sharedProductHost(t, layout, image)
-	node, err := StartNode(WithSharedNodeHost(t.Context(), host), SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image})
+	node, err := StartNode(WithSharedNodeHost(t.Context(), host), SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image, ProductObjectSHA256: sharedProductAttachedObject(t)})
 	if err != nil {
 		fmt.Printf("PRODUCT-CHILD REFUSED %s\n", strconv.Quote(err.Error()))
 		if os.Getenv("IG_SHARED_PRODUCT_CHILD_EXIT") == "1" {
@@ -793,14 +799,14 @@ func sharedProductChild(t *testing.T) {
 
 // TestSharedProductNodeNegativesAttached (plan section 5, negatives):
 // every image of IG_SHARED_PRODUCT_NEG_IMAGES (comma separated references
-// in IG_SHARED_PRODUCT_LAYOUT, for example the diagnostic twin) is refused
+// in IG_SHARED_PRODUCT_LAYOUT, for example another build of the object) is refused
 // with ErrSharedNativeUnavailable, and StartNode without the product host
 // refuses before any host run.
 func TestSharedProductNodeNegativesAttached(t *testing.T) {
 	layout, image, profile := sharedProductAttachedEnv(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	config := SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image}
+	config := SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image, ProductObjectSHA256: sharedProductAttachedObject(t)}
 	if _, err := StartNode(ctx, config); !errors.Is(err, ErrSharedNativeUnavailable) {
 		t.Fatalf("product-neg-unhosted: err=%v", err)
 	} else {

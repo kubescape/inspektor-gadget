@@ -10,7 +10,7 @@
 # and fails the run.
 #
 # build: the workstation that builds the bundle, no special kernel.
-build	objects	pin/g19pkg128	-
+build	objects	rebuild/g19pkg128	-
 build	layout	TestBuildSharedProductLayout	-
 build	layout-repro	rebuild_identical	-
 build	userspace	TestSharedProductManifestMatchesObjects	-
