@@ -2240,6 +2240,10 @@ static __attribute__((noinline)) void real_owner_work_sync_return(__u32 settled,
  * claimed cookie can be returned (and its slot reused) only by the holder:
  * no credit is returned twice. */
 #define SE_OR_CLAIM_HELD 5
+/* The charge no longer carries the visited cookie: returned (by the
+ * synchronous return between two reaper steps) or reused. Final for that
+ * cookie, so the reaper drops its cached visit and retry. */
+#define SE_OR_STALE 6
 #define REAL_OWNER_TASK_SYNC_STEPS 33
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -2249,7 +2253,8 @@ struct {
 } se_ol_visit_claims SEC(".maps");
 /* One TASK reap-command step under the visit claim: SE_OR_CLAIM_HELD while
  * the synchronous return holds it (the reaper treats it as final for that
- * cookie: the holder finishes it or emits TASK_DEAD again). */
+ * cookie: the holder finishes it or emits TASK_DEAD again), SE_OR_STALE when
+ * the charge no longer carries the cookie. */
 static __attribute__((noinline)) int real_owner_task_reap_claimed(__u32 slot,
 								  __u64 cookie)
 {
@@ -2268,7 +2273,7 @@ static __attribute__((noinline)) int real_owner_task_reap_claimed(__u32 slot,
 	/* The charge no longer carries this cookie: returned (or reused) after
 	 * the caller read it. Nothing of that charge is left to reap. */
 	int result = *(volatile __u64 *)&charge->cookie != cookie ?
-			     SE_OR_PENDING :
+			     SE_OR_STALE :
 			     se_or_task_visit(slot);
 	(void)__sync_val_compare_and_swap(&claim->claim, cookie, 0);
 	return result;

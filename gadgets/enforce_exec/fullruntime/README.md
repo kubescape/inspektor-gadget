@@ -413,8 +413,8 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:e4fed299fd8c694d7fe9e5f4e4370b8b51c0a0f80401d2c010a8232f8966a59e` | `sha256:595023f3884ebf37c7dbf1498ed195054c63eeac617ba58d5fb25c58b13b2a9c` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:0a0a2d054cccff5dc173d87bd4f2d53f7bd79c0ad5327e1652ee27c54126ded6` | `sha256:595023f3884ebf37c7dbf1498ed195054c63eeac617ba58d5fb25c58b13b2a9c` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:11549f49966abce9a999d7bfd068e46a2480ccb3bcd06d271cc19a6fcc800e46` | `sha256:9ab016f7e90fb15093dd19c20883c82e950c16b89d38cc0ec02770560a20628f` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:8025ecb8670009adebfff56ba51dad4bb23b6591e2904d7a644f5841c916c8f0` | `sha256:9ab016f7e90fb15093dd19c20883c82e950c16b89d38cc0ec02770560a20628f` |
 
 The reference (tag) is not part of any digest.
 
@@ -1128,10 +1128,18 @@ User-approved G025 capacity thresholds:
   as many as one reaper visit) under a per-TASK visit claim
   (`se_ol_visit_claims`): held for the whole sequence, tried once; the reap
   command takes it per step and answers `SE_OR_CLAIM_HELD` (5) while it is
-  held, which the reaper treats as final for that cookie. With the claim
-  held and the charge still carrying the settled cookie, only the holder can
-  return it, so no credit is returned twice. A sequence that did not return
-  the credit emits `TASK_DEAD` again: the reaper stays the recovery path.
+  held, which the reaper treats as final for that cookie, and `SE_OR_STALE`
+  (6) once the charge no longer carries the cookie (the synchronous return
+  finished it between two reaper steps), also final: the reaper drops its
+  cached visit and retry. With the claim held and the charge still carrying
+  the settled cookie, only the holder can return it, so no credit is
+  returned twice. A sequence that did not return the credit emits
+  `TASK_DEAD` again: the reaper stays the recovery path. It can stop in an
+  intermediate phase, so the reaper resumes a TASK from `CLEANING`,
+  `ARCHIVE_ZEROED` or `REFUND_PENDING` while the charge and meta carry the
+  cookie, and from `FREE` while the charge carries it in `RETURN_READY`
+  (also after a restart); each step re-checks the exact charge (cookie,
+  scope, incarnation) under its locks.
   The same test with it: 0 of 1709 forks refused, about 93 % of the credits
   returned in BPF and the rest by the reaper (it held the claim first), no
   pending or fault, the node not Degraded.
@@ -1156,7 +1164,8 @@ User-approved G025 capacity thresholds:
   attributed when it resumes. `SharedBindingStatus.StalledTask`,
   `StalledWork` and `StalledActive` (moved within the 60 s refusal window)
   report them apart from the container's own limit: the stall may be the
-  cause. They are not proof of a node fault either: during a stall every
+  cause. All four counts come from one read of the record; a read with more
+  stalled than refused refusals is torn and reported unknown. They are not proof of a node fault either: during a stall every
   own-limit refusal is counted stalled, also one whose share was full of
   live tasks. With the synchronous TASK return a dead task's credit rarely
   waits for the reaper, so a stalled refusal now most often means a pending
