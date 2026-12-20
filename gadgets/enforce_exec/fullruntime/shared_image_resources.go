@@ -532,21 +532,12 @@ func validateSharedImageResources(p SharedProfile, r *operators.NativeResources)
 	return usage, nil
 }
 
-// sharedProductForbiddenMaps are maps that may exist only in a diagnostic
-// twin, never in a product image, refused by name before any allowlist (the
-// opaque_ prefix rule below is the general one, and it will narrow once
-// product admission is enabled). opaque_real_publish_fault is the
-// publication fault injector of the non-recovery publisher twin
-// (SE_PRODUCT_DIAGNOSTIC_TWIN), which no start path admits; the opaque_real_fc_* maps are the twin's test-only fail-closed
-// injectors (ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_DIAGNOSTIC and
-// its _EXT_ extension: selector, counts and pending marker, extended
-// periods and counts); opaque_real_interp_stale_resume is the twin's
-// interpreter-continuation stale-resume injector
-// (ENFORCE_EXEC_POOL_OPAQUE_INTERP_STALE_RESUME_DIAGNOSTIC);
-// opaque_real_verdict_suspend_fault is the twin's verdict-event
-// suspension-fault injector (ENFORCE_EXEC_POOL_OPAQUE_VERDICT_SUSPEND_FAULT_DIAGNOSTIC, G020 H2);
-// opaque_real_fact_witness is the per-pass fact witness ring
-// (ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_WITNESS, G020).
+// sharedProductForbiddenMaps are the maps of the diagnostic builds of the
+// product source (the publication fault injector, the fail-closed and
+// stale-resume injectors, the verdict suspension fault and the per-pass fact
+// witness). The product source has none of them; an image that carries one
+// is refused by name before any allowlist (the opaque_ prefix rule below is
+// the general one, and it will narrow once product admission is enabled).
 var sharedProductForbiddenMaps = []string{
 	"opaque_real_publish_fault",
 	"opaque_real_fc_inject_selector",

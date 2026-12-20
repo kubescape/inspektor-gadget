@@ -68,17 +68,11 @@ func TestWorkSyncReturnSourcePins(t *testing.T) {
 		"claim->seen = 0;\n\tint result = se_owk_reap_step(slot, cookie);\n" +
 			"\t(void)__sync_val_compare_and_swap(&claim->claim, cookie, 0);\n\treturn result;",
 		"#define SE_OWK_CLAIM_HELD 6\n",
-		// The test-only decision witness: never in a product object, only
-		// with the synchronous return, snapshotted under the claim right
-		// before the stages (and so before stage 3's payload zero).
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_DECISION_WITNESS_DIAGNOSTIC\n#ifdef SE_PRODUCT_NO_TEST_RUN\n" +
-			"#error \"the WORK decision witness is diagnostic only\"\n#endif\n",
-		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_DECISION_WITNESS_DIAGNOSTIC) && \\\n" +
-			"\t!defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE)\n" +
-			"#error \"the WORK decision witness requires the synchronous WORK return\"\n#endif\n",
+		// The decision snapshot point sits right before the stages (and so
+		// before stage 3's payload zero) and is empty in the product.
 		"/* Before stage 3 zeroes the payload (test-only witness). */\n\tSE_WORK_DECISION_SNAPSHOT(slot, cookie);\n" +
 			"\tstruct real_owner_work_sync_ctx ctx = {",
-		"#else\n#define SE_WORK_DECISION_SNAPSHOT(slot, cookie) ((void)0)\n#endif\n",
+		"#define SE_WORK_DECISION_SNAPSHOT(slot, cookie) ((void)0)\n",
 	} {
 		if strings.Count(squashed, squashSpace(pin)) != 1 {
 			t.Errorf("synchronous WORK return pin missing or changed:\n%s", pin)
@@ -169,18 +163,11 @@ func TestWorkSyncReturnSourcePins(t *testing.T) {
 	if strings.Contains(work, "SE_OWK_REUSE_AWARE") || strings.Contains(squashed, "SE_OWK_REUSE_AWARE") {
 		t.Error("the reuse-aware reserve and reap are unconditional; no SE_OWK_REUSE_AWARE switch")
 	}
-	// Test-only WORK account fault-site witness (chain15): every site that
-	// faults a WORK account names itself; the default expands to nothing,
-	// and the witness never builds into a product object.
-	for _, pin := range []string{
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_FAULT_SITE_DIAGNOSTIC\n#ifdef SE_PRODUCT_NO_TEST_RUN\n" +
-			"#error \"the WORK fault-site witness is diagnostic only\"\n#endif\n" +
-			"#define SE_OWK_FAULT_SITE(site) (account->fault |= 1U << (site))\n" +
-			"#define SE_OWK_FAULT_SITE_CLEAN(site) (account->fault = 1U | 1U << (site))\n#endif",
-	} {
-		if !strings.Contains(squashed, squashSpace(pin)) {
-			t.Errorf("fault-site witness pin missing:\n%s", pin)
-		}
+	// WORK account fault sites (chain15): every site that faults a WORK
+	// account names itself; the product source defines no witness, so the
+	// default expands to nothing.
+	if strings.Contains(squashed, "SE_OWK_FAULT_SITE(site)") {
+		t.Error("the product source defines a WORK fault-site witness")
 	}
 	if !strings.Contains(work, squashSpace("#ifndef SE_OWK_FAULT_SITE\n#define SE_OWK_FAULT_SITE(site) \\\n\tdo {                    \\\n\t} while (0)\n#endif")) {
 		t.Error("the fault-site witness must expand to nothing by default")

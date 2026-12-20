@@ -19,7 +19,7 @@
 # is never attached and must never be disabled). The protocol command
 # se_command is disabled (TestSharedCandidateMergedMetadata*).
 name: enforce-exec-shared-candidate
-description: shared-node exec enforcement candidate (qualification only)
+description: shared-node exec enforcement
 annotations:
   enforce-exec-owner-abi: "3"
   enforce-exec-owner-development: "true"

@@ -78,7 +78,7 @@ func TestBirthParkSourcePins(t *testing.T) {
 			"\t * failed put releases it here and finishes the suspended WORK through\n" +
 			"\t * the missing-target path (-2, counted there: one class). */\n" +
 			"\tif (!result && !se_birth_park_put(&claim, (__u64)child, parent_cookie)) {\n" +
-			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_BIRTH_PARK_SPIN_DIAGNOSTIC\n\t\treal_owner_birth_park_spin();\n#endif\n\t\treturn 0;\n\t}",
+			"\t\treturn 0;\n\t}",
 		// A failed park sets -2, drops the unparked child's unstamped receipt
 		// (SE_REAL_OWNER_BIRTH_QUALIFY), then releases the claim.
 		"source releases the claim on a failed park": "int released = real_owner_child_release_claim(&claim);\n\tif (released && result == 0)\n\t\treturn -2;",
@@ -100,13 +100,6 @@ func TestBirthParkSourcePins(t *testing.T) {
 		if strings.Count(src, squashSpace(pin)) != 1 {
 			t.Errorf("birth park pin %q missing or duplicated:\n%s", name, pin)
 		}
-	}
-	// The straddle-widening spin is a diagnostic twin's only.
-	// Its only product-composition carrier is the explicit test twin
-	// (SE_PRODUCT_DIAGNOSTIC_TWIN), which product admission refuses.
-	if !strings.Contains(src, squashSpace("#if defined(SE_PRODUCT_NO_TEST_RUN) && !defined(SE_PRODUCT_DIAGNOSTIC_TWIN)\n"+
-		"#error \"the birth-park spin widens a diagnostic twin's straddle window only\"\n#endif")) {
-		t.Error("the birth-park spin must refuse a product object")
 	}
 	if n := strings.Count(src, "se_birth_park_abandon("); n != 3 {
 		t.Errorf("se_birth_park_abandon at %d sites, want the source fall-through and the two target pre-construction failures", n)

@@ -109,8 +109,7 @@ arm64)
 esac
 
 P=-DENFORCE_EXEC_POOL_OPAQUE_
-# compile-pkg.sh: the product base (no REAL_RECOVERY, PRCTL_ARM or
-# REAL_LIVE_BOOTSTRAP) and its default profile, overridden below.
+# The product base and its default profile, overridden below.
 BASE=(
 	"${P}REAL_POLICY_VERDICT_CANDIDATE=1" "${P}REAL_STAGE_BEGIN_DIAGNOSTIC=1" "${P}REAL_RULE_WINDOW_DIAGNOSTIC=1" "${P}SUCCESSFUL_BIRTH_DIAGNOSTIC=1"
 	"${P}FAILURE_SOURCE_COMPLETION_DIAGNOSTIC=1" "${P}SUCCESS_SOURCE_COMPLETION_DIAGNOSTIC=1"
@@ -121,13 +120,13 @@ BASE=(
 	-DSE_PROFILE_ACCEPTED_UIDS=8 -DSE_PROFILE_INODE_FACTS=2 -DSE_PROFILE_INODE_QUOTA=1 -DSE_PROFILE_IMAGES=2 -DSE_PROFILE_IMAGE_QUOTA=1
 	-DSE_PROFILE_SLOTS_256=4 -DSE_PROFILE_SLOTS_1024=0 -DSE_PROFILE_SLOTS_4096=0 -DSE_PROFILE_SLOTS_16384=0
 )
-# build-g19pkg.sh PKG: the product extras (source capsule, eval-WORK
-# witness, fail-closed rate, reap events, credit at exit, no TEST_RUN,
-# synchronous WORK and TASK return, 8192 exit tombstones, product publisher with the
-# image geometry, native config gate, interpreter continuation, D1 LSM-only).
+# The product extras (source capsule, eval-WORK witness, fail-closed rate,
+# reap events, credit at exit, synchronous WORK and TASK return, 8192 exit
+# tombstones, product publisher with the image geometry, native config gate,
+# interpreter continuation, D1 LSM-only).
 PKG=(
 	"${P}SOURCE_CAPSULE_CANDIDATE=1" "${P}EVAL_WORK_WITNESS_DIAGNOSTIC=1" "${P}FAIL_CLOSED_RATE_CANDIDATE=1"
-	"${P}REAP_EVENTS_CANDIDATE=1" "${P}EXIT_CREDIT_CANDIDATE=1" -DSE_PRODUCT_NO_TEST_RUN=1
+	"${P}REAP_EVENTS_CANDIDATE=1" "${P}EXIT_CREDIT_CANDIDATE=1"
 	"${P}WORK_SYNC_RETURN_CANDIDATE=1" "${P}TASK_SYNC_RETURN_CANDIDATE=1" -DSE_PROFILE_EXIT_TOMBSTONES=8192
 	"${P}PRODUCT_PUBLISHER_CANDIDATE=1" -USE_PROFILE_IMAGES -DSE_PROFILE_IMAGES=256 -USE_PROFILE_IMAGE_QUOTA -DSE_PROFILE_IMAGE_QUOTA=128
 	"${P}NATIVE_CONFIG_GATE_CANDIDATE=1" "${P}INTERP_CONTINUATION_CANDIDATE=1"

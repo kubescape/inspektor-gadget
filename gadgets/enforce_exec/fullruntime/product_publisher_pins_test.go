@@ -156,9 +156,8 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"if (!h || !se_profile_matches(config) || !receipt ||\n" +
 				"\t    h->node_cookie != config->node_cookie || !h->sequence ||\n" +
 				"\t    h->sequence == ~0ULL)\n\t\treturn 0;\n" +
-				"#ifdef ENFORCE_EXEC_SHARED_RECOVERY\n\tif (!se_rm_command_authorized(config->node_cookie))\n\t\treturn 0;\n#else\n" +
 				"\tconst __u64 *admin = SE_ADMIN_LOOKUP();\n" +
-				"\tif (!admin || *admin != config->nonce || h->nonce != config->nonce)\n\t\treturn 0;\n#endif\n" +
+				"\tif (!admin || *admin != config->nonce || h->nonce != config->nonce)\n\t\treturn 0;\n" +
 				"\t__u64 node = receipt->node_cookie, seen = receipt->sequence;\n" +
 				"\tif ((node && node != config->node_cookie) || h->sequence <= seen ||\n" +
 				"\t    __sync_val_compare_and_swap(&receipt->sequence, seen,\n\t\t\t\t\th->sequence) != seen)\n\t\treturn 0;",
@@ -223,9 +222,8 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"\t\troute->scope = 0;\n\t\troute->payload_slot = 0;\n\t\troute->phase = SE_ROUTE_FREE;\n\t}"},
 		{"revision undo keeps last-good", "return real_owner_snapshot_abort(slot, record, serial) ?\n" +
 			"\t\t       OPAQUE_REAL_CMD_INVARIANT :\n\t\t       code;"},
-		// The VM injector's three points, diagnostic only.
-		{"injector refused in the product", "#if defined(SE_PRODUCT_NO_TEST_RUN) && !defined(SE_PRODUCT_DIAGNOSTIC_TWIN)\n" +
-			"#error \"the publication fault injector is diagnostic only\"\n#endif"},
+		// The publication fault points are no fault in the product.
+		{"no publication fault in the product", "#define SE_PUBLISH_FAULT(point) 0\n"},
 		{"init role is the staged object's root role", "return p && uid && role && p->uid == uid && p->root_role == role &&\n" +
 			"\t       !p->root_epoch && p->mode == execution_class;"},
 		{"revision keeps the policy UID (L-6), the root epoch and the class", "__u64 active_uid =\n" +
@@ -303,12 +301,11 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"\t\t\t\treal_owner_binding_refused(claim.slot, 1);\n\t\t\t} else {\n" +
 			"\t\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_OPEN_PARENT);\n\t\t\t}\n\t\t}\n#endif",
 		"*mode_out = claim.execution_class;\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n\tSE_RATE_ATTEMPT(0);\n#endif",
-		// The test-only extended injectors in the pinned conditions are
-		// no fault outside ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_EXT_DIAGNOSTIC
-		// (and that flag is refused in a product object).
-		"#else\n#define SE_FC_EXEC_OPEN_PARENT_FAULT(key) 0\n#define SE_FC_EXEC_ADMISSION_FAULT(later) 0\n" +
+		// The fault points in the pinned conditions are no fault in the
+		// product.
+		"#define SE_FC_EXEC_OPEN_PARENT_FAULT(key) 0\n#define SE_FC_EXEC_ADMISSION_FAULT(later) 0\n" +
 			"#define SE_FC_BIRTH_ADMISSION_FAULT() 0\n#define SE_FC_TARGET_ADMISSION_FAULT() 0\n" +
-			"#define SE_FC_READER_BEGIN_FAULT() 0\n#endif\n",
+			"#define SE_FC_READER_BEGIN_FAULT() 0\n",
 	} {
 		if !strings.Contains(verdict, squashSpace(pin)) {
 			t.Errorf("B6 pin missing: %q", pin)
@@ -600,7 +597,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	// authenticated configuration, and publish and verify refuse on an
 	// unarmed image.
 	for _, pin := range []string{
-		"#if defined(SE_PRODUCT_NO_TEST_RUN) && \\\n\t!defined(ENFORCE_EXEC_POOL_OPAQUE_NATIVE_CONFIG_GATE_CANDIDATE)\n" +
+		"#ifndef ENFORCE_EXEC_POOL_OPAQUE_NATIVE_CONFIG_GATE_CANDIDATE\n" +
 			"#error \"the product object arms only from the authenticated node configuration (NATIVE_CONFIG_GATE)\"\n#endif",
 	} {
 		if !strings.Contains(verdict, squashSpace(pin)) {

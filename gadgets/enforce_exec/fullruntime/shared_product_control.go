@@ -179,8 +179,8 @@ func validateSharedProductCapsules(r *operators.NativeResources) error {
 
 // sharedProductWorkSync is the synchronous WORK return witness
 // (WorkSyncWitnessMap) every product object carries. G019 lead decision (b):
-// the product object requires the synchronous return (#error in the source
-// under SE_PRODUCT_NO_TEST_RUN), so its burst capacity is
+// the product object requires the synchronous return (#error in the
+// source), so its burst capacity is
 // ConcurrentBirthCapacity(W, true); the non-sync branch is test-only.
 var sharedProductWorkSync = operators.NativeMapResource{
 	Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 8, MaxEntries: workSyncCounters, Flags: unix.BPF_F_RDONLY,

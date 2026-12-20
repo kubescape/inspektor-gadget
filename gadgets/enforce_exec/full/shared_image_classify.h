@@ -65,8 +65,8 @@
  *    (fs/namespace.c 6.12:5698-5705 / 6.18:6081-6084) which sets
  *    `real_mount(mnt)->mnt_ns = MNT_NS_INTERNAL`, MNT_NS_INTERNAL =
  *    ERR_PTR(-EINVAL) = (void *)-22 (fs/mount.h; mm/shmem.c and fs/mount.h are
- *    NOT in g020-ksrc: verified live on both kernels by the memfd case of
- *    TestSharedImageClassifyAttached, not from source). struct vfsmount mnt is
+ *    NOT in g020-ksrc: verified live on both kernels with a memfd exec, not
+ *    from source). struct vfsmount mnt is
  *    a member of struct mount (fs/mount.h, in vmlinux BTF; CO-RE container_of).
  *    A user-mounted tmpfs sits in a real mnt_namespace, so it is not matched.
  */

@@ -50,8 +50,8 @@ withdraws (`fullruntime/bpf/opaque_real_owner_product_publisher.h`).
 `se_publication_arm` (the `cgroup_kn_lock_live` fexit) is
 `gadget_program_disabled` there
 (`fullruntime/bpf/opaque_real_owner_child_candidate.programs.yaml`); it is the
-commit/withdrawal producer only on the protocol path of the diagnostic twins,
-which no start admits. `se_arm_frame` is per-CPU scratch, not
+commit/withdrawal producer only on the protocol path, which no start
+admits. `se_arm_frame` is per-CPU scratch, not
 epoch authority. Shared exec
 reads `se_epoch_bank` through the kernel-owned `se_epoch_index`. `SE_ARM_BIND`
 reserves that index on an earlier barrier; commit only accepts an index that
@@ -419,8 +419,8 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:11549f49966abce9a999d7bfd068e46a2480ccb3bcd06d271cc19a6fcc800e46` | `sha256:9ab016f7e90fb15093dd19c20883c82e950c16b89d38cc0ec02770560a20628f` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:8025ecb8670009adebfff56ba51dad4bb23b6591e2904d7a644f5841c916c8f0` | `sha256:9ab016f7e90fb15093dd19c20883c82e950c16b89d38cc0ec02770560a20628f` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:ece5e835a93ca31924e1bbaeaa4f49cdf3d2fc58476b6ed907b523bd4a85e1db` | `sha256:b850cc9f95c9fe3d3d006bc14b848065dd8349afaed9b21c9ae58f674361921b` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:9fcdb506f1db228bf18af0e6b90f323202bed6f893106cce668d0fb4ce961f3d` | `sha256:b850cc9f95c9fe3d3d006bc14b848065dd8349afaed9b21c9ae58f674361921b` |
 
 The reference (tag) is not part of any digest.
 
@@ -1217,12 +1217,9 @@ User-approved G025 capacity thresholds:
     that every changed object equals the old source built with
     `-DSE_OWK_REUSE_AWARE=1` (all non-debug sections and the canonical BTF
     graph).
-  - Fault-site witness (`ENFORCE_EXEC_POOL_OPAQUE_WORK_FAULT_SITE_DIAGNOSTIC`,
-    test only; `#error` with `SE_PRODUCT_NO_TEST_RUN`): each of the nine
-    account-fault sites ORs its own bit (1..9) into the account's fault word,
-    so the attached test's `faulted (fault word …)` names the site. It adds
-    no map; `g19dec2fs128` omits the WORK high-water witness to stay within
-    the 512-byte stack.
+  - Fault sites: each of the nine account-fault sites has a
+    `SE_OWK_FAULT_SITE` hook (`full/shared_pool_opaque_work_candidate.h`)
+    that expands to nothing in the product object.
 - **Exec capsule store in task local storage** (G019 M4, user decision
   (ii); every object with the source capsule). The capsule that freezes an
   exec's original class (`full/shared_exec_capsule.h`) and its entry marker
@@ -2297,37 +2294,25 @@ link).
   `startLiveCandidate` borrows it and runs the product reaper (`NewReaper`)
   over it with BPF_PROG_TEST_RUN. Every other syscall program stays
   disabled.
-* **Product object and diagnostic twins (G019 section 8).** The same
-  source builds both. Their enabled set is identical (the 16 links and the
-  one command above); they differ in what is compiled in:
-
-  | | Product object | Diagnostic twin (M3) |
-  |---|---|---|
-  | Build | no `REAL_RECOVERY`, `PRCTL_ARM`, `REAL_LIVE_BOOTSTRAP`; `REAP_EVENTS`, `EXIT_CREDIT`, `-DSE_PRODUCT_NO_TEST_RUN=1` | recovery, live bootstrap (route migration, reload), `REAP_EVENTS`, `EXIT_CREDIT`, `-DSE_PRODUCT_NO_POOL_REAPER=1` |
-  | TC (SchedCLS) programs | none | bootstrap, seed, reap, recovery (`se_rm_*`, `se_command`) and TEST_RUN probes: loaded, all disabled |
-  | `se_rm_*` programs and maps | not compiled | TC, disabled |
-  | Pool reaper (`se_pool_reaper_*`, `se_pool_reap_*`) | not compiled | not compiled |
-  | `se_command` | protocol-only `syscall` (`full/shared_control.h`), disabled | TC, disabled |
-  | `se_publication_arm` | `fexit/cgroup_kn_lock_live`, disabled | `lsm/task_prctl`, disabled |
-  | TEST_RUN probes (`terminal_race_complete`, `work_completion_probe`, `work_retry_probe`) and their gate/selector maps | not compiled (`SE_PRODUCT_NO_TEST_RUN`) | TC, disabled |
-  | Terminal-race rendezvous (`opaque_real_terminal_race_witness`, the bounded `bpf_ktime` spin in every WORK completion) | not compiled (`SE_TERMINAL_RACE_RENDEZVOUS` needs `!SE_PRODUCT_NO_TEST_RUN`); only the retain tail-call target stays | compiled |
-  | Synchronous WORK return (`ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE`: `se_owk_visit_claims`, `opaque_real_work_sync`) | compiled | the burst twins (`g19dec2sync128`, `g19pkgm3sync128`) only; the recovery/OFF identity objects stay without it |
-  | Reaper | product reaper: `opaque_real_reap` + `opaque_real_reap_events` (the visit helpers are built for `REAP_EVENTS` without recovery) | the same |
-  | Metadata | `candidate/gadget.yaml` + `bpf/…programs.yaml` | not packaged: no start admits it |
-
-  `SE_PRODUCT_NO_TEST_RUN` refuses to compile with recovery, PRCTL_ARM,
-  live bootstrap, the abort injector, the deferred storage witness, the
-  pending-receipt diagnostic or the fail-closed injectors, and without the
-  reap events; reap events without recovery are refused outside the
-  product object, and without credit at exit (its `held-stuck` witness is
-  the only counter of a death lease left held on a DEAD charge, which the
-  reaper otherwise sees as PENDING forever). Reap-event profiles without
-  credit at exit (the `off` objects) are recovery builds for qualification
-  only, never a product. `TestOpaqueRealVerdictCandidateCompileGuards` pins those
-  guards and classifies every TC entrypoint of the source;
-  `IG_ENFORCE_EXEC_PRODUCT_OBJECTS` runs `TestCandidateAttachSetObjects`
-  and `TestSharedCandidateMergedMetadataObjects` on product objects (no
-  SchedCLS program, no `se_rm_*`, no `se_pool_reap*`). The product object
+* **Product object (G019 section 8).** `bpf/build-product.sh` is the only
+  build of the source: no TC (SchedCLS) program, no `se_rm_*` program or
+  map, no pool reaper (`se_pool_reaper_*`, `se_pool_reap_*`), no TEST_RUN
+  probe and no terminal-race rendezvous; only the TERMINAL_RACE retain
+  tail-call target stays. `se_command` is the protocol-only `syscall`
+  (`full/shared_control.h`), disabled; `se_publication_arm` is the
+  `fexit/cgroup_kn_lock_live`, disabled. The reaper is the product reaper:
+  `opaque_real_reap` + `opaque_real_reap_events`. The source refuses to
+  compile without the reap events, without credit at exit (its `held-stuck`
+  witness is the only counter of a death lease left held on a DEAD charge,
+  which the reaper otherwise sees as PENDING forever), without the
+  synchronous WORK return or without the native config gate.
+  `TestOpaqueRealVerdictCandidateCompileGuards` pins those guards and
+  classifies every TC entrypoint of the source;
+  `TestProductSourceHasNoDiagnosticTwins` keeps the switches of the removed
+  diagnostic builds out of it. `IG_ENFORCE_EXEC_PRODUCT_OBJECTS` runs
+  `TestCandidateAttachSetObjects` and
+  `TestSharedCandidateMergedMetadataObjects` on product objects (no SchedCLS
+  program, no `se_rm_*`, no `se_pool_reap*`). The product object
   needs syscall programs that take spin locks (`opaque_real_reap`), so it
   needs kernel ≥ 5.14; stock Rocky 4.18 is not supported by it.
 * **Transactional attach.** Every collection admitted by a native resource

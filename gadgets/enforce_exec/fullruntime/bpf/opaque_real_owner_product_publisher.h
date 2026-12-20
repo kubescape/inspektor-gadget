@@ -1,8 +1,7 @@
 /* Copyright 2026 The Inspektor Gadget authors
  * SPDX-License-Identifier: Apache-2.0 */
 /* G019 M4 product publisher (ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE,
- * product and product-source twins only; scratchpad g019-m4-design.md
- * sections 2-4 and 13). Included once, at the end of
+ * scratchpad g019-m4-design.md sections 2-4 and 13). Included once, at the end of
  * opaque_real_owner_child_candidate.bpf.c, after every primitive it uses.
  *
  * Authority (B2): the product commands are SEC("syscall") programs run by the
@@ -11,10 +10,7 @@
  * protocol se_command (shared_control.h) minus its protocol command fields:
  *   - se_configuration[0] matches the compiled profile (se_profile_matches);
  *   - the calling thread's se_admin task storage equals the configured nonce
- *     and the request carries that nonce (the product); in a recovered-
- *     control test twin (ENFORCE_EXEC_SHARED_RECOVERY, no se_admin) the
- *     committed live physical admin authorizes instead, exactly as the
- *     protocol se_command does there;
+ *     and the request carries that nonce;
  *   - the request's node cookie equals the configured one;
  *   - the request's sequence is nonzero, not ~0, and strictly above the last
  *     one this node consumed in opaque_real_cmd_receipt.
@@ -91,8 +87,6 @@ struct {
 /* 1: authenticated and the sequence consumed; 0: refused, nothing changed.
  * The compare-and-swap makes the consumption exact even if a second thread
  * ever passed the se_admin check: one sequence is consumed once. */
-/* Its own frame: the recovered twin's authority copies its configuration
- * to the stack, which must not add to a command's deepest chain. */
 static __attribute__((noinline)) int
 real_owner_cmd_authenticate(const struct opaque_real_cmd_header *h)
 {
@@ -104,14 +98,9 @@ real_owner_cmd_authenticate(const struct opaque_real_cmd_header *h)
 	    h->node_cookie != config->node_cookie || !h->sequence ||
 	    h->sequence == ~0ULL)
 		return 0;
-#ifdef ENFORCE_EXEC_SHARED_RECOVERY
-	if (!se_rm_command_authorized(config->node_cookie))
-		return 0;
-#else
 	const __u64 *admin = SE_ADMIN_LOOKUP();
 	if (!admin || *admin != config->nonce || h->nonce != config->nonce)
 		return 0;
-#endif
 	__u64 node = receipt->node_cookie, seen = receipt->sequence;
 	if ((node && node != config->node_cookie) || h->sequence <= seen ||
 	    __sync_val_compare_and_swap(&receipt->sequence, seen,
@@ -272,36 +261,10 @@ struct {
 	__type(value, struct opaque_real_adopted_value);
 } opaque_real_adopted SEC(".maps");
 
-/* Test-only publication fault injector (twins, never the product): the
- * agent's VM tests select one fault point; the publication then takes its
- * real undo path from there. 1: after pin and seal; 2: after the epoch
- * index bind; 3: after the cgroup locator insert, before the commit. */
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_PUBLISH_FAULT_DIAGNOSTIC
-/* Never in a product object. The one exception is the explicit test twin
- * (SE_PRODUCT_DIAGNOSTIC_TWIN): product composition, se_admin authority,
- * plus this injector, so the product admin control runs the VM undo-path
- * tests; the product admission refuses its injector map. */
-#if defined(SE_PRODUCT_NO_TEST_RUN) && !defined(SE_PRODUCT_DIAGNOSTIC_TWIN)
-#error "the publication fault injector is diagnostic only"
-#endif
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, __u32);
-} opaque_real_publish_fault SEC(".maps");
-static __always_inline int real_owner_publish_fault(__u32 point)
-{
-	__u32 zero = 0;
-	const __u32 *armed =
-		bpf_map_lookup_elem(&opaque_real_publish_fault, &zero);
-	return armed && *armed == point;
-}
-#define SE_PUBLISH_FAULT(point) real_owner_publish_fault(point)
-#else
+/* Publication fault points (always 0 in the product): 1: after pin and seal;
+ * 2: after the epoch index bind; 3: after the cgroup locator insert, before
+ * the commit. */
 #define SE_PUBLISH_FAULT(point) 0
-#endif
 
 /* B4: opaque_real_route_publish (design 3.2). A product snapshot has exactly
  * one policy object and one policy UID (one ticket, metadata count 1).
