@@ -15,14 +15,8 @@ package fullruntime
 // map and program name sets of the shared product object, generated from
 // the product objects of every architecture (the name sets are identical
 // across architectures) with sha256:
-//   - amd64 abf38d19099289ba8c05f55d703b9d5bd2f606bc97d807250eeae9464dcb3f9a
-//   - amd64 b30a265e78183b06d677a05fe6cad74e73c0731ebf1452b8037256614d8e2473
-//   - amd64 c1978b5a9dcc1bb9532cc543115c7c1ab34946ca9c90720010d1b405e9b8949f
-//   - amd64 e47f7e3bc1656027396470b855b7e10ceb176f9ccb7d481e1d08459ef1cbac73
-//   - arm64 71769dbe36f3f2f4161332773941a6ea08f4a37dcbafe6f6361f1dbb8ea7ce79
-//   - arm64 b955d15b7711e1e2552de0101da82d6c620d7e0c589c8e7405fc6a87298ce4ab
-//   - arm64 cddeb789e98e2c4e8af59280b15a5c0c6668a9914a1ff6cbc292bab95cd4c98f
-//   - arm64 d7a59e6e637a7864a9626218f50ff384b2f857054ad8f817090abe84e57cdc1d
+//   - amd64 f3ca0ac19af50d56c6b8bc00a04e6514a0815db5400f3876e86d5621f3d301bd
+//   - arm64 57bac6d7f64e061724a67bc001c3359fcf2aba853fd08790306863586f821acf
 //
 // Product admission refuses any other name set (validateSharedProductManifest).
 var sharedProductManifestMaps = []string{
@@ -69,6 +63,7 @@ var sharedProductManifestMaps = []string{
 	"opaque_real_prepare_strict",
 	"opaque_real_reap_event_drops",
 	"opaque_real_reap_events",
+	"opaque_real_reaper_beat",
 	"opaque_real_rule_audit",
 	"opaque_real_rule_strict",
 	"opaque_real_stage_audit",
@@ -77,6 +72,7 @@ var sharedProductManifestMaps = []string{
 	"opaque_real_verdict_counters",
 	"opaque_real_verdict_events",
 	"opaque_real_work_sync",
+	"real_owner_fsmount_marks",
 	"real_owner_ns_faults",
 	"real_owner_ns_stashes",
 	"root_barrier_counters",
@@ -109,6 +105,7 @@ var sharedProductManifestMaps = []string{
 	"se_image_witness",
 	"se_k3_routes",
 	"se_objects",
+	"se_ol_visit_claims",
 	"se_opaque_accounts",
 	"se_opaque_archive",
 	"se_opaque_charges",
@@ -179,6 +176,7 @@ var sharedProductManifestPrograms = []string{
 	"real_owner_capsule_begin",
 	"real_owner_capsule_free",
 	"real_owner_capsule_terminal",
+	"real_owner_fsmount_settle",
 	"real_owner_ns_file",
 	"se_command",
 	"se_publication_arm",

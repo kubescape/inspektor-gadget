@@ -25,6 +25,8 @@
 #   em_file_mprotect (file_mprotect). They are attached too. And the K3
 #   setns target stash (product objects): real_owner_ns_file
 #   (fexit/proc_ns_file), attached before the barrier (nativeattach.Rank).
+#   Optional, where the kernel has its hook (sharedCandidateOptionalSet):
+#   real_owner_fsmount_settle (fentry/mount_too_revealing).
 # A new trampoline program fails that test until it is either listed here or
 # deliberately added to the pinned attach set.
 #

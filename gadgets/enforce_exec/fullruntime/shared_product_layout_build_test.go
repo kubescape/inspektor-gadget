@@ -37,10 +37,9 @@ import (
 // local/shared-product:pkg<N> (one CO-RE object per profile for every
 // kernel).
 //
-//   IG_ENFORCE_EXEC_PRODUCT_OBJECTS  the 4 objects build-product.sh writes
-//                                    for the running architecture,
-//                                    g19pkg<N>.bpf.o, comma or white-space
-//                                    separated
+//   IG_ENFORCE_EXEC_PRODUCT_OBJECTS  the product object build-product.sh
+//                                    writes for the running architecture,
+//                                    g19pkg128.bpf.o
 //   IG_SHARED_PRODUCT_NEG_OBJECTS    optional: objects that are NOT product
 //                                    objects (a twin, another build of a
 //                                    product object), each imaged as
@@ -55,7 +54,7 @@ import (
 // every image's program layer must equal the product object of its profile.
 // Without the env vars the test fails: it is only run on purpose.
 
-var sharedProductObjectName = regexp.MustCompile(`^g19pkg(64|128|256|512)\.bpf\.o$`)
+var sharedProductObjectName = regexp.MustCompile(`^g19pkg(128)\.bpf\.o$`)
 
 // sharedProductLayoutImage is one row of images.tsv.
 type sharedProductLayoutImage struct {
@@ -246,14 +245,14 @@ func TestBuildSharedProductLayout(t *testing.T) {
 	out := os.Getenv("IG_SHARED_PRODUCT_LAYOUT_OUT")
 	list := strings.FieldsFunc(os.Getenv("IG_ENFORCE_EXEC_PRODUCT_OBJECTS"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 	if out == "" || len(list) == 0 {
-		t.Fatal("set IG_SHARED_PRODUCT_LAYOUT_OUT and IG_ENFORCE_EXEC_PRODUCT_OBJECTS (the 4 build-product.sh objects); this builder never skips")
+		t.Fatal("set IG_SHARED_PRODUCT_LAYOUT_OUT and IG_ENFORCE_EXEC_PRODUCT_OBJECTS (the g19pkg128.bpf.o that build-product.sh writes for this architecture); this builder never skips")
 	}
 	// One object, and one image, per profile.
 	objects := map[string]string{}
 	for _, path := range list {
 		m := sharedProductObjectName.FindStringSubmatch(filepath.Base(path))
 		if m == nil {
-			t.Fatalf("%s: want g19pkg<64|128|256|512>.bpf.o", path)
+			t.Fatalf("%s: want g19pkg128.bpf.o, the only product profile", path)
 		}
 		if _, dup := objects[m[1]]; dup {
 			t.Fatalf("%s: a second object for profile %s", path, m[1])

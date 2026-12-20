@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package containercollection
+package containerdef
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -144,6 +145,29 @@ type ContainerSelector struct {
 	K8s     K8sSelector
 	Runtime RuntimeSelector
 	Ecs     EcsSelector
+}
+
+// GetOwnerReference returns the owner reference information of the
+// container. Currently it's added to the seccomp profile as annotations
+// to help users to identify the workflow of the profile. We "lazily
+// enrich" this information because this operation is expensive and this
+// information is only needed in some cases.
+//
+// The lookup itself talks to the Kubernetes API, so it lives in
+// pkg/container-collection, which registers it when it is linked in. A binary
+// that only imports the container types gets the cached owner reference or an
+// error.
+func (c *Container) GetOwnerReference(kubeconfigPath string) (*metav1.OwnerReference, error) {
+	if c.K8s.ownerReference != nil {
+		return c.K8s.ownerReference, nil
+	}
+	if ownerReferenceLookup == nil {
+		return nil, errors.New("owner reference lookup unavailable: pkg/container-collection is not linked in")
+	}
+	if err := ownerReferenceLookup(c, kubeconfigPath); err != nil {
+		return nil, err
+	}
+	return c.K8s.ownerReference, nil
 }
 
 func GetColumns() *columns.Columns[Container] {

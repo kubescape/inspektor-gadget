@@ -13,7 +13,7 @@
 #   host.sh all    <run-dir> <ssh-target>   build, remote, judge
 #
 #   PRODUCT_LOAD_PROFILES   profiles of the per-profile steps (common.sh;
-#                           default all four, must include 128)
+#                           default and only profile: 128)
 #   PRODUCT_LOAD_PARTIAL=1  allow a narrowed judge: a profile subset or
 #                           PRODUCT_LOAD_JUDGE_GROUPS. Without it, judge requires
 #                           every group and profile (exactly PRODUCT_LOAD_FULL_ROWS rows).
@@ -45,7 +45,7 @@ declare -A BPFTOOL_SHA256S=(
 )
 FULL_GROUPS=build,kernel
 # The full run's row count (expected.tsv with every group and profile).
-PRODUCT_LOAD_FULL_ROWS=77
+PRODUCT_LOAD_FULL_ROWS=35
 
 die() { echo "host.sh: $*" >&2; exit 2; }
 log() { echo "[host.sh $(date -u +%T)] $*"; }
@@ -178,7 +178,7 @@ cmd_build() {
 	fi
 }
 
-# full_selection: is this the full run (every group, all 4 profiles)?
+# full_selection: is this the full run (every group, every profile)?
 full_selection() {
 	[[ ${PRODUCT_LOAD_JUDGE_GROUPS:-$FULL_GROUPS} == "$FULL_GROUPS" && $PRODUCT_LOAD_PROFILES == "$PRODUCT_LOAD_ALL_PROFILES" ]]
 }

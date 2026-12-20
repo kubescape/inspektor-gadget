@@ -158,6 +158,59 @@ type SharedBindingStatus struct {
 	// never a Fault.
 	RootMismatches uint64
 	RootAnchored   bool
+	// RefusedTask and RefusedWork are this binding's own-limit QUOTA
+	// refusals (a full TASK share, a full WORK share) since the container
+	// took the slot; they name the container at its own limit for the
+	// node-agent status. RefusalsKnown is false when the anchor for this
+	// scope is not readable, or its one read shows more stalled than refused
+	// refusals (torn), so the counts are unknown, never zero. They
+	// restart per container, so a reader compares only samples with the
+	// same ScopeCookie; a reset is not a move backwards.
+	RefusedTask, RefusedWork uint64
+	RefusalsKnown            bool
+	// StalledTask and StalledWork are the part of RefusedTask/RefusedWork
+	// that BPF counted while the node reaper was stalled: it had not beaten
+	// for 200 ms (ReaperHeartbeatMap), so credits only it returns were held.
+	// Judged by BPF at each refusal, so a stall of the whole node agent is
+	// still attributed when it resumes. The stall may be the cause, or the
+	// share may be full of live tasks: such a refusal is never proof of the
+	// container's own limit, nor of a node fault. Known with RefusalsKnown.
+	StalledTask, StalledWork uint64
+	// RefusedTaskActive and RefusedWorkActive are true when RefusedTask /
+	// RefusedWork moved within the refusal window (sharedRefusalWindow, 60s):
+	// the container is at its TASK / WORK own-limit now. The node-agent status
+	// reports ExecTaskLimit / ExecWorkLimit while active (Strict stays Ready
+	// with that Degraded reason, Audit is Ready False with the same reason) and
+	// clears it 60s after the last refusal. Set only when RefusalsKnown; when
+	// RefusalsKnown is false the counts are unavailable, so neither active nor
+	// cleared is asserted. A report only, never a Fault.
+	RefusedTaskActive, RefusedWorkActive bool
+	// StalledActive is true when StalledTask + StalledWork moved within the
+	// same refusal window: this container was refused while the node reaper
+	// was stalled, so the stall may be the cause. It is set with
+	// RefusedTaskActive or RefusedWorkActive, which then do not prove the
+	// container's own limit. Set only when RefusalsKnown.
+	StalledActive bool
+	// TaskUsed/WorkUsed and TaskLimit/WorkLimit back the limit text ("128 of
+	// 128"); TaskLimit/WorkLimit are the profile's PerBinding.Tasks/.Scratch.
+	// Unreaped is this binding's exited-but-unreaped TASK charges (the
+	// opaque_real_exit_accounts gauge), meaningful only when the TASK share is
+	// full. All three are 0 when their source could not be read.
+	TaskUsed, WorkUsed   uint64
+	TaskLimit, WorkLimit uint64
+	Unreaped             uint64
+	// LeakState is the publisher's periodic account leak check of this binding
+	// (SharedLeakState): SharedLeakNotDue when no check was due (no recent
+	// refusal, or the account faulted and that fault shows elsewhere as reaper
+	// quarantine / NotReady), SharedLeakChecked when a check completed
+	// (SuspectedLeaks is then its count of TASK/WORK charges with no live owner,
+	// agreed over three equal polls), or SharedLeakUnreadable when a due check
+	// could not read an account or walk the cgroup subtree. The node-agent
+	// status reports ExecSlotLeak (NotReady for the policy, Strict and Audit)
+	// when SuspectedLeaks>0, and the same reason with "could not be checked"
+	// when SharedLeakUnreadable. A report only, never a Fault.
+	LeakState      SharedLeakState
+	SuspectedLeaks uint64
 	// MigrationOutUnenforced labels the accepted G019 residual (gap 5, user
 	// decisions D1/U3; design section 10) on every published Strict route:
 	// a TASK-carrying task moved out of this cgroup into an unrouted one is
@@ -730,6 +783,24 @@ func (s *BindingSession) Inspect() SharedBindingStatus {
 		}
 		if r, ok := publisher.(sharedRootMismatchReporter); ok && route.published {
 			status.RootMismatches, status.RootAnchored = r.rootMismatches(status.RouteSlot, route.state.Scope)
+			// One read for all four counts: stall counts that cannot be read
+			// make the refusal counts unknown too, never "no stall".
+			counts, known := r.bindingCounts(status.RouteSlot, route.state.Scope)
+			status.RefusedTask, status.RefusedWork = counts.RefusedTask, counts.RefusedWork
+			status.StalledTask, status.StalledWork = counts.StalledTask, counts.StalledWork
+			status.RefusalsKnown = known
+		}
+		if r, ok := publisher.(sharedLeakReporter); ok && route.published {
+			if rep, reported := r.leakReport(status.RouteSlot, route.state.Scope); reported {
+				// The active flags are set only with counts known now.
+				if status.RefusalsKnown {
+					status.RefusedTaskActive, status.RefusedWorkActive = rep.refusedTaskActive, rep.refusedWorkActive
+					status.StalledActive = rep.stalledActive
+				}
+				status.TaskUsed, status.WorkUsed, status.Unreaped = rep.taskUsed, rep.workUsed, rep.unreaped
+				status.TaskLimit, status.WorkLimit = n.config.Profile.PerBinding.Tasks, n.config.Profile.PerBinding.Scratch
+				status.LeakState, status.SuspectedLeaks = rep.state, rep.suspected
+			}
 		}
 	}
 	return status

@@ -28,6 +28,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/inspektor-gadget/inspektor-gadget/pkg/container-collection/internal/containerdef"
 	eventtypes "github.com/inspektor-gadget/inspektor-gadget/pkg/types"
 )
 
@@ -137,7 +138,7 @@ func (cc *ContainerCollection) Initialize(options ...ContainerCollectionOption) 
 	// See the field's doc comment in containers.go for why getting this wrong
 	// is a safety issue, not just a missed optimisation.
 	for _, container := range cc.initialContainers {
-		container.settledAtDiscovery = true
+		containerdef.MarkSettledAtDiscovery(container)
 		cc.AddContainer(container)
 	}
 	cc.initialContainers = nil
@@ -199,9 +200,9 @@ func (cc *ContainerCollection) removeContainer(id string, container *Container) 
 		if cc.closed {
 			// Close already drained the cache; do not leave this container in
 			// a cache whose cleanup goroutine has stopped.
-			container.close()
+			containerdef.Close(container)
 		} else {
-			container.deletionTimestamp = time.Now()
+			containerdef.SetDeletionTimestamp(container, time.Now())
 			cc.cachedContainers.Store(id, container)
 		}
 	}
@@ -253,7 +254,7 @@ func (cc *ContainerCollection) removeContainer(id string, container *Container) 
 func (cc *ContainerCollection) AddContainer(container *Container) {
 	if err := eventtypes.ValidateContainerID(container.Runtime.ContainerID); err != nil {
 		log.Warnf("container collection: ignoring container with invalid ID: %s", err)
-		container.close()
+		containerdef.Close(container)
 		return
 	}
 
@@ -261,7 +262,7 @@ func (cc *ContainerCollection) AddContainer(container *Container) {
 		ok := enricher(container)
 		// Enrichers can decide to drop a container
 		if !ok {
-			container.close()
+			containerdef.Close(container)
 			return
 		}
 	}
@@ -269,7 +270,7 @@ func (cc *ContainerCollection) AddContainer(container *Container) {
 	cc.mu.Lock()
 	if cc.closed {
 		cc.mu.Unlock()
-		container.close()
+		containerdef.Close(container)
 		return
 	}
 	existing, loaded := cc.containers.LoadOrStore(container.Runtime.ContainerID, container)
@@ -278,9 +279,9 @@ func (cc *ContainerCollection) AddContainer(container *Container) {
 		// Another discovery source already added this container ID; this one
 		// is discarded. Release the ns fds the WithTracerCollection enricher
 		// may have opened on it above, or they leak for the container's
-		// lifetime -- container.close() on the WINNING container (closed via
+		// lifetime -- containerdef.Close(container) on the WINNING container (closed via
 		// RemoveContainer) never touches this one.
-		container.close()
+		containerdef.Close(container)
 		if container.OciConfig != "" && existing.(*Container).OciConfig == "" {
 			// Surfaced at Warn rather than silently dropped: a discarded
 			// duplicate that carried OCI config data the stored container
@@ -634,7 +635,7 @@ func (cc *ContainerCollection) Close() {
 	cc.containers.Range(func(key, value interface{}) bool {
 		c := value.(*Container)
 		if !removing[c] {
-			c.close()
+			containerdef.Close(c)
 			cc.containers.Delete(key)
 		}
 		return true

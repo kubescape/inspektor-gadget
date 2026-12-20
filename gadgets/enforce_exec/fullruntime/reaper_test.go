@@ -20,11 +20,14 @@ import (
 
 type fakeReapCharge struct {
 	cookie, metaCookie uint64
-	phase              uint32
+	phase, state       uint32
 	// pending is how many reap calls still answer "not yet".
 	pending int
 	// code overrides the reap result when nonzero.
 	code uint32
+	// vanish returns the charge elsewhere (the synchronous return) when
+	// pending runs out, so the next reap finds another cookie.
+	vanish bool
 }
 
 type fakeReapBackend struct {
@@ -93,34 +96,41 @@ func (f *fakeReapBackend) reap(kind ReapKind, slot uint32, cookie uint64) (uint3
 		notYet, returned = 3, reapTaskReturned // TASK PENDING, RETURNED
 	}
 	switch {
-	case c == nil || c.cookie != cookie || !reapTerminal(kind, c.phase):
+	case kind == ReapTask && (c == nil || c.cookie != cookie):
+		return reapTaskStale, nil // SE_OR_STALE, as real_owner_task_reap_claimed
+	case c == nil || c.cookie != cookie || !reapResumable(kind, c.phase, c.cookie, c.metaCookie, c.state):
 		return notYet, nil
 	case c.code != 0:
 		return c.code, nil
 	case c.pending > 0:
 		c.pending--
+		if c.pending == 0 && c.vanish {
+			delete(f.charges, key)
+		}
 		return notYet, nil
 	}
 	delete(f.charges, key)
 	return returned, nil
 }
 
-func (f *fakeReapBackend) charge(kind ReapKind, slot uint32) (uint64, uint32, uint64, error) {
+func (f *fakeReapBackend) charge(kind ReapKind, slot uint32) (uint64, uint32, uint64, uint32, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.chargeErr != nil {
-		return 0, 0, 0, f.chargeErr
+		return 0, 0, 0, 0, f.chargeErr
 	}
 	c := f.charges[reapKey{kind, slot}]
 	if c == nil {
-		return 0, 0, 0, nil
+		return 0, 0, 0, 0, nil
 	}
-	return c.cookie, c.phase, c.metaCookie, nil
+	return c.cookie, c.phase, c.metaCookie, c.state, nil
 }
 
 func (f *fakeReapBackend) slots(ReapKind) uint32 { return 8 }
 
 func (f *fakeReapBackend) drops() (uint64, error) { return f.dropped, nil }
+
+func (f *fakeReapBackend) beat(time.Duration) error { return nil }
 
 func (f *fakeReapBackend) close() error {
 	f.once.Do(func() { close(f.closed) })
@@ -308,6 +318,142 @@ func TestReaperResumesIntermediateWorkPhases(t *testing.T) {
 	}
 }
 
+// TestReaperResumesIntermediateTaskPhases: a TASK left in the reap
+// sequence's own intermediate phases (the synchronous TASK return stopped
+// after a stage answered "not yet", a reaper restart) is resumed from that
+// exact state, by its recovery wakeup with no cached start and by the sweep:
+// CLEANING, ARCHIVE_ZEROED and REFUND_PENDING while the charge and meta carry
+// the cookie, and FREE while the charge is RETURN_READY. A meta of another
+// lifetime, a FREE meta over a charge not RETURN_READY, or a live phase is
+// never visited.
+func TestReaperResumesIntermediateTaskPhases(t *testing.T) {
+	f := newFakeReapBackend()
+	r := newReaper(f, ReaperConfig{Sweep: time.Hour})
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitReaper(t, "first sweep", func() bool { s, _ := r.Stats(); return s.Sweeps == 1 })
+	// The recovery wakeup of a synchronous return that stopped after the
+	// payload zeroing answered "not yet".
+	f.set(ReapTask, 1, fakeReapCharge{cookie: 41, metaCookie: 41, phase: ReapTaskPhaseArchiveZeroed})
+	f.events <- reapEvent{cookie: 41, slot: 1, kind: ReapEventTaskDead}
+	waitReaper(t, "event reap", func() bool { s, _ := r.Stats(); return s.EventReaps == 1 })
+	cancel()
+	if err := r.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	f = newFakeReapBackend()
+	f.set(ReapTask, 1, fakeReapCharge{cookie: 51, metaCookie: 51, phase: ReapTaskPhaseCleaning})
+	f.set(ReapTask, 2, fakeReapCharge{cookie: 52, metaCookie: 52, phase: ReapTaskPhaseArchiveZeroed})
+	f.set(ReapTask, 3, fakeReapCharge{cookie: 53, metaCookie: 53, phase: ReapTaskPhaseRefundPending})
+	f.set(ReapTask, 4, fakeReapCharge{cookie: 54, phase: ReapTaskPhaseFree, state: reapTaskChargeReturnReady})
+	f.set(ReapTask, 5, fakeReapCharge{cookie: 55, metaCookie: 99, phase: ReapTaskPhaseArchiveZeroed})
+	f.set(ReapTask, 6, fakeReapCharge{cookie: 56, phase: ReapTaskPhaseFree, state: 2}) // SE_OC_OWNED
+	f.set(ReapTask, 7, fakeReapCharge{cookie: 57, metaCookie: 99, phase: ReapTaskPhaseFree, state: reapTaskChargeReturnReady})
+	f.set(ReapTask, 0, fakeReapCharge{cookie: 50, metaCookie: 50, phase: 1}) // SE_OL_LIVE
+	r = newReaper(f, ReaperConfig{Sweep: time.Hour})
+	ctx, cancel = context.WithCancel(context.Background())
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitReaper(t, "first sweep", func() bool { s, _ := r.Stats(); return s.Sweeps == 1 })
+	cancel()
+	if err := r.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := r.Stats(); s.SweepReaps != 4 || s.Tasks != 4 || s.Faulted != 0 {
+		t.Fatalf("stats %s, want the 4 intermediate TASKs resumed", s)
+	}
+	for _, slot := range []uint32{0, 5, 6, 7} {
+		if n := f.reapCalls(ReapTask, slot); n != 0 {
+			t.Fatalf("TASK slot %d visited %d times, want never", slot, n)
+		}
+	}
+}
+
+// TestReaperTaskStaleEndsVisit: the synchronous TASK return returns the
+// charge between two steps of a started reaper visit. The next step answers
+// STALE: the visit ends there (counted Settled, cached start and retry
+// dropped), with no further command, no expiry and no fault.
+func TestReaperTaskStaleEndsVisit(t *testing.T) {
+	f := newFakeReapBackend()
+	r := newReaper(f, ReaperConfig{Sweep: time.Hour})
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitReaper(t, "first sweep", func() bool { s, _ := r.Stats(); return s.Sweeps == 1 })
+	f.set(ReapTask, 1, fakeReapCharge{cookie: 61, metaCookie: 61, phase: ReapTaskPhaseDead, pending: 1, vanish: true})
+	f.events <- reapEvent{cookie: 61, slot: 1, kind: ReapEventTaskDead}
+	waitReaper(t, "stale", func() bool { s, _ := r.Stats(); return s.Settled == 1 })
+	// Longer than the whole retry budget, so any leftover retry would show.
+	time.Sleep(3 * reapRetryLimit * reapRetryEvery)
+	cancel()
+	if err := r.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	s, degraded := r.Stats()
+	if s.Faulted != 0 || s.Expired != 0 || s.Retries != 1 || s.ClaimHeld != 0 || degraded != nil {
+		t.Fatalf("stats %s degraded %v, want one retry, Settled, no expiry or fault", s, degraded)
+	}
+	if n := f.reapCalls(ReapTask, 1); n != 2 {
+		t.Fatalf("TASK slot 1 reaped %d times, want 2 (not yet, then stale)", n)
+	}
+	r.mu.Lock()
+	_, started := r.started[reapKey{ReapTask, 1}]
+	r.mu.Unlock()
+	if started {
+		t.Fatal("the stale visit kept its cached start")
+	}
+}
+
+// TestReaperStaleWakeupKeepsNewerRetry: a late wakeup for an old cookie of a
+// slot (31) must not touch the pending retry of the cookie the slot carries
+// now (32). The old wakeup is final for 31: it is neither retried nor allowed
+// to replace or drop 32's retry, which goes on until 32 is reaped.
+func TestReaperStaleWakeupKeepsNewerRetry(t *testing.T) {
+	for _, kind := range []ReapKind{ReapTask, ReapWork} {
+		t.Run(kind.String(), func(t *testing.T) {
+			f := newFakeReapBackend()
+			rec := &reapRecorder{}
+			// A long sweep so only the wakeup and its retries can reap 32.
+			r := newReaper(f, ReaperConfig{Sweep: time.Hour, Hooks: rec.hooks(nil)})
+			ctx, cancel := context.WithCancel(context.Background())
+			if err := r.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			waitReaper(t, "first sweep", func() bool { s, _ := r.Stats(); return s.Sweeps == 1 })
+			phase, dead, newer := uint32(ReapTaskPhaseDead), uint32(ReapEventTaskDead), 40
+			if kind == ReapWork {
+				phase, dead = ReapWorkPhaseDone, ReapEventWorkDone
+			}
+			// 32 answers "not yet" long enough for the stale wakeup to land
+			// while its retry is pending, then returns.
+			f.set(kind, 1, fakeReapCharge{cookie: 32, metaCookie: 32, phase: phase, pending: newer})
+			f.events <- reapEvent{cookie: 32, slot: 1, kind: dead}
+			waitReaper(t, "32 retried", func() bool { s, _ := r.Stats(); return s.Retries >= 1 })
+			f.events <- reapEvent{cookie: 31, slot: 1, kind: dead}
+			waitReaper(t, "32 reaped", func() bool { return rec.count() == 1 })
+			cancel()
+			if err := r.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			s, degraded := r.Stats()
+			if s.EventReaps != 1 || s.SweepReaps != 0 || s.Expired != 0 || s.Faulted != 0 || degraded != nil {
+				t.Fatalf("stats %s degraded %v, want 32 reaped by its retries", s, degraded)
+			}
+			if rec.records[0].Cookie != 32 {
+				t.Fatalf("reaped cookie %d, want 32", rec.records[0].Cookie)
+			}
+			if len(r.retry) != 0 {
+				t.Fatalf("retries left %v, want none (31 is final)", r.retry)
+			}
+		})
+	}
+}
+
 // TestReaperWorkFinalCodes (review M3): a WORK reap answered with the visit
 // claim held (the synchronous return owns the WORK), STALE or
 // ALREADY_RETURNED ends that cookie's visit: no fault, no retry, counted
@@ -347,6 +493,38 @@ func TestReaperWorkFinalCodes(t *testing.T) {
 	}
 	if !strings.Contains(s.String(), "claim-held=1 settled=2") {
 		t.Fatalf("stats string %q", s.String())
+	}
+}
+
+// TestReaperTaskClaimHeld: a TASK reap answered with the visit claim held
+// (the synchronous TASK return owns the charge) ends that cookie's visit:
+// counted ClaimHeld, no fault, no quarantine, no retry. The return's recovery
+// wakeup visits it again and returns it.
+func TestReaperTaskClaimHeld(t *testing.T) {
+	f := newFakeReapBackend()
+	r := newReaper(f, ReaperConfig{Sweep: time.Hour})
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitReaper(t, "first sweep", func() bool { s, _ := r.Stats(); return s.Sweeps == 1 })
+	f.set(ReapTask, 1, fakeReapCharge{cookie: 31, metaCookie: 31, phase: ReapTaskPhaseDead, code: reapTaskClaimHeld})
+	f.events <- reapEvent{cookie: 31, slot: 1, kind: ReapEventTaskDead}
+	waitReaper(t, "claim held", func() bool { s, _ := r.Stats(); return s.ClaimHeld == 1 })
+	f.mu.Lock()
+	f.charges[reapKey{ReapTask, 1}].code = 0
+	f.mu.Unlock()
+	f.events <- reapEvent{cookie: 31, slot: 1, kind: ReapEventTaskDead}
+	waitReaper(t, "recovery reap", func() bool { s, _ := r.Stats(); return s.Tasks == 1 })
+	cancel()
+	if err := r.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if s, degraded := r.Stats(); s.Faulted != 0 || s.Quarantined != 0 || s.Retries != 0 || degraded != nil {
+		t.Fatalf("stats %s degraded %v, want no fault, quarantine or retry", s, degraded)
+	}
+	if n := f.reapCalls(ReapTask, 1); n != 2 {
+		t.Fatalf("TASK slot 1 reaped %d times, want 2 (held, then recovered)", n)
 	}
 }
 
@@ -527,12 +705,18 @@ func TestReaperBPFConstants(t *testing.T) {
 	work := bpfEnum(t, "../full/shared_pool_opaque_work_candidate.h", "se_owk_phase")
 	workReap := bpfEnum(t, "../full/shared_pool_opaque_work_reap_candidate.h", "se_owk_reap_result")
 	taskReap := bpfEnum(t, "../full/shared_pool_opaque_reaper_visit_candidate.h", "se_or_visit_result")
+	chargeState := bpfEnum(t, "../full/shared_pool_opaque_charge_candidate.h", "se_oc_charge_state")
 	for _, c := range []struct {
 		name      string
 		got, want int
 	}{
 		{"ReapTaskPhaseDead", ReapTaskPhaseDead, task["SE_OL_DEAD"]},
 		{"ReapTaskPhaseAborted", ReapTaskPhaseAborted, task["SE_OL_ABORTED"]},
+		{"ReapTaskPhaseCleaning", ReapTaskPhaseCleaning, task["SE_OL_CLEANING"]},
+		{"ReapTaskPhaseArchiveZeroed", ReapTaskPhaseArchiveZeroed, task["SE_OL_ARCHIVE_ZEROED"]},
+		{"ReapTaskPhaseRefundPending", ReapTaskPhaseRefundPending, task["SE_OL_REFUND_PENDING"]},
+		{"ReapTaskPhaseFree", ReapTaskPhaseFree, task["SE_OL_FREE"]},
+		{"reapTaskChargeReturnReady", reapTaskChargeReturnReady, chargeState["SE_OC_RETURN_READY"]},
 		{"ReapWorkPhaseDone", ReapWorkPhaseDone, work["SE_OWK_DONE"]},
 		{"ReapWorkPhaseAborted", ReapWorkPhaseAborted, work["SE_OWK_ABORTED"]},
 		{"ReapWorkPhaseCleaning", ReapWorkPhaseCleaning, work["SE_OWK_CLEANING"]},
@@ -549,7 +733,7 @@ func TestReaperBPFConstants(t *testing.T) {
 	} {
 		// Zero is a valid value only for the enumerators that are 0 in BPF;
 		// bpfEnum also yields 0 for a missing name.
-		if c.got != c.want || c.want == 0 && !strings.Contains(c.name, "Progress") && c.name != "ReapWorkPhaseMetaFree" {
+		if c.got != c.want || c.want == 0 && !strings.Contains(c.name, "Progress") && c.name != "ReapWorkPhaseMetaFree" && c.name != "ReapTaskPhaseFree" {
 			t.Errorf("%s = %d, BPF %d", c.name, c.got, c.want)
 		}
 	}
@@ -565,6 +749,21 @@ func TestReaperBPFConstants(t *testing.T) {
 	// The visit-claim code of the synchronous WORK return.
 	if define := fmt.Sprintf("#define SE_OWK_CLAIM_HELD %d\n", reapWorkClaimHeld); !strings.Contains(string(raw), define) {
 		t.Errorf("candidate source lacks %q", strings.TrimSpace(define))
+	}
+	// The visit-claim code of the synchronous TASK return.
+	if define := fmt.Sprintf("#define SE_OR_CLAIM_HELD %d\n", reapTaskClaimHeld); !strings.Contains(string(raw), define) {
+		t.Errorf("candidate source lacks %q", strings.TrimSpace(define))
+	}
+	if define := fmt.Sprintf("#define SE_OR_STALE %d\n", reapTaskStale); !strings.Contains(string(raw), define) {
+		t.Errorf("candidate source lacks %q", strings.TrimSpace(define))
+	}
+	// collectionReaper.charge reads the TASK charge state at byte 36.
+	charge, err := os.ReadFile("../full/shared_pool_opaque_charge_candidate.h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if layout := "struct se_oc_charge {\n\t__u64 cookie, last_returned, scope, locator;\n\t__u32 incarnation, state;\n};"; !strings.Contains(string(charge), layout) {
+		t.Errorf("se_oc_charge layout changed; collectionReaper.charge reads state at byte 36")
 	}
 	for name, kind := range map[string]int{
 		"TASK_DEAD": ReapEventTaskDead, "WORK_DONE": ReapEventWorkDone,

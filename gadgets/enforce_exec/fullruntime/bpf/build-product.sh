@@ -2,7 +2,7 @@
 # Copyright 2026 The Inspektor Gadget authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Builds the shared product objects g19pkg{64,128,256,512}.bpf.o: ONE CO-RE
+# Builds the shared product object g19pkg128.bpf.o: ONE CO-RE
 # object per profile for every kernel (compiled against one vmlinux.h,
 # relocated at load), with the LSM-only exec outcome
 # (ENFORCE_EXEC_D1_LSM_ONLY). With --check it compares each sha256 with
@@ -123,12 +123,12 @@ BASE=(
 )
 # build-g19pkg.sh PKG: the product extras (source capsule, eval-WORK
 # witness, fail-closed rate, reap events, credit at exit, no TEST_RUN,
-# synchronous WORK return, 8192 exit tombstones, product publisher with the
+# synchronous WORK and TASK return, 8192 exit tombstones, product publisher with the
 # image geometry, native config gate, interpreter continuation, D1 LSM-only).
 PKG=(
 	"${P}SOURCE_CAPSULE_CANDIDATE=1" "${P}EVAL_WORK_WITNESS_DIAGNOSTIC=1" "${P}FAIL_CLOSED_RATE_CANDIDATE=1"
 	"${P}REAP_EVENTS_CANDIDATE=1" "${P}EXIT_CREDIT_CANDIDATE=1" -DSE_PRODUCT_NO_TEST_RUN=1
-	"${P}WORK_SYNC_RETURN_CANDIDATE=1" -DSE_PROFILE_EXIT_TOMBSTONES=8192
+	"${P}WORK_SYNC_RETURN_CANDIDATE=1" "${P}TASK_SYNC_RETURN_CANDIDATE=1" -DSE_PROFILE_EXIT_TOMBSTONES=8192
 	"${P}PRODUCT_PUBLISHER_CANDIDATE=1" -USE_PROFILE_IMAGES -DSE_PROFILE_IMAGES=256 -USE_PROFILE_IMAGE_QUOTA -DSE_PROFILE_IMAGE_QUOTA=128
 	"${P}NATIVE_CONFIG_GATE_CANDIDATE=1" "${P}INTERP_CONTINUATION_CANDIDATE=1"
 	# Stage 1 (D1): LSM-only exec outcome, no failure-frame kprobe,
@@ -142,7 +142,7 @@ q() {
 		"-DSE_PROFILE_WORK_RETRIES=$(($2 < 16 ? $2 : 16))"
 }
 # The product profiles, in pin order: name TASK WORK.
-PROFILES=("g19pkg64 64 8" "g19pkg128 128 32" "g19pkg256 256 32" "g19pkg512 512 16")
+PROFILES=("g19pkg128 128 32")
 
 # gadgets/common/root_barrier.h: the root barrier, included by the product
 # source with a relative path.

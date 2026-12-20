@@ -70,7 +70,7 @@ func TestSharedProductObjectsMatchTestdata(t *testing.T) {
 	k := arbitraryProductKernel()
 	k.arch = "riscv64"
 	useProductKernel(t, k)
-	if sharedProductObject(got["amd64"]["g19pkg64"]) || sharedProductObject(got["arm64"]["g19pkg64"]) {
+	if sharedProductObject(got["amd64"]["g19pkg128"]) || sharedProductObject(got["arm64"]["g19pkg128"]) {
 		t.Fatal("a product object admitted on riscv64")
 	}
 }
@@ -243,7 +243,7 @@ func TestSharedProductKernelBuildsIdentical(t *testing.T) {
 		bit, err = sharedFmodeBacking(sharedImageOverlayLayoutOvlFile)
 		o.fmodeFail = fmt.Sprintf("%#x %v", bit, err)
 		sharedFmodeBackingValue = 0
-		for _, object := range []string{sharedProductObjects["amd64"]["g19pkg64"], sharedProductObjects["amd64"]["g19pkg512"], sharedProductObjects["arm64"]["g19pkg128"], strings.Repeat("cd", 32)} {
+		for _, object := range []string{sharedProductObjects["amd64"]["g19pkg128"], sharedProductObjects["arm64"]["g19pkg128"], strings.Repeat("cd", 32)} {
 			err := admitSharedProductImage(sharedProductImageContext(object), sharedProductImageMetadata(), sharedProductResources())
 			if err != nil && !errors.Is(err, ErrSharedNativeUnavailable) {
 				t.Fatalf("untyped image refusal: %v", err)
@@ -269,13 +269,13 @@ func TestSharedProductKernelBuildsIdentical(t *testing.T) {
 			t.Errorf("%s: %s %+v, %s %+v", name, other.release, got, arbitrary.release, want)
 		}
 		if name == "healthy" && (want.gate != "ok" || want.admit != "ok" || want.fmodeOK != "0x2000000 <nil>" || want.fmodeFail == "0x0 <nil>" ||
-			!reflect.DeepEqual(want.images, []string{"ok", "ok", "refused", "refused"})) {
+			!reflect.DeepEqual(want.images, []string{"ok", "refused", "refused"})) {
 			t.Errorf("healthy kernels: %+v", want)
 		}
-		if name == "arm64" && (want.gate != "ok" || want.admit != "ok" || !reflect.DeepEqual(want.images, []string{"refused", "refused", "ok", "refused"})) {
+		if name == "arm64" && (want.gate != "ok" || want.admit != "ok" || !reflect.DeepEqual(want.images, []string{"refused", "ok", "refused"})) {
 			t.Errorf("arm64 kernels: %+v", want)
 		}
-		if name == "riscv64" && (want.gate != "refused arch" || want.admit != "refused arch" || !reflect.DeepEqual(want.images, []string{"refused arch", "refused arch", "refused arch", "refused arch"})) {
+		if name == "riscv64" && (want.gate != "refused arch" || want.admit != "refused arch" || !reflect.DeepEqual(want.images, []string{"refused arch", "refused arch", "refused arch"})) {
 			t.Errorf("riscv64 kernels: %+v", want)
 		}
 	}

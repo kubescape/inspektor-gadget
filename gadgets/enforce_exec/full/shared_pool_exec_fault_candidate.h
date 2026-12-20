@@ -25,6 +25,9 @@ se_pool_owned_exec_fault(struct se_pool_task_semantic_handle *handle,
 		se_exec_fault_locked(&task->exec);
 	else if (!task->exec.owned) {
 		task->flags |= SE_TASK_QUARANTINED;
+		/* Real fault, drop any quota-only mark (even when the
+		 * task was already quarantined by the limit). */
+		task->flags &= ~SE_TASK_QUOTA_HOLD;
 		if (task->eligibility_version < ~0ULL - 1)
 			task->eligibility_version++;
 	}

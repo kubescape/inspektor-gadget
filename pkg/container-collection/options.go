@@ -39,6 +39,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/inspektor-gadget/inspektor-gadget/pkg/container-collection/internal/containerdef"
 	containerhook "github.com/inspektor-gadget/inspektor-gadget/pkg/container-hook"
 	containerutils "github.com/inspektor-gadget/inspektor-gadget/pkg/container-utils"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/container-utils/cgroups"
@@ -597,7 +598,7 @@ func WithKubernetesEnrichment(nodeName string) ContainerCollectionOption {
 				}
 			}
 
-			if container.K8s.ownerReference == nil {
+			if containerdef.OwnerReference(container) == nil {
 				_, err = container.GetOwnerReference(cc.kubeconfigPath)
 				if err != nil {
 					log.Errorf("kubernetes enricher: failed to get owner reference for container %s: %s", container.Runtime.ContainerID, err)
@@ -638,7 +639,7 @@ func WithContainerFanotifyEbpf() ContainerCollectionOption {
 				if cc.pubsub != nil {
 					container := &Container{
 						Runtime: RuntimeMetadata{
-							types.BasicRuntimeMetadata{
+							BasicRuntimeMetadata: types.BasicRuntimeMetadata{
 								ContainerID:   notif.ContainerID,
 								ContainerName: notif.ContainerName,
 							},
@@ -966,8 +967,8 @@ func WithTracerCollection(tc TracerCollection) ContainerCollectionOption {
 					cc.cachedContainers.Range(func(key, value interface{}) bool {
 						c := value.(*Container)
 
-						if now.Sub(c.deletionTimestamp) > cc.cacheDelay {
-							c.close()
+						if now.Sub(containerdef.DeletionTimestamp(c)) > cc.cacheDelay {
+							containerdef.Close(c)
 							cc.cachedContainers.Delete(c.Runtime.ContainerID)
 						}
 
@@ -989,10 +990,10 @@ func WithTracerCollection(tc TracerCollection) ContainerCollectionOption {
 					container.Runtime.ContainerID, err)
 				return false
 			}
-			if container.mntNsFd != 0 {
+			if containerdef.MntNsFd(container) != 0 {
 				log.Warnf("WithTracerCollection: mntns reference already set for container %s", container.Runtime.ContainerID)
 			}
-			container.mntNsFd = mntNsFd
+			containerdef.SetMntNsFd(container, mntNsFd)
 
 			netNsPath := filepath.Join(host.HostProcFs, fmt.Sprint(container.ContainerPid()), "ns", "net")
 			netNsFd, err := unix.Open(netNsPath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
@@ -1001,10 +1002,10 @@ func WithTracerCollection(tc TracerCollection) ContainerCollectionOption {
 					container.Runtime.ContainerID, err)
 				return false
 			}
-			if container.netNsFd != 0 {
+			if containerdef.NetNsFd(container) != 0 {
 				log.Warnf("WithTracerCollection: netns reference already set for container %s", container.Runtime.ContainerID)
 			}
-			container.netNsFd = netNsFd
+			containerdef.SetNetNsFd(container, netNsFd)
 			return true
 		})
 
@@ -1013,7 +1014,7 @@ func WithTracerCollection(tc TracerCollection) ContainerCollectionOption {
 			// join goroutines that need to enter the collection.
 			cc.cachedContainers.Range(func(key, value interface{}) bool {
 				c := value.(*Container)
-				c.close()
+				containerdef.Close(c)
 				cc.cachedContainers.Delete(key)
 				return true
 			})

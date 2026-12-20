@@ -321,6 +321,34 @@ static void ns_stash(void)
 	assert(se_k3_ns_target(0, &faults) == 0);
 }
 
+/* An untracked fsmount is sticky until the settle hook takes back its own
+ * count; a census from before the fsmount never matches after it. The hook
+ * takes one count, never below zero, only in the mark's incarnation. */
+static void fsmount_settle(void)
+{
+	reset();
+	assert(se_k3_fsmount_locked(&k) == 1);
+	assert(k.sticky == 1 && k.taint_sequence == 1);
+	assert(se_k3_tainted_locked(&k, INC, 1));
+	se_k3_settle_locked(&k, INC + 1);
+	se_k3_settle_locked(&k, 0);
+	assert(k.sticky == 1);
+	se_k3_settle_locked(&k, INC);
+	assert(!k.sticky && k.taint_sequence == 1);
+	assert(se_k3_tainted_locked(&k, INC, 0));
+	assert(!se_k3_tainted_locked(&k, INC, 1));
+	se_k3_settle_locked(&k, INC);
+	assert(!k.sticky);
+	/* Another event's history stays. */
+	se_k3_untracked_locked(&k, 0);
+	assert(se_k3_fsmount_locked(&k) == 1 && k.sticky == 2);
+	se_k3_settle_locked(&k, INC);
+	assert(k.sticky == 1);
+	/* No cell: no mark to settle. */
+	assert(!se_k3_fsmount_locked(0));
+	se_k3_settle_locked(0, INC);
+}
+
 /* The Audit -> Strict commit check. */
 static void commit_check(void)
 {
@@ -366,6 +394,7 @@ int main(int argc, char **argv)
 		{ "setns-own", setns_own },
 		{ "setns-kind", setns_kind },
 		{ "ns-stash", ns_stash },
+		{ "fsmount-settle", fsmount_settle },
 		{ "commit-check", commit_check },
 	};
 	if (argc != 2)

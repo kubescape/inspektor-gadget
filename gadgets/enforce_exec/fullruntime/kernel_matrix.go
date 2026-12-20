@@ -42,16 +42,10 @@ var sharedProductArches = []string{"amd64", "arm64"}
 // testdata/shared_product_objects.tsv mirrors them.
 var sharedProductObjects = map[string]map[string]string{
 	"amd64": {
-		"g19pkg64":  "c1978b5a9dcc1bb9532cc543115c7c1ab34946ca9c90720010d1b405e9b8949f",
-		"g19pkg128": "e47f7e3bc1656027396470b855b7e10ceb176f9ccb7d481e1d08459ef1cbac73",
-		"g19pkg256": "abf38d19099289ba8c05f55d703b9d5bd2f606bc97d807250eeae9464dcb3f9a",
-		"g19pkg512": "b30a265e78183b06d677a05fe6cad74e73c0731ebf1452b8037256614d8e2473",
+		"g19pkg128": "f3ca0ac19af50d56c6b8bc00a04e6514a0815db5400f3876e86d5621f3d301bd",
 	},
 	"arm64": {
-		"g19pkg64":  "cddeb789e98e2c4e8af59280b15a5c0c6668a9914a1ff6cbc292bab95cd4c98f",
-		"g19pkg128": "d7a59e6e637a7864a9626218f50ff384b2f857054ad8f817090abe84e57cdc1d",
-		"g19pkg256": "b955d15b7711e1e2552de0101da82d6c620d7e0c589c8e7405fc6a87298ce4ab",
-		"g19pkg512": "71769dbe36f3f2f4161332773941a6ea08f4a37dcbafe6f6361f1dbb8ea7ce79",
+		"g19pkg128": "57bac6d7f64e061724a67bc001c3359fcf2aba853fd08790306863586f821acf",
 	},
 }
 

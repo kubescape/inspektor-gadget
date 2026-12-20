@@ -20,54 +20,34 @@ import (
 	"fmt"
 	"strings"
 
-	"golang.org/x/sys/unix"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/inspektor-gadget/inspektor-gadget/pkg/container-collection/internal/containerdef"
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/k8sutil"
 )
 
-// close releases any resources (like  file descriptors) the container is using.
-func (c *Container) close() {
-	// we run this in a goroutine to avoid blocking the caller as it can happen
-	// if the container has an NFS mount
-	go func() {
-		if c.mntNsFd != 0 {
-			unix.Close(c.mntNsFd)
-			c.mntNsFd = 0
-		}
-		if c.netNsFd != 0 {
-			unix.Close(c.netNsFd)
-			c.netNsFd = 0
-		}
-	}()
+func init() {
+	containerdef.SetOwnerReferenceLookup(lookupOwnerReference)
 }
 
-// GetOwnerReference returns the owner reference information of the
-// container. Currently it's added to the seccomp profile as annotations
-// to help users to identify the workflow of the profile. We "lazily
-// enrich" this information because this operation is expensive and this
-// information is only needed in some cases.
-func (c *Container) GetOwnerReference(kubeconfigPath string) (*metav1.OwnerReference, error) {
-	if c.K8s.ownerReference != nil {
-		return c.K8s.ownerReference, nil
-	}
-
+// lookupOwnerReference is what Container.GetOwnerReference calls when the owner
+// reference is not cached: it asks the Kubernetes API for it.
+func lookupOwnerReference(c *Container, kubeconfigPath string) error {
 	kubeconfig, err := k8sutil.NewKubeConfig(kubeconfigPath, "container-collection/GetOwnerReference")
 	if err != nil {
-		return nil, fmt.Errorf("getting Kubernetes config: %w", err)
+		return fmt.Errorf("getting Kubernetes config: %w", err)
 	}
 	dynamicClient, err := dynamic.NewForConfig(kubeconfig)
 	if err != nil {
-		return nil, fmt.Errorf("getting get dynamic Kubernetes client: %w", err)
+		return fmt.Errorf("getting get dynamic Kubernetes client: %w", err)
 	}
 
 	err = ownerReferenceEnrichment(dynamicClient, c, nil)
 	if err != nil {
-		return nil, fmt.Errorf("enriching owner reference: %w", err)
+		return fmt.Errorf("enriching owner reference: %w", err)
 	}
-
-	return c.K8s.ownerReference, nil
+	return nil
 }
 
 // maxOwnerReferenceDepth caps how many owner-reference hops the enricher will
@@ -146,12 +126,12 @@ func ownerReferenceEnrichment(
 
 	// Update container's owner reference (If any)
 	if highestOwnerRef != nil {
-		container.K8s.ownerReference = &metav1.OwnerReference{
+		containerdef.SetOwnerReference(container, &metav1.OwnerReference{
 			APIVersion: highestOwnerRef.APIVersion,
 			Kind:       highestOwnerRef.Kind,
 			Name:       highestOwnerRef.Name,
 			UID:        highestOwnerRef.UID,
-		}
+		})
 	}
 
 	return nil

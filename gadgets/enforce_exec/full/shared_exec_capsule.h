@@ -678,6 +678,7 @@ se_cap_degrade(__u64 cgroup, struct se_route_claim *claim, __u32 *frozen_class)
 		se_cap_drop_claim(claim);
 		r = cls == 2 ? SE_ROUTE_STRICT_FAULT : SE_ROUTE_AUDIT_FAULT;
 	}
+	claim->reserved = 0; /* the capsule's fault, whatever the route */
 	*frozen_class = r == SE_ROUTE_AUDIT_FAULT  ? 1 :
 			r == SE_ROUTE_STRICT_FAULT ? 2 :
 						     0;
@@ -748,11 +749,26 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 				return fault;
 			struct se_k3_route *ik3 = SE_CAP_K3_LOOKUP(islot);
 			bpf_spin_lock(&ia->lock);
-			int ir = v.flags & SE_CAP_F_IDENT ?
-					 se_route_claim_ident_locked(
-						 ia, &c->owner.token, cls,
-						 claim) :
-					 fault;
+			int ir = fault;
+			if (v.flags & SE_CAP_F_IDENT) {
+				ir = se_route_claim_ident_locked(
+					ia, &c->owner.token, cls, claim);
+			}
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+			else {
+				/* A fault freeze on the route whose adoption
+				 * was refused as AdoptionIdentity keeps that
+				 * cause for the later admissions of the exec,
+				 * as the first admission reported it. */
+				claim->reserved =
+					ia->adopting ==
+						SE_ROUTE_ADOPTION_IDENTITY &&
+					c->owner.token.incarnation &&
+					c->owner.token.incarnation ==
+						ia->incarnation &&
+					c->owner.token.slot == ia->payload_slot;
+			}
+#endif
 			if (ir == SE_ROUTE_AUDIT_FAULT &&
 			    se_cap_frozen_audit_now_strict_locked(
 				    ia, &c->owner.token)) {
@@ -860,6 +876,7 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 		SE_CAP_STAT(SE_CAP_STAT_FAULT);
 		if (claim->owned)
 			se_cap_drop_claim(claim);
+		claim->reserved = 0; /* the capsule's fault */
 		return cls == 2 ? SE_ROUTE_STRICT_FAULT : SE_ROUTE_AUDIT_FAULT;
 	}
 	SE_CAP_STAT(SE_CAP_STAT_FROZEN);

@@ -163,3 +163,66 @@ func TestSharedProductCodesMatchBPF(t *testing.T) {
 		t.Error("invariant code is not -1")
 	}
 }
+
+// sharedAccountFakeMap is a one-value sharedBytesMap for the account readers.
+type sharedAccountFakeMap struct {
+	raw []byte
+	err error
+}
+
+func (f sharedAccountFakeMap) LookupBytes(key interface{}) ([]byte, error) {
+	return f.raw, f.err
+}
+
+// sharedOpaqueAccountBytes builds an account value (TASK 48 bytes with its two
+// bitmap words, WORK 40 bytes) with the given head fields.
+func sharedOpaqueAccountBytes(size int, used, fault, incarnation uint32, scope uint64) []byte {
+	b := make([]byte, size)
+	binary.LittleEndian.PutUint32(b[4:], used)
+	binary.LittleEndian.PutUint32(b[8:], fault)
+	binary.LittleEndian.PutUint32(b[12:], incarnation)
+	binary.LittleEndian.PutUint64(b[24:], scope)
+	return b
+}
+
+func TestDecodeSharedOpaqueAccount(t *testing.T) {
+	for _, size := range []int{40, 48} { // WORK, TASK
+		got, err := decodeSharedOpaqueAccount(sharedOpaqueAccountBytes(size, 7, 1, 3, 0xABCD))
+		if err != nil {
+			t.Fatalf("size %d: %v", size, err)
+		}
+		if got.Used != 7 || got.Fault != 1 || got.Incarnation != 3 || got.Scope != 0xABCD {
+			t.Errorf("size %d: head decoded as %+v", size, got)
+		}
+	}
+	if _, err := decodeSharedOpaqueAccount(make([]byte, sharedOpaqueAccountHeadBytes-1)); err == nil {
+		t.Error("a value shorter than the head must not decode")
+	}
+}
+
+// TestSharedReadOpaqueAccountUnknownNotZero pins E-4: every failure to read an
+// account is unknown (known false), never a zero count that would hide a leak.
+func TestSharedReadOpaqueAccountUnknownNotZero(t *testing.T) {
+	const scope = 0x1234
+	raw := sharedOpaqueAccountBytes(40, 32, 1, 2, scope)
+
+	if u, f, known := sharedReadOpaqueAccount(nil, 1, scope); known || u != 0 || f != 0 {
+		t.Errorf("nil map: got used %d fault %d known %v, want 0 0 false", u, f, known)
+	}
+	if _, _, known := sharedReadOpaqueAccount(sharedAccountFakeMap{err: os.ErrNotExist}, 1, scope); known {
+		t.Error("a read error must be unknown, not zero")
+	}
+	if _, _, known := sharedReadOpaqueAccount(sharedAccountFakeMap{raw: make([]byte, 8)}, 1, scope); known {
+		t.Error("a short value must be unknown, not zero")
+	}
+	if _, _, known := sharedReadOpaqueAccount(sharedAccountFakeMap{raw: raw}, 1, scope+1); known {
+		t.Error("a scope mismatch must be unknown (the account belongs to another binding)")
+	}
+	if _, _, known := sharedReadOpaqueAccount(sharedAccountFakeMap{raw: raw}, 1, 0); known {
+		t.Error("an unknown binding scope (0) must be unknown")
+	}
+	u, f, known := sharedReadOpaqueAccount(sharedAccountFakeMap{raw: raw}, 1, scope)
+	if !known || u != 32 || f != 1 {
+		t.Errorf("good read: got used %d fault %d known %v, want 32 1 true", u, f, known)
+	}
+}

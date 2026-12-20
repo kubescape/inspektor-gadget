@@ -718,6 +718,42 @@ static void later_bit(void)
 	quiescent();
 }
 
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* A route whose adoption was refused as AdoptionIdentity: the first
+ * admission of an exec faults with that cause, and so does each later
+ * admission of the same exec (the interpreter pass of a #! script, frozen
+ * without a pin), covered or not. A route that is only adopting, or a
+ * republished route, gives a plain fault. The verdict is the class fault. */
+static void adoption_identity_frozen(void)
+{
+	routes[0].adopting = SE_ROUTE_ADOPTION_IDENTITY;
+	entry(&A, CG_AUDIT);
+	assert(begin(&A, CG_AUDIT) == SE_CAP_OK);
+	for (int pass = 0; pass < 3; pass++) {
+		assert(admit(&A, CG_AUDIT) == fault_of(original));
+		assert(se_route_claim_refused_adoption(&last_claim));
+	}
+	assert(terminal(&A, 0) == 1);
+	/* Uncovered: no begin. */
+	for (int pass = 0; pass < 2; pass++) {
+		assert(admit(&A, CG_AUDIT) == fault_of(original));
+		assert(se_route_claim_refused_adoption(&last_claim));
+	}
+	/* Still frozen to the refused route's identity: republished, the
+	 * later pass is a plain fault. */
+	routes[0].incarnation = 2;
+	assert(admit(&A, CG_AUDIT) == fault_of(original));
+	assert(!se_route_claim_refused_adoption(&last_claim));
+	routes[0].incarnation = 1;
+	routes[0].adopting = SE_ROUTE_ADOPTING;
+	assert(admit(&A, CG_AUDIT) == fault_of(original));
+	assert(!se_route_claim_refused_adoption(&last_claim));
+	assert(terminal(&A, 0) == 1);
+	routes[0].adopting = 0;
+	quiescent();
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	assert(argc == 3);
@@ -745,6 +781,9 @@ int main(int argc, char **argv)
 		{ "later-bit", later_bit },
 		{ "frozen-class-change", frozen_class_change },
 		{ "fault-claim-identity", fault_claim_identity },
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+		{ "adoption-identity-frozen", adoption_identity_frozen },
+#endif
 	};
 	for (size_t i = 0; i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {
 		if (strcmp(argv[1], "all") &&

@@ -2731,9 +2731,9 @@ func (v *opaqueVerdictRun) concurrent(births int, opts opaqueConcurrentOptions) 
 			if err := exit.Quiescent(); quiesced && err != nil {
 				fail("%s: %v (%s)", label, err, exit)
 			}
-			if exit.DeadSettlements() != deadTasks {
-				fail("%s: reaper returned %d DEAD TASKs, want %d settled at exit + %d pending at exit + %d task_free fallbacks",
-					label, deadTasks, exit.Delta[ExitCreditSettled], exit.Delta[ExitCreditDirPending], exit.Delta[ExitCreditFallbackFree])
+			if exit.DeadSettlements() != deadTasks+exit.TaskSyncReturned() {
+				fail("%s: reaper returned %d DEAD TASKs and BPF %d, want %d settled at exit + %d pending at exit + %d task_free fallbacks",
+					label, deadTasks, exit.TaskSyncReturned(), exit.Delta[ExitCreditSettled], exit.Delta[ExitCreditDirPending], exit.Delta[ExitCreditFallbackFree])
 			}
 			// The ringbuf may still hold wakeups emitted before the window
 			// (no reader then): at most every FREED counted before it.
@@ -3829,7 +3829,7 @@ func (v *opaqueVerdictRun) freeDelay(n, dirEvery, mode int, disarm bool) {
 	if held := v.exitAccountsHeld(label); held != 0 {
 		fail("%s: binding tombstone gauges hold %d after every free", label, held)
 	}
-	deadTasks := uint64(stats.tasks - stats.abortedTasks)
+	deadTasks := uint64(stats.tasks-stats.abortedTasks) + final.TaskSyncReturned()
 	if final.DeadSettlements() != uint64(n) || deadTasks != uint64(n) || stats.abortedTasks != 0 || stats.quarantinedTasks != 0 {
 		fail("%s: reaper returned %d DEAD (%d aborted, %d quarantined) for %d settlements of %d children",
 			label, deadTasks, stats.abortedTasks, stats.quarantinedTasks, final.DeadSettlements(), n)
@@ -4034,6 +4034,13 @@ func (v *opaqueVerdictRun) capsuleBalanced() {
 		stats[0], stats[3], stats[5], stats[7], stats[8], stats[9], stats[10], stats[12], stats[13], stats[6], stats[14])
 	if stats[12] != 0 || stats[13] != 0 || stats[6] != 0 {
 		v.t.Fatal("capsule faults recorded")
+	}
+	// death-retired must stay 0 even here, where children exec, exit and are
+	// never reaped: each reaches its exec terminal, so its capsule is
+	// FREE before task_free. A non-zero count means a capsule was still non-FREE
+	// at task_free (a missed exec terminal), which this path must not produce.
+	if stats[opaqueCapDeathRetired] != 0 {
+		v.t.Fatalf("capsule death-retired=%d, want 0: an exec'd-then-unreaped child must settle its capsule at the exec terminal, not leave it for task_free", stats[opaqueCapDeathRetired])
 	}
 	for slot := uint32(0); slot < uint32(v.spec.Maps["se_routes"].MaxEntries); slot++ {
 		route, err := v.c.Maps["se_routes"].LookupBytes(slot)

@@ -542,7 +542,10 @@ static __attribute__((noinline)) void real_owner_replace_failure(__u32 site)
 #endif
 #define SE_BIRTH_RECEIPT_ENTRIES SE_TEST_BIRTH_RECEIPT_ENTRIES
 #else
-#define SE_BIRTH_RECEIPT_ENTRIES SE_DEFERRED_STORAGE_ENTRIES
+/* Constructed children (a TASK pool) plus the forks in flight whose target has
+ * not yet decided (a WORK pool of headroom); unconstructed children are deleted
+ * at the construct site and do not count. */
+#define SE_BIRTH_RECEIPT_ENTRIES (SE_PROFILE_TASKS + SE_OWK_WORKS)
 #endif
 #ifdef SE_TEST_FAILURE_FRAME_ENTRIES
 #if SE_TEST_FAILURE_FRAME_ENTRIES < 1 || \
@@ -551,7 +554,12 @@ static __attribute__((noinline)) void real_owner_replace_failure(__u32 site)
 #endif
 #define SE_FAILURE_FRAME_ENTRIES SE_TEST_FAILURE_FRAME_ENTRIES
 #else
-#define SE_FAILURE_FRAME_ENTRIES SE_DEFERRED_STORAGE_ENTRIES
+/* One frame per charged task, plus up to one per binding for an init adopted
+ * mid-exec: its frame opens on adopting (real_owner_adopting_frame) before the
+ * adoption charges its TASK, so transiently it is not yet in the charged set.
+ * cred_guard_mutex serialises a thread group's execs, so at most one such
+ * uncharged frame per adopting binding coincides with the charged set. */
+#define SE_FAILURE_FRAME_ENTRIES (SE_DEFERRED_STORAGE_ENTRIES + SE_PROFILE_BINDINGS)
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_DEFERRED_STORAGE_WITNESS_DIAGNOSTIC
 #if !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE) ||   \
@@ -617,7 +625,10 @@ static __always_inline void real_owner_storage_refused(__u32 index)
  * [8], never in GAP.
  * [10] is a subset, not a class: start_work exhausted SE_PROFILE_WORK_RETRIES
  * lost races; that refusal is also counted as [1], [3] or a refused
- * terminal fallback. Leaf frame only, at the existing witness call sites.
+ * terminal fallback, or, with the product publisher, as QUOTA [14] when
+ * every attempt was lost inside the container's own WORK account (its own
+ * share is contended: its own limit). Leaf frame only, at the existing
+ * witness call sites.
  * G019 M4 (product publisher only, U2): [11] ENTRY, reported apart and
  * outside Total like [10]: an exec on an OWNED route by a task with no TASK
  * at all (no se_opaque_keys entry: a runtime exec entry or a migration in).
@@ -637,7 +648,12 @@ static __always_inline void real_owner_storage_refused(__u32 index)
  * (design 13.20) counts ADMISSION too, against the birth attempt the source
  * already counted (one class per attempt: never also CONSTRUCT); a target
  * re-admission that is not a fault (UNSELECTED) stays CONSTRUCT [5].
- * Another LSM's earlier deny is not ours to count. */
+ * Another LSM's earlier deny is not ours to count.
+ * [13] ADOPTION (product publisher only), outside Total: a fork (source) or
+ * exec refused only because its route's adoption was refused as
+ * AdoptionIdentity (a container that outlived its agent). The verdict is the
+ * ADMISSION fault's; it is no engine fault and NOT counted as an attempt, so
+ * it neither raises the node's rate nor dilutes a real fault's. */
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_RATE_CANDIDATE
 #ifndef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
 #error "fail-closed rate witness requires the real-policy verdict candidate"
@@ -653,12 +669,29 @@ static __always_inline void real_owner_storage_refused(__u32 index)
 #define REAL_OWNER_RATE_OPEN_PARENT 8
 #define REAL_OWNER_RATE_GAP 9
 #define REAL_OWNER_RATE_WORK_RETRY 10
+/* UNSUPPORTED [15]: a fork IG does not support - a fork by a kernel worker task
+ * that IG did not see qualified, or another fork that IG does not support.
+ * Refused before any WORK is charged, counted apart like QUOTA (a container's
+ * own limit, not a node fault), so it neither takes the node NotReady nor
+ * dilutes a real fault. The defines stay contiguous and uncommented: a layout
+ * test (fail_closed_rate_test.go) matches this block verbatim against the Go
+ * enum. */
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 #define REAL_OWNER_RATE_ENTRY 11
 #define REAL_OWNER_RATE_ADMISSION 12
-#define REAL_OWNER_RATE_CLASSES 13
+#define REAL_OWNER_RATE_ADOPTION 13
+#define REAL_OWNER_RATE_QUOTA 14
+#define REAL_OWNER_RATE_UNSUPPORTED 15
+#define REAL_OWNER_RATE_CLASSES 16
 #else
 #define REAL_OWNER_RATE_CLASSES 11
+#endif
+/* The cell of a full own share: without the product publisher there is no
+ * QUOTA cell and it counts as LIMIT. */
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+#define REAL_OWNER_RATE_OWN_LIMIT REAL_OWNER_RATE_QUOTA
+#else
+#define REAL_OWNER_RATE_OWN_LIMIT REAL_OWNER_RATE_LIMIT
 #endif
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
@@ -942,7 +975,18 @@ struct {
  * HIGH_CROSSED counts the inserts that raised LIVE to REAL_OWNER_EXIT_HIGH_MARK
  * (each upward crossing of the mark exactly once: the atomic increment
  * returns that value to one insert per crossing), so a repeat peak below
- * the lifetime HIGH_WATER is still seen in its window. */
+ * the lifetime HIGH_WATER is still seen in its window.
+ * TASK_SYNC_* (ENFORCE_EXEC_POOL_OPAQUE_TASK_SYNC_RETURN_CANDIDATE): the
+ * synchronous TASK return of a death settled with its lease released (an
+ * exit SETTLED, a resumed DIR_PENDING at free, a fallback free that withdrew
+ * and released). Each ends as exactly one of RETURNED; ELSEWHERE (the
+ * reaper held the visit claim, or had already returned the charge: benign);
+ * PENDING or FAULT (a visit step refused: the charge waits for the reaper).
+ * TASK_SYNC_STUCK counts a TASK visit claim the reap command found held for
+ * REAL_OWNER_EXIT_HELD_STUCK_NS, once per claim. FREE_DEATH_FAULT counts a
+ * task_free fallback whose task still had a charge published at its key but
+ * se_of_record_death refused it (LIMIT, CORRUPT or STALE; CONTENDED is
+ * benign): that charge stays LIVE, so no reaper visit sees it. */
 #define REAL_OWNER_EXIT_INSERTED 0
 #define REAL_OWNER_EXIT_LIVE 1
 #define REAL_OWNER_EXIT_HIGH_WATER 2
@@ -965,7 +1009,13 @@ struct {
 #define REAL_OWNER_EXIT_LEASE_FAULT 19
 #define REAL_OWNER_EXIT_HELD_STUCK 20
 #define REAL_OWNER_EXIT_HIGH_CROSSED 21
-#define REAL_OWNER_EXIT_COUNTERS 22
+#define REAL_OWNER_EXIT_TASK_SYNC_RETURNED 22
+#define REAL_OWNER_EXIT_TASK_SYNC_ELSEWHERE 23
+#define REAL_OWNER_EXIT_TASK_SYNC_PENDING 24
+#define REAL_OWNER_EXIT_TASK_SYNC_FAULT 25
+#define REAL_OWNER_EXIT_TASK_SYNC_STUCK 26
+#define REAL_OWNER_EXIT_FREE_DEATH_FAULT 27
+#define REAL_OWNER_EXIT_COUNTERS 28
 /* The high-water mark: the least LIVE with LIVE * 100 >= 75% of the map
  * (fullruntime/exit_credit.go ExitCreditHighWaterPercent). */
 #define REAL_OWNER_EXIT_HIGH_MARK \
@@ -1028,12 +1078,14 @@ static __attribute__((noinline)) int real_owner_exit_tomb_delete(__u64 key,
 }
 #endif
 /* WORK start retries per lost bit race (each loss is a sibling's charge).
- * Default: one per WORK credit up to 16 (min(WORK quota, 16)), so
- * contention alone never refuses at 64/8 and 128/16. The
+ * Default: one per WORK credit up to 16 (min(WORK quota, 16)). Below the
+ * WORK quota (32 at 128 and 256) contention can exhaust the bound. The
  * rolled retry loop is re-walked per attempt; 32 attempts exceeded the 8192
  * pending-jump limit in the completion probes on AL2023 6.12 (g25d), 16
- * loaded. A smaller bound refuses fail-closed, witnessed by rate [10]
- * (WORK_RETRY, a subset of [1]/[3]). */
+ * loaded. An exhausted bound refuses fail-closed, witnessed by rate [10]
+ * (WORK_RETRY): with the product publisher it counts as the container's own
+ * limit (QUOTA) when every attempt was lost inside its own WORK account,
+ * else as [1]/[3]. */
 #ifndef SE_PROFILE_WORK_RETRIES
 #define SE_PROFILE_WORK_RETRIES \
 	(SE_PROFILE_SCRATCH_QUOTA < 16 ? SE_PROFILE_SCRATCH_QUOTA : 16)
@@ -1338,10 +1390,14 @@ struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, SE_BIRTH_RECEIPT_ENTRIES);
 	/* Stock Rocky 4.18 tracing programs cannot access runtime-allocated HASH
-	 * values, so this map is preallocated. It is NOT bounded by the TASK
-	 * pool: a receipt lives until the child's RCU-deferred free, including
-	 * unconstructed children, so a full map makes the source finish the birth
-	 * WORK without the target (fail closed in Strict). */
+	 * values, so this map is preallocated. A receipt lives until the child's
+	 * RCU-deferred free; a child the target does not construct (over its TASK
+	 * quota, or a construct fault) has its receipt deleted at the construct
+	 * site, so the pool is bounded by the constructed children plus the forks
+	 * in flight, not by every fork a busy container attempts. Sized a TASK
+	 * pool plus a WORK pool for that in-flight headroom. A full pool still
+	 * makes the source finish the birth WORK without the target (fail closed
+	 * in Strict), so the headroom matters. */
 	__uint(map_flags, BPF_F_RDONLY);
 	__type(key, __u64);
 	__type(value, struct opaque_birth_receipt);
@@ -1385,7 +1441,8 @@ static __always_inline void real_owner_birth_retire(__u64 key, __u32 path)
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_SUCCESSFUL_BIRTH_DIAGNOSTIC
 /* Test-only birth accounting witness. [0] source birth start_work refused
  * before any WORK was charged; [1..5] target constructor status + 1 (OK,
- * STALE, CONTENDED, LIMIT, CORRUPT/other); [6] constructor not attempted
+ * STALE, CONTENDED, LIMIT, CORRUPT/other), with QUOTA recorded in [4] LIMIT
+ * (it is an own-share LIMIT, not a sixth status); [6] constructor not attempted
  * (route/binding/snapshot); [7] birth WORK finished without a constructor
  * (target resume/open failure or source missing target). Leaf frame only:
  * the source and target chains are at the 512-byte combined stack. */
@@ -1940,7 +1997,8 @@ struct opaque_real_reap_command {
  * CASes the slot's claim from 0 to the charge cookie and releases it on
  * every path; any other visitor meanwhile gets SE_OWK_CLAIM_HELD and touches
  * nothing. The claim is never taken while a spin lock is held. TASK charges
- * keep the single-reaper rule (no claim). The reap command watches a claim
+ * have their own claim (se_ol_visit_claims, the synchronous TASK return
+ * below). The reap command watches a claim
  * it keeps finding held: still the same claim REAL_OWNER_WORK_CLAIM_STUCK_NS
  * after it first saw it counts WORK_SYNC_STUCK once (Degraded), so a lost
  * release can never hold a credit silently (the held-lease rule). */
@@ -2031,6 +2089,23 @@ real_owner_work_decision_snapshot(__u32 slot, __u64 cookie)
 #else
 #define SE_WORK_DECISION_SNAPSHOT(slot, cookie) ((void)0)
 #endif
+/* A visit claim found held (held: its value). Returns 1 exactly once per
+ * claim still the same REAL_OWNER_WORK_CLAIM_STUCK_NS after a visitor first
+ * found it held, so a lost release is counted instead of an endless "held". */
+static __attribute__((noinline)) int
+real_owner_claim_stuck(struct se_owk_visit_claim *claim, __u64 held)
+{
+	__u64 now = bpf_ktime_get_ns();
+	if (claim->seen != held) {
+		claim->seen = held;
+		claim->since = now;
+		claim->counted = 0;
+		return 0;
+	}
+	return !claim->counted &&
+	       now - claim->since >= REAL_OWNER_WORK_CLAIM_STUCK_NS &&
+	       __sync_val_compare_and_swap(&claim->counted, 0, 1) == 0;
+}
 /* One reap-command step under the visit claim. */
 static __attribute__((noinline)) int real_owner_work_reap_claimed(__u32 slot,
 								  __u64 cookie)
@@ -2041,18 +2116,8 @@ static __attribute__((noinline)) int real_owner_work_reap_claimed(__u32 slot,
 		return SE_OWK_CORRUPT;
 	__u64 held = __sync_val_compare_and_swap(&claim->claim, 0, cookie);
 	if (held) {
-		__u64 now = bpf_ktime_get_ns();
-		if (claim->seen != held) {
-			claim->seen = held;
-			claim->since = now;
-			claim->counted = 0;
-		} else if (!claim->counted &&
-			   now - claim->since >=
-				   REAL_OWNER_WORK_CLAIM_STUCK_NS &&
-			   __sync_val_compare_and_swap(&claim->counted, 0, 1) ==
-				   0) {
+		if (real_owner_claim_stuck(claim, held))
 			real_owner_work_sync_count(REAL_OWNER_WORK_SYNC_STUCK);
-		}
 		return SE_OWK_CLAIM_HELD;
 	}
 	claim->seen = 0;
@@ -2160,6 +2225,121 @@ static __attribute__((noinline)) void real_owner_work_sync_return(__u32 settled,
 #define SE_WORK_SYNC_RETURN(settled, site) \
 	real_owner_work_sync_return((settled), (site))
 #endif
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_TASK_SYNC_RETURN_CANDIDATE
+#if !defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE) || \
+	!defined(ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE)
+#error "the synchronous TASK return requires the synchronous WORK return and credit at exit"
+#endif
+/* Synchronous TASK return: the program that settles a death with its lease
+ * released returns the TASK credit itself, so a dead task's slot never waits
+ * for the userspace reaper (a stopped or starved node agent). The reaper
+ * stays the recovery path. Per-TASK visit claim, as for WORK: the
+ * synchronous return holds it for its whole sequence, the reap command for
+ * one step; a visitor that finds it held touches nothing. The claim is the
+ * only TASK return outside the reaper, so with it held a charge carrying the
+ * claimed cookie can be returned (and its slot reused) only by the holder:
+ * no credit is returned twice. */
+#define SE_OR_CLAIM_HELD 5
+/* The charge no longer carries the visited cookie: returned (by the
+ * synchronous return between two reaper steps) or reused. Final for that
+ * cookie, so the reaper drops its cached visit and retry. */
+#define SE_OR_STALE 6
+#define REAL_OWNER_TASK_SYNC_STEPS 33
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, SE_OL_TASKS);
+	__type(key, __u32);
+	__type(value, struct se_owk_visit_claim);
+} se_ol_visit_claims SEC(".maps");
+/* One TASK reap-command step under the visit claim: SE_OR_CLAIM_HELD while
+ * the synchronous return holds it (the reaper treats it as final for that
+ * cookie: the holder finishes it or emits TASK_DEAD again), SE_OR_STALE when
+ * the charge no longer carries the cookie. */
+static __attribute__((noinline)) int real_owner_task_reap_claimed(__u32 slot,
+								  __u64 cookie)
+{
+	struct se_oc_charge *charge = charge_lookup(slot);
+	struct se_owk_visit_claim *claim =
+		bpf_map_lookup_elem(&se_ol_visit_claims, &slot);
+	if (!charge || !claim)
+		return SE_OR_FAULT;
+	__u64 held = __sync_val_compare_and_swap(&claim->claim, 0, cookie);
+	if (held) {
+		if (real_owner_claim_stuck(claim, held))
+			real_owner_exit_count(REAL_OWNER_EXIT_TASK_SYNC_STUCK);
+		return SE_OR_CLAIM_HELD;
+	}
+	claim->seen = 0;
+	/* The charge no longer carries this cookie: returned (or reused) after
+	 * the caller read it. Nothing of that charge is left to reap. */
+	int result = *(volatile __u64 *)&charge->cookie != cookie ?
+			     SE_OR_STALE :
+			     se_or_task_visit(slot);
+	(void)__sync_val_compare_and_swap(&claim->claim, cookie, 0);
+	return result;
+}
+struct real_owner_task_sync_ctx {
+	__u32 slot;
+	int result;
+};
+static long real_owner_task_sync_step(__u64 index, void *raw)
+{
+	struct real_owner_task_sync_ctx *ctx = raw;
+	(void)index;
+	ctx->result = se_or_task_visit(ctx->slot);
+	return ctx->result != SE_OR_PROGRESS;
+}
+/* Called at a settling program's top level, after its lease is released and
+ * TASK_DEAD was emitted (the bpf_loop ctx lives in this frame). The claim is
+ * tried once; under it the charge must still carry the settled cookie. The
+ * reaper's visit steps run unchanged, at most as many as one reaper visit
+ * runs. Anything but RETURNED or ELSEWHERE emits TASK_DEAD again, so the
+ * reaper always has a recovery wakeup. */
+static __attribute__((noinline)) void real_owner_task_sync_return(__u32 slot,
+								  __u64 cookie)
+{
+	if (slot >= SE_OL_TASKS || !cookie) {
+		real_owner_exit_count(REAL_OWNER_EXIT_TASK_SYNC_FAULT);
+		return;
+	}
+	struct se_oc_charge *charge = charge_lookup(slot);
+	struct se_owk_visit_claim *claim =
+		bpf_map_lookup_elem(&se_ol_visit_claims, &slot);
+	if (!charge || !claim) {
+		real_owner_exit_count(REAL_OWNER_EXIT_TASK_SYNC_FAULT);
+		SE_REAP_EVENT(TASK_DEAD, slot, cookie);
+		return;
+	}
+	if (__sync_val_compare_and_swap(&claim->claim, 0, cookie)) {
+		real_owner_exit_count(REAL_OWNER_EXIT_TASK_SYNC_ELSEWHERE);
+		return;
+	}
+	struct real_owner_task_sync_ctx ctx = {
+		.slot = slot,
+		.result = SE_OR_PENDING,
+	};
+	if (*(volatile __u64 *)&charge->cookie != cookie)
+		ctx.result = SE_OR_EMPTY;
+	else if (bpf_loop(REAL_OWNER_TASK_SYNC_STEPS, real_owner_task_sync_step,
+			  &ctx, 0) < 0)
+		ctx.result = SE_OR_PENDING;
+	(void)__sync_val_compare_and_swap(&claim->claim, cookie, 0);
+	if (ctx.result == SE_OR_RETURNED || ctx.result == SE_OR_EMPTY) {
+		real_owner_exit_count(ctx.result == SE_OR_RETURNED ?
+					      REAL_OWNER_EXIT_TASK_SYNC_RETURNED :
+					      REAL_OWNER_EXIT_TASK_SYNC_ELSEWHERE);
+		return;
+	}
+	real_owner_exit_count(ctx.result == SE_OR_FAULT ?
+				      REAL_OWNER_EXIT_TASK_SYNC_FAULT :
+				      REAL_OWNER_EXIT_TASK_SYNC_PENDING);
+	SE_REAP_EVENT(TASK_DEAD, slot, cookie);
+}
+#define SE_TASK_SYNC_RETURN(slot, cookie) \
+	real_owner_task_sync_return((slot), (cookie))
+#else
+#define SE_TASK_SYNC_RETURN(slot, cookie) ((void)0)
+#endif
 SEC("syscall")
 int opaque_real_reap(struct opaque_real_reap_command *args)
 {
@@ -2172,6 +2352,9 @@ int opaque_real_reap(struct opaque_real_reap_command *args)
 					     255;
 	if (kind != 2 || slot >= SE_OL_TASKS)
 		return 255;
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_TASK_SYNC_RETURN_CANDIDATE
+	return real_owner_task_reap_claimed(slot, cookie);
+#else
 	struct se_oc_charge *charge = charge_lookup(slot);
 	if (!charge)
 		return SE_OR_FAULT;
@@ -2180,6 +2363,7 @@ int opaque_real_reap(struct opaque_real_reap_command *args)
 	if (charge->cookie != cookie)
 		return SE_OR_PENDING;
 	return se_or_task_visit(slot);
+#endif
 }
 #endif
 
@@ -2599,11 +2783,43 @@ struct {
 #include "shared_exec_interp_continuation.h"
 #endif
 
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* Defined after the product publisher header (opaque_real_adopt_state). */
+static int real_owner_adopting_frame(__u64 cgroup, __u32 tgid, __u64 locator);
+/* Defined after the se_binding_roots map: +1 to this binding's own-limit QUOTA
+ * refusal count (work=1 WORK share, work=0 TASK share). */
+static void real_owner_binding_refused(__u32 slot, int work);
+#endif
 static __always_inline int real_owner_failure_scope(void)
 {
 	__u64 cgroup = bpf_get_current_cgroup_id();
-	return real_owner_image_configured() && cgroup &&
-	       se_opaque_real_route_index(&cgroup) != 0;
+	if (!real_owner_image_configured() || !cgroup)
+		return 0;
+	const __u64 *locator = se_opaque_real_route_index(&cgroup);
+	if (!locator)
+		return 0;
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+	/* Open a failure frame only for a task that is owned or becoming owned:
+	 * its route is actively adopting its own thread group (the init adopted
+	 * mid-exec, whose TASK the adoption inserts only after creds_for_exec),
+	 * or it has a TASK directory entry. An exec with neither - a runtime
+	 * entry that never got a TASK, any other task in an adopting route -
+	 * gets no frame, so the shared frame maps hold only owned execs. A missing frame for an owned
+	 * exec is the fail-closed STORAGE fault this guards against, so the test
+	 * is inclusive. Order matters: the adopting state is read first, then the
+	 * TASK, so an adoption that inserts the TASK and clears adopting between
+	 * the two reads is still caught by the TASK read (adopting is cleared
+	 * only after the TASK is inserted). */
+	struct task_struct *t = bpf_get_current_task_btf();
+	if (real_owner_adopting_frame(cgroup, BPF_CORE_READ(t, tgid), *locator))
+		return 1;
+	__u64 task = (__u64)t;
+	if (SE_OL_LOOKUP(&task))
+		return 1;
+	return 0;
+#else
+	return 1;
+#endif
 }
 static __always_inline int real_owner_failure_frame_ready(__u64 key, __u64 bprm)
 {
@@ -2907,13 +3123,43 @@ static __attribute__((noinline)) __u64 real_owner_setns_target(void)
 	return faults ? se_k3_ns_target(v, faults) : 0;
 }
 #define REAL_OWNER_SETNS_TARGET() real_owner_setns_target()
+/* K3: the fsmount whose sticky count real_owner_fsmount_settle may take
+ * back: kind is the route slot + 1, inum its incarnation (se_k3_ns_note,
+ * with the setns stash's fault count). Every fsmount the barrier judges
+ * clears it first, so a mark is always this call's. */
+struct {
+	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, int);
+	__type(value, struct se_k3_ns_stash);
+} real_owner_fsmount_marks SEC(".maps");
+static __attribute__((noinline)) int real_owner_fsmount_mark(__u32 slot1,
+							     __u32 incarnation)
+{
+	__u64 *faults = real_owner_ns_fault_count();
+	struct se_k3_ns_stash *v = bpf_task_storage_get(
+		&real_owner_fsmount_marks, bpf_get_current_task_btf(), 0,
+		BPF_LOCAL_STORAGE_GET_F_CREATE);
+	if (faults)
+		se_k3_ns_note(v, faults, slot1, incarnation);
+	return 0;
+}
+#define REAL_OWNER_FSMOUNT_MARK(slot1, incarnation) \
+	real_owner_fsmount_mark(slot1, incarnation)
 #else
+#define REAL_OWNER_FSMOUNT_MARK(slot1, incarnation) ((void)0)
 #define REAL_OWNER_SETNS_TARGET() 0
 #endif
-/* setns: 0 for another operation, 1 for a setns, 2 for a setns with
- * nstype 0 or CLONE_NEWNS (the only ones that read the target). */
-static __attribute__((noinline)) int real_owner_root_barrier_coverage(int setns)
+/* How an untracked task's operation counts under Audit (K3). */
+#define REAL_OWNER_HOW_STICKY 0
+#define REAL_OWNER_HOW_SETNS 1 /* names a type the target is not read for */
+#define REAL_OWNER_HOW_SETNS_TARGET 2 /* nstype 0 or CLONE_NEWNS */
+#define REAL_OWNER_HOW_LIVE 3 /* fsopen, fsconfig(CMD_CREATE): no mount */
+#define REAL_OWNER_HOW_FSMOUNT 4
+static __attribute__((noinline)) int real_owner_root_barrier_coverage(int how)
 {
+	if (how == REAL_OWNER_HOW_FSMOUNT)
+		REAL_OWNER_FSMOUNT_MARK(0, 0);
 	__u64 cgroup = bpf_get_current_cgroup_id();
 	if (!cgroup)
 		return 0; /* ROOT_BARRIER_TASK_NOT_COVERED */
@@ -2933,9 +3179,11 @@ static __attribute__((noinline)) int real_owner_root_barrier_coverage(int setns)
 	/* K3: looked up before the lock (never under it). */
 	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
 	__u64 key = (__u64)bpf_get_current_task_btf();
-	int untracked = setns && !bpf_map_lookup_elem(&se_opaque_keys, &key);
-	__u64 target = untracked && setns == 2 ? REAL_OWNER_SETNS_TARGET() : 0;
-	int coverage = 0;
+	int untracked = how && !bpf_map_lookup_elem(&se_opaque_keys, &key);
+	__u64 target = untracked && how == REAL_OWNER_HOW_SETNS_TARGET ?
+			       REAL_OWNER_SETNS_TARGET() :
+			       0;
+	int coverage = 0, mark = 0;
 	bpf_spin_lock(&a->lock);
 	if ((__u32)loc != a->payload_slot ||
 	    (__u32)(loc >> 32) != a->incarnation || !a->incarnation ||
@@ -2945,6 +3193,8 @@ static __attribute__((noinline)) int real_owner_root_barrier_coverage(int setns)
 		coverage = 1; /* ROOT_BARRIER_TASK_COVERED */
 	else if (a->execution_class != 1)
 		coverage = 2;
+	else if (untracked && how == REAL_OWNER_HOW_FSMOUNT)
+		mark = se_k3_fsmount_locked(k3);
 	else
 		/* Live mode switch K3: the barrier judges only an operation it
 		 * would deny, so an Audit route here is a root or mount
@@ -2953,24 +3203,100 @@ static __attribute__((noinline)) int real_owner_root_barrier_coverage(int setns)
 		 * route's own mount namespace, or with nstype 0 into a
 		 * namespace that is neither a mount nor a user one. */
 		se_k3_untracked_locked(
-			k3, untracked && se_k3_setns_own_locked(
-						 k3, a->incarnation,
-						 target >> 32, (__u32)target));
+			k3, untracked && (how == REAL_OWNER_HOW_LIVE ||
+					  se_k3_setns_own_locked(
+						  k3, a->incarnation,
+						  target >> 32, (__u32)target)));
 	bpf_spin_unlock(&a->lock);
+	if (mark)
+		REAL_OWNER_FSMOUNT_MARK(slot + 1, (__u32)(loc >> 32));
 	return coverage;
 }
 /* Expanded only in root_barrier_judge, whose parameters `op` and `arg` name
- * the operation and, for a setns, its nstype (TestK3SourcePins pins both;
- * 0x20000 is CLONE_NEWNS). */
-#define ROOT_BARRIER_COVERED(task)                                      \
-	real_owner_root_barrier_coverage(op != ROOT_BARRIER_SETNS ? 0 : \
-					 !arg || arg == 0x20000	  ? 2 : \
-								    1)
+ * the operation and, for a setns, its nstype (TestK3SourcePins pins both). */
+static __always_inline int real_owner_barrier_how(__u32 op, __u64 arg);
+#define ROOT_BARRIER_COVERED(task) \
+	real_owner_root_barrier_coverage(real_owner_barrier_how(op, arg))
 /* The task_alloc body runs inline in
  * opaque_real_owner_child_source_candidate, before the product allocates
  * any state for the child. */
 #define ROOT_BARRIER_NO_TASK_ALLOC_PROGRAM
 #include "../../../common/root_barrier.h"
+/* fsconfig: only FSCONFIG_CMD_CREATE. A successful fsmount leaves its fs fd
+ * ready for FSCONFIG_CMD_RECONFIGURE (no fspick needed), which could turn
+ * the mounted subset=pid procfs into a whole one: sticky. */
+static __always_inline int real_owner_barrier_how(__u32 op, __u64 arg)
+{
+	if (op == ROOT_BARRIER_SETNS)
+		return !arg || arg == ROOT_BARRIER_CLONE_NEWNS ?
+			       REAL_OWNER_HOW_SETNS_TARGET :
+			       REAL_OWNER_HOW_SETNS;
+	if (op != ROOT_BARRIER_NEW_MOUNT)
+		return REAL_OWNER_HOW_STICKY;
+	switch (root_barrier_syscall_nr()) {
+	case 430: // fsopen
+		return REAL_OWNER_HOW_LIVE;
+	case 431: // fsconfig, FSCONFIG_CMD_CREATE
+		return (__u32)root_barrier_syscall_arg(1) == 6 ?
+			       REAL_OWNER_HOW_LIVE :
+			       REAL_OWNER_HOW_STICKY;
+	case 432: // fsmount
+		return REAL_OWNER_HOW_FSMOUNT;
+	}
+	return REAL_OWNER_HOW_STICKY;
+}
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* The private procfs of a runtime exec entry (runc's subset=pid mount). An
+ * fsmount by an untracked task was counted sticky at its capability check
+ * (se_k3_fsmount_locked). fsmount then calls mount_too_revealing(sb, flags)
+ * with the superblock it is about to mount, before the mount exists: the
+ * count is taken back here only if that is a procfs with subset=pid, whose
+ * PID namespace is not the host's. Whole procfs (writable sysctl and
+ * sysrq-trigger), a procfs of the host and every other filesystem stay
+ * sticky. So does everything when this program does not run: it is missing
+ * on this kernel (optional: sharedFsmountSettleProgram), inlined, or skipped
+ * on a same-CPU recursion. The mark is consumed on every run. */
+/* An enum, as in the kernel: CO-RE does not match an int field to one. */
+enum proc_pidonly___se_settle { SE_SETTLE_PIDONLY_ON = 1 };
+struct proc_fs_info___se_settle {
+	struct pid_namespace *pid_ns;
+	enum proc_pidonly___se_settle pidonly;
+} __attribute__((preserve_access_index));
+SEC("fentry/mount_too_revealing")
+int BPF_PROG(real_owner_fsmount_settle, const struct super_block *sb)
+{
+	__u64 *faults = real_owner_ns_fault_count();
+	struct se_k3_ns_stash *v =
+		bpf_task_storage_get(&real_owner_fsmount_marks,
+				     bpf_get_current_task_btf(), 0, 0);
+	if (!v || !faults)
+		return 0;
+	__u64 mark = se_k3_ns_target(v, faults);
+	v->kind = 0;
+	v->inum = 0;
+	__u32 slot = (__u32)(mark >> 32) - 1;
+	if (!mark || slot >= SE_ROUTE_CAPACITY || root_barrier_compat() ||
+	    root_barrier_syscall_nr() != 432 ||
+	    BPF_CORE_READ(sb, s_magic) != 0x9fa0) /* PROC_SUPER_MAGIC */
+		return 0;
+	struct proc_fs_info___se_settle *info = NULL;
+	if (BPF_CORE_READ_INTO(&info, sb, s_fs_info) || !info)
+		return 0;
+	if (!bpf_core_field_exists(info->pidonly) ||
+	    !bpf_core_field_exists(info->pid_ns) ||
+	    BPF_CORE_READ(info, pidonly) != SE_SETTLE_PIDONLY_ON ||
+	    !BPF_CORE_READ(info, pid_ns, level)) /* the host's, or unread */
+		return 0;
+	struct se_route_anchor *a = se_opaque_real_route_anchor(&slot);
+	struct se_k3_route *k3 = real_owner_k3_lookup(slot);
+	if (!a)
+		return 0;
+	bpf_spin_lock(&a->lock);
+	se_k3_settle_locked(k3, (__u32)mark);
+	bpf_spin_unlock(&a->lock);
+	return 0;
+}
+#endif
 /* The barrier's task_alloc body, off the source program's frame: inline,
  * its locals would push that program's combined stack past 512 bytes.
  * Returns nonzero when the barrier denies the clone. */
@@ -3401,23 +3727,44 @@ real_owner_child_start_work(struct se_ol_payload_handle *parent,
 {
 	if (se_owk_bind_owner(parent) != SE_OL_OK)
 		return -1;
-	/* begin's CONTENDED: a sibling charged the chosen bit (its credit, not
-	 * ours) and our pin was rolled back. Each lost attempt still consumes a
-	 * sequence cookie and task->next_work_sequence (SE_OWK_COOKIE_LIMIT). */
+	/* begin's OWN_RACE: another WORK of this account charged the chosen bit
+	 * (its credit, not ours) and our pin was rolled back; CONTENDED: this
+	 * task's owner was busy. Each lost attempt still consumes a sequence
+	 * cookie and task->next_work_sequence (SE_OWK_COOKIE_LIMIT). other stays
+	 * 0 only while every attempt was OWN_RACE (branchless: no new verifier
+	 * state in the rolled loop). */
 	int began = SE_OL_CONTENDED;
+	__u32 other = 0;
 #pragma clang loop unroll(disable)
 	for (__u32 attempt = 0; attempt < SE_PROFILE_WORK_RETRIES; attempt++) {
 		__u32 work_slot = 0;
-		if (se_owk_choose(parent, &work_slot) != SE_OL_OK)
+		int chose = se_owk_choose(parent, &work_slot);
+		if (chose != SE_OL_OK) {
+			/* A full own WORK share is a per-container limit (-5),
+			 * not a node fault; the caller counts it apart in QUOTA.
+			 * QUOTA is a publisher-only cell, so -5 is too. */
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+			if (chose == SE_OL_QUOTA)
+				return -5;
+#endif
 			return -1;
+		}
 		began = se_owk_begin(parent, work_slot, ticket);
-		if (began != SE_OL_CONTENDED)
+		other |= (__u32)began ^ (__u32)SE_OL_OWN_RACE;
+		if (began != SE_OL_CONTENDED && began != SE_OL_OWN_RACE)
 			break;
 	}
 	if (began != SE_OL_OK) {
 		/* Bound exhausted: recoverable contention, refused uncharged. */
-		if (began == SE_OL_CONTENDED)
+		if (began == SE_OL_CONTENDED || began == SE_OL_OWN_RACE)
 			SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_WORK_RETRY);
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+		/* Every attempt lost inside this account: the container's own
+		 * share is contended, its own limit like a full share. */
+		if (began == SE_OL_QUOTA ||
+		    (began == SE_OL_OWN_RACE && !other))
+			return -5;
+#endif
 		return -1;
 	}
 	if (se_owk_attach_owner(parent, ticket) != SE_OL_OK ||
@@ -3610,14 +3957,36 @@ real_owner_policy_bridge(struct se_ol_payload_handle *owner, __u64 scope,
 	struct se_owk_ticket ticket = {};
 	struct se_owk_semantic_handle semantic = {};
 	struct se_invocation *work = 0;
+	/* Set only when the exec's own WORK share is full or
+	 * contended (-5), so the failed path returns -5 (QUOTA) and the caller
+	 * marks the quarantine quota-only. Every other failure, including a
+	 * failed semantic_open after a successful charge, returns -1 (a real
+	 * fault). */
+	int limit_fault = 0;
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_EVAL_WORK_WITNESS_DIAGNOSTIC
 	real_owner_eval_work_outcome(0);
 #endif
-	if (real_owner_child_start_work(owner, &ticket)) {
+	int eval_wr = real_owner_child_start_work(owner, &ticket);
+	if (eval_wr) {
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_EVAL_WORK_WITNESS_DIAGNOSTIC
 		real_owner_eval_work_outcome(ticket.held ? 2 : 1);
 #endif
-		SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_EVAL_WORK);
+		/* -5: the binding's own WORK share is full or contended. A
+		 * per-container limit counted apart in QUOTA, not the node-wide
+		 * EVAL_WORK. QUOTA is a publisher-only cell, as is a -5 from
+		 * start_work. */
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+		if (eval_wr == -5) {
+			__u64 bscope = 0;
+			__u32 bslot = 0, bincarnation = 0;
+			if (se_owk_owner_snapshot(owner, &bscope, &bslot,
+						  &bincarnation) == SE_OL_OK)
+				real_owner_binding_refused(bslot, 1);
+			SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_QUOTA);
+			limit_fault = 1;
+		} else
+#endif
+			SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_EVAL_WORK);
 		goto failed;
 	}
 	if (se_owk_semantic_open(owner, &ticket, &semantic, &work) != SE_OL_OK)
@@ -3665,9 +4034,16 @@ failed:
 		else if (ticket.stage == 3)
 			(void)se_owk_done(owner, &ticket);
 	}
-	return -1;
+	return limit_fault ? -5 : -1;
 }
 #endif
+/* PF_IO_WORKER from include/linux/sched.h: the kernel sets it on a kernel
+ * worker task (PF_IO_WORKER); the refusal below applies only when IG did not
+ * see this one qualified. Verified 0x10 at kernel v6.12 and v6.18
+ * (the value has been stable since the flag was renumbered in 5.x). Not in BTF
+ * (it is a macro), so it is spelled here and read from task_struct->flags with
+ * CO-RE. */
+#define SE_PF_IO_WORKER 0x10U
 static __attribute__((noinline)) int
 real_owner_child_prepare(const struct se_route_claim *claim,
 			 __u64 *parent_cookie_out)
@@ -3676,6 +4052,10 @@ real_owner_child_prepare(const struct se_route_claim *claim,
 		return -1;
 	*parent_cookie_out = 0;
 	struct se_ol_payload_handle parent = {};
+	/* Refusal code returned via close_parent: -1 for a fault, -5 when the
+	 * binding's own WORK share is full or contended (a per-container limit
+	 * the caller counts as QUOTA, not SOURCE). */
+	int rc = -1;
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 	/* SUB-10297: a fork whose parent has no TASK at all (no se_opaque_keys
 	 * entry: a task that entered the route after its birth, such as a
@@ -3690,12 +4070,70 @@ real_owner_child_prepare(const struct se_route_claim *claim,
 	if (real_owner_child_open_parent(&parent) != SE_OL_OK)
 		return -1;
 #endif
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+	/* A fork IG does not support: the parent is live and charged (open_parent
+	 * succeeded) but exactly SE_TASK_LIVE - IG did not see it qualified - AND
+	 * the forking task is a kernel worker (PF_IO_WORKER). Refuse it here,
+	 * before any WORK is charged; counted apart in UNSUPPORTED (-4), not
+	 * SOURCE. The predicate is deliberately narrow, so adjacent real faults
+	 * stay on the normal path, in Total:
+	 *   - exactly SE_TASK_LIVE (4), so a quarantined parent (the reader ORs
+	 *     SE_TASK_QUARANTINED 2 onto its LIVE/QUALIFIED bits, so flags is 6 or
+	 *     7, never 4) stays a real fault;
+	 *   - AND PF_IO_WORKER, so a normal process left unqualified because IG's
+	 *     own qualification failed (a missed fork event, a missing receipt, a
+	 *     claim mismatch) is LIVE without the flag and stays a real fault.
+	 * A cookie/scope/version mismatch (not LIVE) is likewise left to
+	 * start_work and the normal snapshot_held -> fault_ticket path below.
+	 * current is the forking parent in this lsm/task_alloc source, so its PF
+	 * flag is read after the locked begin/end (no call between them). */
+	{
+		struct se_task_state *pstate = 0;
+		int parent_live = 0;
+		int parent_quarantined = 0;
+		int parent_quota = 0;
+		if (se_op_task_semantic_begin(&parent, &pstate) == SE_OL_OK) {
+			parent_live = pstate->flags == SE_TASK_LIVE;
+			/* Read the quota-only mark in the SAME locked
+			 * section as the quarantine flag, so the two cannot be read
+			 * across a concurrent change. */
+			if (pstate->flags & SE_TASK_QUARANTINED) {
+				parent_quarantined = 1;
+				parent_quota = (pstate->flags & SE_TASK_QUOTA_HOLD) ?
+						       1 :
+						       0;
+			}
+			se_op_task_semantic_end(&parent, &pstate);
+		}
+		if (parent_quarantined) {
+			/* A fork whose parent is quarantined cannot
+			 * inherit a usable identity. Refuse before any WORK is
+			 * charged, so nothing stays behind (no account fault). A
+			 * quarantine caused only by the container's WORK limit
+			 * counts as QUOTA (-5, outside Total); a real-fault
+			 * quarantine counts in Total as SOURCE (-1). The mark is
+			 * only read here, never set on the fork path. */
+			(void)se_ol_payload_close(&parent);
+			return parent_quota ? -5 : -1;
+		}
+		if (parent_live) {
+			struct task_struct *cur = bpf_get_current_task_btf();
+			if (BPF_CORE_READ(cur, flags) & SE_PF_IO_WORKER) {
+				(void)se_ol_payload_close(&parent);
+				return -4;
+			}
+		}
+	}
+#endif
 	struct se_owk_ticket ticket = {};
-	if (real_owner_child_start_work(&parent, &ticket)) {
+	int wr = real_owner_child_start_work(&parent, &ticket);
+	if (wr) {
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_SUCCESSFUL_BIRTH_DIAGNOSTIC
 		if (!ticket.held)
 			real_owner_birth_outcome(0);
 #endif
+		if (wr == -5)
+			rc = -5;
 		goto work_failure;
 	}
 	struct se_owk_semantic_handle semantic = {};
@@ -3730,7 +4168,7 @@ work_failure:
 	}
 close_parent:
 	(void)se_ol_payload_close(&parent);
-	return -1;
+	return rc;
 }
 
 static __attribute__((noinline)) void real_owner_child_missing_target(void)
@@ -3895,6 +4333,9 @@ real_owner_birth_quarantine(__u64 key, __u64 cookie, __u64 locator)
 				if (task->eligibility_version < ~0ULL - 1)
 					task->eligibility_version++;
 			}
+			/* Birth quarantine is a real fault; drop any
+			 * quota-only mark (real-fault-wins). */
+			task->flags &= ~SE_TASK_QUOTA_HOLD;
 			if (task->exec.owned)
 				se_exec_fault_locked(&task->exec);
 			marked = 1;
@@ -4085,8 +4526,12 @@ real_owner_child_prepare_claimed(struct task_struct *child,
 		if (admission == SE_ROUTE_STRICT_FAULT ||
 		    admission == SE_ROUTE_AUDIT_FAULT ||
 		    admission == SE_ROUTE_INVARIANT_FAULT) {
-			SE_RATE_ATTEMPT(0);
-			SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);
+			if (se_route_claim_refused_adoption(&claim)) {
+				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);
+			} else {
+				SE_RATE_ATTEMPT(0);
+				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);
+			}
 		}
 #endif
 		*mode_out = admission == SE_ROUTE_STRICT_FAULT ||
@@ -4106,14 +4551,43 @@ real_owner_child_prepare_claimed(struct task_struct *child,
 		return -1;
 	}
 	__u64 parent_cookie = 0;
-	int result = clone_flags & (1ULL << 33) ?
-			     -1 :
-			     real_owner_child_prepare(&claim, &parent_cookie);
+	int result;
+	if (clone_flags & (1ULL << 33)) {
+		/* A fork that IG does not support. In the publisher build it is
+		 * counted apart (-4, UNSUPPORTED, outside Total); otherwise a
+		 * plain source refusal. */
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+		result = -4;
+#else
+		result = -1;
+#endif
+	} else {
+		result = real_owner_child_prepare(&claim, &parent_cookie);
+	}
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 	/* SUB-10297: ENTRY (no TASK at all) is counted against the birth
 	 * attempt above and kept outside Total; the fork is refused as -1. */
 	if (result == -3) {
 		SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ENTRY);
+		(void)real_owner_child_release_claim(&claim);
+		return -1;
+	}
+	/* A fork IG does not support (a kernel worker task IG did not see
+	 * qualified, or another fork IG does not support): counted against the
+	 * birth attempt above, apart in UNSUPPORTED and outside Total; no WORK was
+	 * charged. Refused as -1. */
+	if (result == -4) {
+		SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_UNSUPPORTED);
+		(void)real_owner_child_release_claim(&claim);
+		return -1;
+	}
+	/* The parent's own WORK share is full or contended: a per-container
+	 * limit, counted against the birth attempt above, apart in QUOTA and
+	 * outside Total; no WORK was charged. Refused as -1, like SOURCE but not
+	 * in the rate. */
+	if (result == -5) {
+		SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_QUOTA);
+		real_owner_binding_refused(claim.slot, 1);
 		(void)real_owner_child_release_claim(&claim);
 		return -1;
 	}
@@ -4135,8 +4609,16 @@ real_owner_child_prepare_claimed(struct task_struct *child,
 #endif
 		return 0;
 	}
-	if (!result)
+	if (!result) {
 		result = -2;
+#ifdef SE_REAL_OWNER_BIRTH_QUALIFY
+		/* The claim could not be parked: no target runs for this child,
+		 * so its unstamped receipt would linger until exit. Drop it now,
+		 * as the target's missing-target path does. */
+		__u64 unparked = (__u64)child;
+		(void)bpf_map_delete_elem(&opaque_birth_receipts, &unparked);
+#endif
+	}
 #endif
 	int released = real_owner_child_release_claim(&claim);
 	if (released && result == 0)
@@ -4227,6 +4709,13 @@ long BPF_PROG(opaque_real_owner_child_source_candidate,
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 	se_birth_park_abandon(&mode);
 #endif
+#ifdef SE_REAL_OWNER_BIRTH_QUALIFY
+	/* The tail call to the target was missed (empty slot or exhausted
+	 * budget): the parked child is never constructed, so its unstamped
+	 * receipt would linger until exit. Drop it, as the target would. */
+	__u64 missed_child = (__u64)child;
+	(void)bpf_map_delete_elem(&opaque_birth_receipts, &missed_child);
+#endif
 	real_owner_child_missing_target();
 	if (mode == 2 || REAL_OWNER_K3_SOURCE_BIRTH())
 		return -1;
@@ -4287,14 +4776,27 @@ real_owner_child_claimed_construct(struct se_owk_semantic_handle *semantic,
 					committed = status == SE_OL_OK;
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_RATE_CANDIDATE
 					attempted = 1;
-					if (!committed)
+					if (!committed) {
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+						if (status == SE_OL_QUOTA)
+							real_owner_binding_refused(
+								claim.slot, 0);
+#endif
 						real_owner_fail_closed_rate(
+							status == SE_OL_QUOTA ?
+								REAL_OWNER_RATE_OWN_LIMIT :
 							status == SE_OL_LIMIT ?
 								REAL_OWNER_RATE_LIMIT :
 								REAL_OWNER_RATE_CONSTRUCT);
+					}
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_SUCCESSFUL_BIRTH_DIAGNOSTIC
+					/* QUOTA is an own-share LIMIT (SE_OL_QUOTA is past
+					 * CORRUPT, so status + 1 would be [6] "not
+					 * attempted"): record it in the LIMIT cell. */
 					real_owner_birth_outcome(
+						status == SE_OL_QUOTA ?
+							(__u32)SE_OL_LIMIT + 1 :
 						status >= 0 ?
 							(__u32)status + 1 :
 							5);
@@ -4334,6 +4836,19 @@ counted:
 		    admission == SE_ROUTE_INVARIANT_FAULT)
 			*mode_out = 2;
 	}
+#ifdef SE_REAL_OWNER_BIRTH_QUALIFY
+	/* A child the target did not construct - over its TASK quota, a
+	 * construct fault, a target the source never reached (no binding or a
+	 * snapshot that moved), or an admission fault - keeps no birth receipt:
+	 * the receipt is unstamped (no construct ran, so no child_cookie), so
+	 * dropping it changes no verdict, and the shared receipt pool holds only
+	 * births that were constructed. A constructed child keeps its receipt for the source's own
+	 * retirement at exit/free. One delete covers every not-committed path. */
+	if (!committed) {
+		struct task_struct *unborn = child;
+		(void)bpf_map_delete_elem(&opaque_birth_receipts, &unborn);
+	}
+#endif
 	return committed ? 0 : -1;
 }
 /* A child may already be published when a later WORK/TASK close fails. A
@@ -4361,6 +4876,14 @@ real_owner_child_finish(struct task_struct *child, __u32 *mode_out)
 		SE_EXEC_EXCLUSION_WITNESS(2);
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 		se_birth_park_abandon(mode_out);
+#endif
+#ifdef SE_REAL_OWNER_BIRTH_QUALIFY
+		/* The parent did not open: this child is not constructed and its
+		 * receipt is unstamped (no construct ran, so no child_cookie),
+		 * so dropping it changes no verdict and keeps the held child off
+		 * the receipt pool, as the construct-failed path does above. */
+		__u64 unborn_key = (__u64)child;
+		(void)bpf_map_delete_elem(&opaque_birth_receipts, &unborn_key);
 #endif
 		return -3; /* fail-closed rate [8], counted by the caller */
 	}
@@ -4413,6 +4936,14 @@ close_parent:
 	SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_MISSING_TARGET);
 	if (se_ol_payload_close(&parent) != SE_OL_OK)
 		real_owner_child_fault_open_parent(&parent);
+#ifdef SE_REAL_OWNER_BIRTH_QUALIFY
+	/* No target ran (the WORK could not resume or the semantic could not
+	 * open): the child is not constructed and its receipt is unstamped, so
+	 * dropping it changes no verdict and keeps the held child off the
+	 * receipt pool, as the construct-failed path does. */
+	__u64 missed_key = (__u64)child;
+	(void)bpf_map_delete_elem(&opaque_birth_receipts, &missed_key);
+#endif
 	return -1;
 }
 
@@ -5007,6 +5538,17 @@ int BPF_PROG(opaque_real_owner_child_exit_candidate,
 	 * exits before this link was attached). */
 	(void)bpf_map_delete_elem(&opaque_birth_receipts, &key);
 #endif
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_FAILURE_FINAL_RETURN_PROBE
+	/* Retire this task's failure frames at exit, consumed or not, before
+	 * the charge is settled below. An exited task runs no more execs, so a
+	 * frame still open is stale: an exec that never reached the reader (a
+	 * refused adoption that left an adopting-window frame, an aborted exec).
+	 * This bounds the frame maps by live tasks; final_free is the fallback
+	 * for a missed sched_process_exit. The key equals the frame key (the
+	 * current task, checked above). A delete of an absent key is a no-op. */
+	(void)bpf_map_delete_elem(&se_failure_handler_frames, &key);
+	(void)bpf_map_delete_elem(&se_failure_outer_frames, &key);
+#endif
 	/* An uncharged task carries nothing: one directory lookup. */
 	const __u64 *published = SE_OL_LOOKUP(&key);
 	if (!published)
@@ -5084,8 +5626,10 @@ int BPF_PROG(opaque_real_owner_child_exit_candidate,
 				REAL_OWNER_EXIT_DIR_PENDING;
 	real_owner_exit_count(settled ? REAL_OWNER_EXIT_SETTLED_COUNT :
 					REAL_OWNER_EXIT_DIR_PENDING_COUNT);
-	if (settled)
+	if (settled) {
 		SE_REAP_EVENT(TASK_DEAD, lease.slot, lease.cookie);
+		SE_TASK_SYNC_RETURN(lease.slot, lease.cookie);
+	}
 	return 0;
 }
 
@@ -5145,11 +5689,13 @@ real_owner_exit_withdraw_resume(struct se_of_lease *lease,
  * (identity, DEAD, active_leases == 1) or released is a LEASE_FAULT: it
  * stays held, so the reaper never retires the tombstone nor withdraws the
  * key and the slot stays charged (fail-closed). Returns 1 when the
- * tombstone stays (FREE_PENDING), 0 when the withdrawal completed. */
+ * tombstone stays (FREE_PENDING), 0 when the withdrawal completed;
+ * *released is 1 only when the lease was released. */
 static __attribute__((noinline)) int
 real_owner_exit_finish_pending(__u64 key,
 			       struct real_owner_exit_tombstone *tomb,
-			       struct task_struct *physical, int resume)
+			       struct task_struct *physical, int resume,
+			       int *released)
 {
 	__u64 cookie = tomb->cookie, locator = tomb->locator;
 	__u32 slot = tomb->slot;
@@ -5187,7 +5733,8 @@ real_owner_exit_finish_pending(__u64 key,
 		tomb->stage = REAL_OWNER_EXIT_FREE_PENDING;
 	real_owner_exit_count(result == SE_OL_OK ? REAL_OWNER_EXIT_DIR_RESUMED :
 						   REAL_OWNER_EXIT_DIR_FAULTED);
-	if (!exact || se_of_release(&lease, physical) != SE_OL_OK)
+	*released = exact && se_of_release(&lease, physical) == SE_OL_OK;
+	if (!*released)
 		real_owner_exit_count(REAL_OWNER_EXIT_LEASE_FAULT);
 	else
 		SE_REAP_EVENT(TASK_DEAD, slot, cookie);
@@ -5215,8 +5762,9 @@ real_owner_exit_tomb_stale(__u64 key, struct real_owner_exit_tombstone *tomb,
 		 * is the reaper's, which may retire (delete) it at any time. */
 		__u64 cookie = tomb->cookie;
 		__u32 slot = tomb->slot, account = tomb->account;
-		int stays =
-			real_owner_exit_finish_pending(key, tomb, physical, 0);
+		int released = 0;
+		int stays = real_owner_exit_finish_pending(key, tomb, physical,
+							   0, &released);
 		real_owner_exit_count(REAL_OWNER_EXIT_FREED);
 		SE_REAP_EVENT(TASK_FREED, slot, cookie);
 		if (stays)
@@ -5301,8 +5849,10 @@ real_owner_exit_free(struct task_struct *physical)
 	/* Normally retired at exit; retire a receipt whose exit-time delete
 	 * failed. Exact match only. */
 	real_owner_exit_retire_receipt(key, cookie, locator);
+	int released = 0;
 	int stays = stage == REAL_OWNER_EXIT_DIR_PENDING &&
-		    real_owner_exit_finish_pending(key, tomb, physical, 1);
+		    real_owner_exit_finish_pending(key, tomb, physical, 1,
+						   &released);
 	/* Emit before the delete: a drained LIVE implies every wakeup. */
 	real_owner_exit_count(REAL_OWNER_EXIT_FREED);
 	SE_REAP_EVENT(TASK_FREED, slot, cookie);
@@ -5314,13 +5864,18 @@ real_owner_exit_free(struct task_struct *physical)
 		return 1;
 #endif
 	(void)real_owner_exit_tomb_delete(key, tomb->account);
+	/* A DIR_PENDING exit whose withdrawal this free just completed and
+	 * released (a SETTLED exit already ran its own synchronous return). */
+	if (stage == REAL_OWNER_EXIT_DIR_PENDING && released)
+		SE_TASK_SYNC_RETURN(slot, cookie);
 	return 1;
 }
 #endif
 /* Exact physical death is the only source of the DEAD transition. This
  * callback settles exec/reader and certifies an empty native owner account.
- * Nonempty native refs remain pending for a future source-owned closer; this
- * callback never refunds a TASK or WORK credit. */
+ * Nonempty native refs remain pending for a future source-owned closer. It
+ * returns a TASK or WORK credit only through the synchronous returns, under
+ * their visit claims (SE_WORK_SYNC_RETURN, SE_TASK_SYNC_RETURN). */
 SEC("lsm/task_free")
 int BPF_PROG(opaque_real_owner_child_final_free_candidate,
 	     struct task_struct *physical)
@@ -5360,7 +5915,20 @@ int BPF_PROG(opaque_real_owner_child_final_free_candidate,
 	struct se_of_lease lease = {};
 	/* On failure the receipt survives and a reused address is quarantined:
 	 * fail-closed, an accepted availability cost. */
-	if (se_of_record_death(physical, &lease) == SE_OL_OK) {
+	int death = se_of_record_death(physical, &lease);
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE
+	/* An uncharged task is STALE (no entry at its key). With a charge still
+	 * published at the key, a refusal other than CONTENDED (this task never
+	 * owned it) leaves that charge LIVE for a freed task: counted, since no
+	 * reaper visit can see it. */
+	if (death != SE_OL_OK && death != SE_OL_CONTENDED) {
+		__u64 death_key = (__u64)physical;
+		const __u64 *published = SE_OL_LOOKUP(&death_key);
+		if (published && se_ol_load_scalar(published))
+			real_owner_exit_count(REAL_OWNER_EXIT_FREE_DEATH_FAULT);
+	}
+#endif
+	if (death == SE_OL_OK) {
 		(void)real_owner_child_exec_death(&lease, physical);
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE
 		SE_WORK_SYNC_RETURN(real_owner_child_work_death(&lease),
@@ -5386,20 +5954,26 @@ int BPF_PROG(opaque_real_owner_child_final_free_candidate,
 		/* Withdraw the directory entry before this address can be reused
 		 * (full/shared_pool_opaque_final_free_candidate.h). Any refusal
 		 * leaves the reaper's ordinary withdrawal as the fallback. */
+		int withdrawn = 0;
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_READER_LIFECYCLE_PROBE
 		/* Mirror se_or_task_terminal_guard: a receipt left at this key
 		 * keeps the key for its consumer; only the reaper retires it. */
 		if (!bpf_map_lookup_elem(&se_exec_terminal_receipts,
 					 &receipt_key))
 #endif
-			(void)se_of_withdraw_directory(&lease, physical);
-		(void)se_of_release(&lease, physical);
+			withdrawn = se_of_withdraw_directory(&lease, physical) ==
+				    SE_OL_OK;
+		int released = se_of_release(&lease, physical) == SE_OL_OK;
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE
 		real_owner_exit_count(REAL_OWNER_EXIT_FALLBACK_FREE);
 #endif
 #ifdef SE_REAP_EVENT
 		SE_REAP_EVENT(TASK_DEAD, lease.slot, lease.cookie);
 #endif
+		/* Only a clean withdrawal and release: a refused one is the
+		 * reaper's ordinary path, not a synchronous-return fault. */
+		if (withdrawn && released)
+			SE_TASK_SYNC_RETURN(lease.slot, lease.cookie);
 	}
 	return 0;
 }
@@ -5476,6 +6050,8 @@ real_owner_reader_quarantine_pending(__u64 physical)
 				if (task->eligibility_version < ~0ULL - 1)
 					task->eligibility_version++;
 			}
+			/* Real fault, drop any quota-only mark. */
+			task->flags &= ~SE_TASK_QUOTA_HOLD;
 			if (task->exec.owned)
 				se_exec_fault_locked(&task->exec);
 		}
@@ -5489,7 +6065,7 @@ real_owner_reader_quarantine_pending(__u64 physical)
  * tail call. A missing target must reopen and quarantine the exact reader;
  * a copied receipt alone can never authorize another physical generation. */
 static __attribute__((noinline)) int
-real_owner_policy_abort_handoff(__u64 physical, __u64 bprm)
+real_owner_policy_abort_handoff(__u64 physical, __u64 bprm, int limit)
 {
 	const struct se_exec_terminal_receipt *receipt =
 		bpf_map_lookup_elem(&se_exec_terminal_receipts, &physical);
@@ -5526,7 +6102,7 @@ real_owner_policy_abort_handoff(__u64 physical, __u64 bprm)
 			0;
 	int aborted = binding && se_op_exec_reader_abort_quarantined(
 					 &owner, &binding->state, bprm,
-					 receipt->invocation) == SE_OL_OK;
+					 receipt->invocation, limit) == SE_OL_OK;
 	int closed = se_ol_payload_close(&owner) == SE_OL_OK;
 	if (aborted && closed)
 		(void)bpf_map_delete_elem(&se_exec_terminal_receipts,
@@ -5702,9 +6278,14 @@ real_owner_policy_close_fault(struct se_ol_payload_handle *owner, __u64 bprm,
 }
 #endif
 static __attribute__((noinline)) int
-real_owner_policy_target_core(struct linux_binprm *bprm)
+real_owner_policy_target_core(struct linux_binprm *bprm, int *limit_out)
 {
 	int suspended = 0;
+	/* Cleared here, set to 1 only when the exec's WORK share was
+	 * full (policy_bridge -> -5). The return value (suspended) is unchanged,
+	 * so the tail-call callers are untouched. */
+	if (limit_out)
+		*limit_out = 0;
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
 	int closed;
 #endif
@@ -5753,6 +6334,8 @@ real_owner_policy_target_core(struct linux_binprm *bprm)
 					recovered);
 			else if (prepared == 1)
 				suspended = 1;
+			else if (prepared == -5 && limit_out)
+				*limit_out = 1;
 		}
 	}
 close_owner:
@@ -5770,6 +6353,10 @@ close_owner:
 	if (closed != SE_OL_OK) {
 		real_owner_policy_close_fault(&owner, (__u64)bprm, suspended);
 		suspended = 0;
+		/* A failed close in this same exec is a real fault: the limit
+		 * must not win over it. */
+		if (limit_out)
+			*limit_out = 0;
 	}
 #else
 	(void)se_ol_payload_close(&owner);
@@ -5871,7 +6458,7 @@ int BPF_PROG(opaque_real_owner_policy_stage_target_candidate,
 		}
 	}
 	(void)real_owner_policy_finish_stage_one(physical, (__u64)bprm);
-	(void)real_owner_policy_abort_handoff(physical, (__u64)bprm);
+	(void)real_owner_policy_abort_handoff(physical, (__u64)bprm, 0);
 	return 0;
 }
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RULE_WINDOW_DIAGNOSTIC
@@ -5904,7 +6491,7 @@ int BPF_PROG(opaque_real_owner_rule_target_candidate, struct linux_binprm *bprm,
 		(void)se_owk_suspended_current(scope, 1, 2);
 	}
 	(void)real_owner_policy_finish_stage_one(physical, (__u64)bprm);
-	(void)real_owner_policy_abort_handoff(physical, (__u64)bprm);
+	(void)real_owner_policy_abort_handoff(physical, (__u64)bprm, 0);
 	return 0;
 }
 /* Load-only ABI probe. No attachment or policy decision uses this program;
@@ -6299,14 +6886,14 @@ close:
  * a possibly absent receipt or a newer mutable route. Cleanup remains exact
  * and best-effort; neither a failure nor an Audit allow grants any role. */
 static __attribute__((always_inline)) inline long
-real_owner_policy_failure(__u64 physical, __u64 bprm, __u32 mode)
+real_owner_policy_failure(__u64 physical, __u64 bprm, __u32 mode, int limit)
 {
 	/* K3: the Audit failure is traced first; a route turned Strict at the
 	 * same incarnation denies. */
 	if (REAL_OWNER_K3_EXEC_FAULT(mode))
 		mode = 2;
 	(void)real_owner_policy_finish_stage_one(physical, bprm);
-	(void)real_owner_policy_abort_handoff(physical, bprm);
+	(void)real_owner_policy_abort_handoff(physical, bprm, limit);
 	return fe_lsm_verdict(mode, 0, 1, 0);
 }
 #ifdef SE_VERDICT_EVENTS
@@ -6316,7 +6903,7 @@ real_owner_policy_failure(__u64 physical, __u64 bprm, __u32 mode)
  * the event goes before the cleanup retires the receipt it reports. */
 static __attribute__((always_inline)) inline long
 real_owner_policy_failure_event(void *ctx, __u64 physical, __u64 bprm,
-				__u32 mode, int emitted)
+				__u32 mode, int emitted, int limit)
 {
 	/* K3: the Audit failure is traced first; a route turned Strict at the
 	 * same incarnation denies, and the fault event says Strict. */
@@ -6329,14 +6916,16 @@ real_owner_policy_failure_event(void *ctx, __u64 physical, __u64 bprm,
 			SE_VERDICT_INFO(mode, SE_VERDICT_FAULT,
 					SE_VERDICT_INFO_PASS_UNKNOWN));
 	(void)real_owner_policy_finish_stage_one(physical, bprm);
-	(void)real_owner_policy_abort_handoff(physical, bprm);
+	(void)real_owner_policy_abort_handoff(physical, bprm, limit);
 	return verdict;
 }
-#define REAL_OWNER_POLICY_FAILURE(ctx, physical, bprm, mode) \
-	real_owner_policy_failure_event(ctx, physical, bprm, mode, 0)
+/* limit: the exec's WORK share was full (a container limit), so the
+ * reader's abort marks the quarantine quota-only. 0 on every real fault. */
+#define REAL_OWNER_POLICY_FAILURE(ctx, physical, bprm, mode, limit) \
+	real_owner_policy_failure_event(ctx, physical, bprm, mode, 0, limit)
 #else
-#define REAL_OWNER_POLICY_FAILURE(ctx, physical, bprm, mode) \
-	real_owner_policy_failure(physical, bprm, mode)
+#define REAL_OWNER_POLICY_FAILURE(ctx, physical, bprm, mode, limit) \
+	real_owner_policy_failure(physical, bprm, mode, limit)
 #endif
 
 /* Global (independently verified once) failure path for the policy class
@@ -6345,12 +6934,12 @@ real_owner_policy_failure_event(void *ctx, __u64 physical, __u64 bprm,
  * arguments are scalars; the class comes from the statically reached
  * program, never a relookup. */
 __attribute__((noinline)) long real_owner_policy_failure_global(
-	void *ctx __attribute__((btf_decl_tag("arg:ctx"))), __u32 mode)
+	void *ctx __attribute__((btf_decl_tag("arg:ctx"))), __u32 mode, int limit)
 {
 	struct linux_binprm *bprm =
 		(struct linux_binprm *)((unsigned long long *)ctx)[0];
 	return REAL_OWNER_POLICY_FAILURE(ctx, (__u64)bpf_get_current_task_btf(),
-					 (__u64)bprm, mode == 1 ? 1 : 2);
+					 (__u64)bprm, mode == 1 ? 1 : 2, limit);
 }
 
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_CANDIDATE
@@ -6551,13 +7140,24 @@ static __always_inline int real_owner_utf8(const __u8 *bytes, __u32 n)
  * reader). root_mismatches counts this binding's passes whose root was not
  * the anchor (SE_PF_ROOT_MISMATCH of a known anchor: every path fact
  * UNKNOWN); zeroed by the finish that records the anchor. RDONLY to
- * userspace (the binding status reads root_mismatches). */
+ * userspace (the binding status reads root_mismatches, refused_task and
+ * refused_work). */
 struct se_binding_root {
 	__u64 scope, init_start, root_ino;
 	__u32 init_tgid, mntns, root_mnt_id, root_dev;
 	__u64 root_mismatches;
+	/* This binding's own-limit QUOTA refusals: a full TASK share (the
+	 * charge) and a full WORK share (start_work on a fork or exec; not the
+	 * exec-end terminal fallback, which stays a pure fault). Both zeroed by
+	 * the finish that records the anchor, so they restart per container;
+	 * userspace compares only samples with the same scope and incarnation. */
+	__u64 refused_task, refused_work;
+	/* The part of refused_task/refused_work counted while the node's reaper
+	 * was stalled (real_owner_reaper_stalled): the stall may be the cause,
+	 * so they do not prove the container's own limit. Zeroed with them. */
+	__u64 stalled_task, stalled_work;
 };
-_Static_assert(sizeof(struct se_binding_root) == 48, "binding root anchor");
+_Static_assert(sizeof(struct se_binding_root) == 80, "binding root anchor");
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__uint(max_entries, SE_PROFILE_BINDINGS);
@@ -6565,6 +7165,51 @@ struct {
 	__type(key, __u32);
 	__type(value, struct se_binding_root);
 } se_binding_roots SEC(".maps");
+/* +1 to this binding's own-limit QUOTA refusal count. The slot is the binding
+ * slot (SE_OC_ACCOUNTS == SE_OWK_ACCOUNTS == SE_PROFILE_BINDINGS). Atomic, no
+ * lock: a best-effort name for the node-agent status, never a verdict. */
+/* Reaper heartbeat: the node reaper writes its CLOCK_MONOTONIC time here
+ * (fullruntime/reaper.go, ReaperHeartbeatMap) at least every sweep while it
+ * runs. Written only from user space. */
+#define REAL_OWNER_REAPER_STALL_NS 200000000ULL
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__uint(map_flags, BPF_F_RDONLY_PROG);
+	__type(key, __u32);
+	__type(value, __u64);
+} opaque_real_reaper_beat SEC(".maps");
+/* The reaper has not beaten for REAL_OWNER_REAPER_STALL_NS, or never did:
+ * credits it alone returns (a synchronous return that stopped, a WORK whose
+ * claim it held) are not coming back. Judged at the refusal itself, so a
+ * stall of the whole node agent is still attributed when it resumes. */
+static __always_inline int real_owner_reaper_stalled(void)
+{
+	__u32 zero = 0;
+	const __u64 *beat = bpf_map_lookup_elem(&opaque_real_reaper_beat, &zero);
+	__u64 last = beat ? *(volatile const __u64 *)beat : 0;
+	__u64 now = bpf_ktime_get_ns();
+	return !last || (now > last && now - last > REAL_OWNER_REAPER_STALL_NS);
+}
+static void real_owner_binding_refused(__u32 slot, int work)
+{
+	if (slot >= SE_PROFILE_BINDINGS)
+		return;
+	struct se_binding_root *root =
+		bpf_map_lookup_elem(&se_binding_roots, &slot);
+	if (!root)
+		return;
+	int stalled = real_owner_reaper_stalled();
+	if (work) {
+		__sync_fetch_and_add(&root->refused_work, 1);
+		if (stalled)
+			__sync_fetch_and_add(&root->stalled_work, 1);
+	} else {
+		__sync_fetch_and_add(&root->refused_task, 1);
+		if (stalled)
+			__sync_fetch_and_add(&root->stalled_task, 1);
+	}
+}
 #endif
 /* A task's fs root and mount namespace identity (each read at its field's
  * exact width): 0, or -1 unreadable. */
@@ -7005,7 +7650,7 @@ real_owner_prepare_class(unsigned long long *ctx, struct linux_binprm *bprm,
 		SE_GRAPH_MISS();
 	}
 	(void)bprm;
-	if (real_owner_policy_failure_global(ctx, mode)) {
+	if (real_owner_policy_failure_global(ctx, mode, 0)) {
 		asm volatile("" ::: "memory");
 		return -1L;
 	}
@@ -7019,7 +7664,8 @@ real_owner_policy_class(unsigned long long *ctx, struct linux_binprm *bprm,
 	__s64 prior = (__s64)ctx[1];
 	if (prior)
 		return prior;
-	if (real_owner_policy_target_core(bprm)) {
+	int limit = 0;
+	if (real_owner_policy_target_core(bprm, &limit)) {
 		if (mode == 1)
 			bpf_tail_call(ctx, &opaque_real_prepare_audit, 0);
 		else
@@ -7028,7 +7674,7 @@ real_owner_policy_class(unsigned long long *ctx, struct linux_binprm *bprm,
 	}
 	/* A global function's result is an unknown scalar to the caller; map it
 	 * to the two explicit signed-64 LSM verdicts (dead end #25). */
-	if (real_owner_policy_failure_global(ctx, mode)) {
+	if (real_owner_policy_failure_global(ctx, mode, limit)) {
 		asm volatile("" ::: "memory");
 		return -1L;
 	}
@@ -7072,7 +7718,7 @@ real_owner_stage_class(unsigned long long *ctx, struct linux_binprm *bprm,
 				scope, REAL_OWNER_EVAL_RESUME, 2);
 		}
 	}
-	return REAL_OWNER_POLICY_FAILURE(ctx, physical, (__u64)bprm, mode);
+	return REAL_OWNER_POLICY_FAILURE(ctx, physical, (__u64)bprm, mode, 0);
 }
 
 static __attribute__((always_inline)) inline long
@@ -7182,9 +7828,9 @@ real_owner_finish_class(unsigned long long *ctx, struct linux_binprm *bprm,
 	}
 #ifdef SE_VERDICT_EVENTS
 	return real_owner_policy_failure_event(ctx, physical, (__u64)bprm, mode,
-					       result & 4);
+					       result & 4, 0);
 #else
-	return real_owner_policy_failure(physical, (__u64)bprm, mode);
+	return real_owner_policy_failure(physical, (__u64)bprm, mode, 0);
 #endif
 }
 
@@ -7239,7 +7885,7 @@ real_owner_continue_refuse(unsigned long long *ctx, __u32 reason, __u32 mode)
 		real_owner_interp_stat(reason);
 		SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_GAP);
 	}
-	long verdict = real_owner_policy_failure_global(ctx, mode);
+	long verdict = real_owner_policy_failure_global(ctx, mode, 0);
 	(void)real_owner_reader_quarantine_pending(
 		(__u64)bpf_get_current_task_btf());
 	if (mode != 1 || verdict) {
@@ -7473,7 +8119,7 @@ int BPF_PROG(opaque_real_owner_policy_target_candidate,
 {
 	if (prior)
 		return prior;
-	int suspended = real_owner_policy_target_core(bprm);
+	int suspended = real_owner_policy_target_core(bprm, 0);
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_STAGE_BEGIN_DIAGNOSTIC
 	if (suspended) {
 		bpf_tail_call(ctx, &opaque_real_owner_policy_stage_targets, 0);
@@ -7484,7 +8130,7 @@ int BPF_PROG(opaque_real_owner_policy_target_candidate,
 	(void)suspended;
 #endif
 	(void)real_owner_policy_abort_handoff((__u64)bpf_get_current_task_btf(),
-					      (__u64)bprm);
+					      (__u64)bprm, 0);
 	return 0; /* Audit-only diagnostic; never grants a policy decision. */
 }
 #endif
@@ -7512,15 +8158,22 @@ int BPF_PROG(opaque_real_owner_terminal_retain_target,
 static __attribute__((noinline)) int
 real_owner_reader_open_exact(struct se_ol_payload_handle *owner,
 			     struct se_route_claim *claim,
-			     struct linux_binprm *bprm, __u64 *invocation_out)
+			     struct linux_binprm *bprm, __u64 *invocation_out,
+			     int *quota_out)
 {
 	struct se_shared_binding *binding =
 		bpf_map_lookup_elem(&se_bindings, &claim->slot);
 	*invocation_out = 0;
-	int good = binding &&
-		   se_op_exec_reader_begin(owner, claim, &binding->state,
-					   (__u64)bprm,
-					   invocation_out) == SE_OL_OK;
+	if (quota_out)
+		*quota_out = 0;
+	int rc = binding ? se_op_exec_reader_begin(owner, claim,
+						   &binding->state, (__u64)bprm,
+						   invocation_out) :
+			   SE_OL_CORRUPT;
+	/* The Strict reserve refused a quota-only quarantine. */
+	if (quota_out && rc == SE_OL_QUOTA)
+		*quota_out = 1;
+	int good = rc == SE_OL_OK;
 	if (good) {
 		__u64 recovered = 0;
 		good = se_op_exec_reader_recover(owner, &binding->state,
@@ -7553,7 +8206,7 @@ static __attribute__((noinline)) int real_owner_reader_finish_exact(
 		SE_DEFERRED_STORAGE_REFUSED(4);
 		SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_STORAGE);
 		(void)se_op_exec_reader_abort_quarantined(
-			owner, &binding->state, (__u64)bprm, invocation);
+			owner, &binding->state, (__u64)bprm, invocation, 0);
 		invocation = 0;
 		good = 0;
 	}
@@ -7567,7 +8220,7 @@ static __attribute__((noinline)) int real_owner_reader_finish_exact(
 	if (retained && !real_owner_policy_register_receipt(
 				owner, claim, (__u64)bprm, invocation)) {
 		(void)se_op_exec_reader_abort_quarantined(
-			owner, &binding->state, (__u64)bprm, invocation);
+			owner, &binding->state, (__u64)bprm, invocation, 0);
 		retained = 0;
 		invocation = 0;
 		good = 0;
@@ -8238,8 +8891,13 @@ real_owner_reader_begin_core(struct linux_binprm *bprm, int terminal_fault,
 		if (admission == SE_ROUTE_STRICT_FAULT ||
 		    admission == SE_ROUTE_AUDIT_FAULT ||
 		    admission == SE_ROUTE_INVARIANT_FAULT) {
-			SE_RATE_ATTEMPT(1);
-			SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);
+			if (admission != SE_ROUTE_INVARIANT_FAULT &&
+			    se_route_claim_refused_adoption(&claim)) {
+				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);
+			} else {
+				SE_RATE_ATTEMPT(1);
+				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);
+			}
 		}
 #endif
 		return admission == SE_ROUTE_STRICT_FAULT ||
@@ -8298,17 +8956,27 @@ real_owner_reader_begin_core(struct linux_binprm *bprm, int terminal_fault,
 	int transfer = 0;
 	if (good) {
 		__u64 invocation = 0;
+		int quota = 0;
 		/* The test-only reader-begin fault skips the begin (nothing
 		 * begun, nothing to abort). */
 		int opened = !SE_FC_READER_BEGIN_FAULT() &&
 			     real_owner_reader_open_exact(&owner, &claim, bprm,
-							  &invocation);
+							  &invocation, &quota);
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 		/* The TASK opened but its reader could not begin: the Strict
 		 * reserve refuses a QUARANTINED TASK (exec.h), or the begin or
-		 * recover failed. A genuine fault, in Total; never ENTRY. */
-		if (!opened)
-			SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_OPEN_PARENT);
+		 * recover failed. A genuine fault, in Total; never ENTRY.
+		 * a refusal caused only by the container's WORK limit
+		 * (quota) is counted apart in QUOTA (outside Total) with the
+		 * binding refusal counter, not as an open-parent fault. */
+		if (!opened) {
+			if (quota) {
+				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_QUOTA);
+				real_owner_binding_refused(claim.slot, 1);
+			} else {
+				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_OPEN_PARENT);
+			}
+		}
 #endif
 		int step = real_owner_reader_finish_exact(&owner, &claim, bprm,
 							  invocation, opened);
@@ -8344,7 +9012,7 @@ real_owner_reader_begin_core(struct linux_binprm *bprm, int terminal_fault,
 		    !real_owner_failure_frame_ready(key, (__u64)bprm)) {
 			(void)se_op_exec_reader_abort_quarantined(
 				&owner, &binding->state, (__u64)bprm,
-				invocation);
+				invocation, 0);
 			invocation = 0;
 			good = 0;
 		}
@@ -8375,7 +9043,7 @@ real_owner_reader_begin_core(struct linux_binprm *bprm, int terminal_fault,
 			if (!recorded) {
 				(void)se_op_exec_reader_abort_quarantined(
 					&owner, &binding->state, (__u64)bprm,
-					invocation);
+					invocation, 0);
 				retained = 0;
 				invocation = 0; /* no second terminal attempt */
 				good = 0;
@@ -8448,7 +9116,7 @@ long BPF_PROG(opaque_real_owner_reader_begin_probe, struct linux_binprm *bprm,
 			bpf_tail_call(ctx, &opaque_real_owner_policy_targets,
 				      0);
 			(void)real_owner_policy_abort_handoff(
-				(__u64)bpf_get_current_task_btf(), (__u64)bprm);
+				(__u64)bpf_get_current_task_btf(), (__u64)bprm, 0);
 		} else {
 			(void)real_owner_reader_quarantine_pending(
 				(__u64)bpf_get_current_task_btf());
@@ -8554,7 +9222,7 @@ long BPF_PROG(opaque_real_owner_reader_begin_probe, struct linux_binprm *bprm,
 		/* Missing target or failed lexical close: never retain an unknown
 		 * reader as a successful role source. */
 		(void)real_owner_policy_abort_handoff(
-			(__u64)bpf_get_current_task_btf(), (__u64)bprm);
+			(__u64)bpf_get_current_task_btf(), (__u64)bprm, 0);
 	}
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
@@ -9048,5 +9716,49 @@ int opaque_real_owner_work_retry_probe(struct __sk_buff *skb)
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 #include "opaque_real_owner_product_publisher.h"
+/* Forward-declared before real_owner_failure_scope, defined here because it
+ * reads opaque_real_adopt_state (declared by the header above). True while a
+ * route is actively adopting the given thread group: the init adopted
+ * mid-exec still needs its failure frame, any other task in the window
+ * does not. locator is the se_route_index value (slot in its low 32 bits, the
+ * route incarnation in its high 32). The adoption publishes se_route_index
+ * and commits the route (adopting=1) BEFORE it writes the state block, so an
+ * init exec can reach creds_for_exec in that window with the state still
+ * carrying an older incarnation (0 after recycle). Reading only state[slot]
+ * and requiring state->incarnation == the locator's incarnation catches that:
+ * a stale or not-yet-written state (incarnation mismatch, or no state at all)
+ * gives the frame - the safe side, since a spurious frame is only headroom
+ * (bounded, deleted at exit) while a missing one is the STORAGE fault. Only
+ * when the state is current does the predicate apply: adopting == 1 (a refused
+ * adoption latches adopt_failed; identity refusals set adopting to 2, so both
+ * are skipped and a refused route cannot fill the frame maps), this cgroup,
+ * this init's thread group. The locked read keeps incarnation, adopting,
+ * adopt_failed, cgroup and init_tgid (all written together in the arming
+ * block) mutually consistent. */
+static __attribute__((noinline)) int real_owner_adopting_frame(__u64 cgroup,
+							       __u32 tgid,
+							       __u64 locator)
+{
+	__u32 slot = (__u32)locator;
+	__u32 incarnation = (__u32)(locator >> 32);
+	/* An out-of-range slot or a missing state is an unreadable adoption
+	 * state, not proof of no adoption: give the frame (the safe side), as
+	 * for an unreadable state block below. */
+	if (slot >= SE_PROFILE_BINDINGS)
+		return 1;
+	struct opaque_real_adopt_state *state =
+		bpf_map_lookup_elem(&opaque_real_adopt_state, &slot);
+	if (!state)
+		return 1;
+	int give;
+	bpf_spin_lock(&state->lock);
+	if (state->incarnation != incarnation)
+		give = 1;
+	else
+		give = state->adopting == 1 && !state->adopt_failed &&
+		       state->cgroup == cgroup && state->init_tgid == tgid;
+	bpf_spin_unlock(&state->lock);
+	return give;
+}
 #endif
 char LICENSE[] SEC("license") = "GPL";

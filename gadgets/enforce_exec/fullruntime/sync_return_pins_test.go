@@ -62,7 +62,9 @@ func TestWorkSyncReturnSourcePins(t *testing.T) {
 		// The reap command's WORK step runs under the claim.
 		"return slot < SE_OWK_WORKS ? SE_OWK_REAP_CLAIMED(slot, cookie) :\n\t\t\t\t\t     255;",
 		"#define SE_OWK_REAP_CLAIMED(slot, cookie) se_owk_reap_step((slot), (cookie))",
-		"__u64 held = __sync_val_compare_and_swap(&claim->claim, 0, cookie);",
+		"__u64 held = __sync_val_compare_and_swap(&claim->claim, 0, cookie);\n\tif (held) {\n" +
+			"\t\tif (real_owner_claim_stuck(claim, held))\n\t\t\treal_owner_work_sync_count(REAL_OWNER_WORK_SYNC_STUCK);\n" +
+			"\t\treturn SE_OWK_CLAIM_HELD;",
 		"claim->seen = 0;\n\tint result = se_owk_reap_step(slot, cookie);\n" +
 			"\t(void)__sync_val_compare_and_swap(&claim->claim, cookie, 0);\n\treturn result;",
 		"#define SE_OWK_CLAIM_HELD 6\n",
@@ -144,17 +146,18 @@ func TestWorkSyncReturnSourcePins(t *testing.T) {
 	// Reuse-aware reserve and reap (chain10 6.12 s6 faults): with returns
 	// within microseconds of settling, a slot can be returned and recharged
 	// between a racing caller's snapshot and its next step. An older
-	// cookie at reserve is CONTENDED (retry), and a visit of an
+	// cookie at reserve is OWN_RACE (a race inside the caller's own
+	// account: retry), and a visit of an
 	// already-returned cookie whose slot was recharged is STALE: never
 	// CORRUPT or an account fault. Unconditional since chain15 (the same
 	// reserve race faulted a non-sync object with the reaper returning):
 	// correct for any returner.
 	for _, pin := range []string{
-		"result = SE_OL_LIMIT;\n\t} else if (charge->state == SE_OWK_FREE && !charge->cookie &&\n" +
+		"} else if (charge->state == SE_OWK_FREE && !charge->cookie &&\n" +
 			"\t\t   !charge->scope && !charge->owner_locator &&\n\t\t   !charge->owner_cookie && !charge->incarnation &&\n" +
 			"\t\t   !charge->owner_slot && !charge->reserved &&\n\t\t   charge->last_returned > cookie &&\n" +
 			"\t\t   charge->last_returned < SE_OWK_COOKIE_LIMIT) {",
-		"result = SE_OL_CONTENDED;\n\t} else if (charge->state != SE_OWK_FREE || charge->cookie ||",
+		"result = SE_OL_OWN_RACE;\n\t} else if (charge->state != SE_OWK_FREE || charge->cookie ||",
 	} {
 		if strings.Count(work, squashSpace(pin)) != 1 {
 			t.Errorf("reuse-aware reserve pin missing or changed:\n%s", pin)

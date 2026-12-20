@@ -166,7 +166,7 @@ const sharedProductImageRepository = "enforce-exec-shared"
 var sharedProductProfiles = []struct {
 	Name       string
 	Task, Work uint64
-}{{"g19pkg64", 64, 8}, {"g19pkg128", 128, 32}, {"g19pkg256", 256, 32}, {"g19pkg512", 512, 16}}
+}{{"g19pkg128", 128, 32}}
 
 // sharedProductImageProfile is the SharedProfile of the product q(task,
 // work) object. Its geometry is compiled into the object and annotated on
@@ -213,21 +213,9 @@ type sharedProductImagePin struct {
 // the objects and the images and requires these digests. The image
 // reference (its tag) is not part of any digest.
 var sharedProductImagePins = []sharedProductImagePin{
-	{Profile: "g19pkg64", Index: "sha256:ac0a44c89e501c81d2f8f43fa5894104402f71ae0740423eba1a8f149ff45bc2", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "c1978b5a9dcc1bb9532cc543115c7c1ab34946ca9c90720010d1b405e9b8949f", ManifestDigest: "sha256:01f5d7dee78155d9a5c2a303297a42dea66c4eec9fa6f36f2953756f7c6da718"},
-		{Arch: "arm64", ObjectSHA256: "cddeb789e98e2c4e8af59280b15a5c0c6668a9914a1ff6cbc292bab95cd4c98f", ManifestDigest: "sha256:2ec5761b045b769c84a12d4731ee3e9d016a314d6623309809fb55075bd8a5f6"},
-	}},
-	{Profile: "g19pkg128", Index: "sha256:df8bf9f466b9a336ab88f3ae8d53bc9d84221979f4f1cc3ddfb7d0864141e4e1", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "e47f7e3bc1656027396470b855b7e10ceb176f9ccb7d481e1d08459ef1cbac73", ManifestDigest: "sha256:df0f092d05fcf6c53ed8eb9d0cd6be00eda77a350ff16e375e2e3155c0466b4f"},
-		{Arch: "arm64", ObjectSHA256: "d7a59e6e637a7864a9626218f50ff384b2f857054ad8f817090abe84e57cdc1d", ManifestDigest: "sha256:c1246e013cea1d89a9d6475bc78c9e18bbb48ff07b9908fb8992934c4ceb6a0b"},
-	}},
-	{Profile: "g19pkg256", Index: "sha256:cf596db9a9113c83d3f8c32e73a4c09a236681ba2a3022ddefcbf29b4c120217", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "abf38d19099289ba8c05f55d703b9d5bd2f606bc97d807250eeae9464dcb3f9a", ManifestDigest: "sha256:a86e00c844fedabce1643a5a9cf2fedc63fadbca9f39e2931a4fff82cb306a14"},
-		{Arch: "arm64", ObjectSHA256: "b955d15b7711e1e2552de0101da82d6c620d7e0c589c8e7405fc6a87298ce4ab", ManifestDigest: "sha256:1b50c5defc4da4ffbc988f3b0698bd2b49308d6845a7ad217478d660538657d0"},
-	}},
-	{Profile: "g19pkg512", Index: "sha256:2603abbaae5a4646048e8c25e0e663674a8790770b98148bdf889c7d5cc68b37", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "b30a265e78183b06d677a05fe6cad74e73c0731ebf1452b8037256614d8e2473", ManifestDigest: "sha256:e4b93e462a1766a080c9674d0205ced6cbe450c13688195a50ac368d91ff794a"},
-		{Arch: "arm64", ObjectSHA256: "71769dbe36f3f2f4161332773941a6ea08f4a37dcbafe6f6361f1dbb8ea7ce79", ManifestDigest: "sha256:84b20fe6c0287aa52b0e9dc5bd1ad6b4ac469914ee86082952d1758313fe61f4"},
+	{Profile: "g19pkg128", Index: "sha256:9ab016f7e90fb15093dd19c20883c82e950c16b89d38cc0ec02770560a20628f", Platforms: []SharedProductImagePlatform{
+		{Arch: "amd64", ObjectSHA256: "f3ca0ac19af50d56c6b8bc00a04e6514a0815db5400f3876e86d5621f3d301bd", ManifestDigest: "sha256:11549f49966abce9a999d7bfd068e46a2480ccb3bcd06d271cc19a6fcc800e46"},
+		{Arch: "arm64", ObjectSHA256: "57bac6d7f64e061724a67bc001c3359fcf2aba853fd08790306863586f821acf", ManifestDigest: "sha256:8025ecb8670009adebfff56ba51dad4bb23b6591e2904d7a644f5841c916c8f0"},
 	}},
 }
 
@@ -252,7 +240,7 @@ type SharedProductImagePlatform struct {
 // kernel the product kernel gate (SharedProductKernel) admits, each kernel
 // pulling the manifest of its architecture.
 type SharedProductImagePin struct {
-	// Profile names the object geometry (g19pkg64/128/256/512).
+	// Profile names the object geometry (g19pkg128).
 	Profile string
 	// Image is the local image reference in an image archive (tracers.tar):
 	// enforce-exec-shared:<profile>.
@@ -270,7 +258,7 @@ type SharedProductImagePin struct {
 }
 
 // SharedProductImagePins returns every pinned product image, one per
-// profile, in profile order (g19pkg64, 128, 256, 512). The slice and its
+// profile, in profile order (g19pkg128 only). The slice and its
 // Platforms are copies.
 func SharedProductImagePins() []SharedProductImagePin {
 	out := make([]SharedProductImagePin, 0, len(sharedProductImagePins))

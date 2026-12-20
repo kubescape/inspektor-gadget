@@ -262,7 +262,8 @@ se_owk_bind_owner(struct se_ol_payload_handle *owner)
 }
 
 /* Selection is only an observation. begin rechecks the exact bit/charge
- * under the account lock; a lost race returns CONTENDED for bounded retry. */
+ * under the account lock; a race lost inside this account returns OWN_RACE,
+ * a busy owner CONTENDED, both for bounded retry. */
 static __attribute__((noinline)) int
 se_owk_choose(struct se_ol_payload_handle *owner, __u32 *work_slot)
 {
@@ -291,7 +292,10 @@ se_owk_choose(struct se_ol_payload_handle *owner, __u32 *work_slot)
 		   account->incarnation != incarnation) {
 		result = SE_OL_STALE;
 	} else if (account->used == SE_OWK_QUOTA) {
-		result = SE_OL_LIMIT;
+		/* The binding's own WORK share is full: a per-container limit,
+		 * not a node fault. QUOTA so the caller counts it apart, not in
+		 * the node-wide rate (as the TASK charge does). */
+		result = SE_OL_QUOTA;
 	} else {
 		chosen = se_oc_first_bit(~account->bits & se_owk_valid_mask());
 		if (chosen >= SE_OWK_QUOTA) {
@@ -421,9 +425,12 @@ se_owk_begin(struct se_ol_payload_handle *owner, __u32 work_slot,
 		   account->incarnation != incarnation) {
 		result = SE_OL_STALE;
 	} else if (account->bits & bit) {
-		result = SE_OL_CONTENDED;
+		/* Another WORK of this same account took the slot. */
+		result = SE_OL_OWN_RACE;
 	} else if (account->used == SE_OWK_QUOTA) {
-		result = SE_OL_LIMIT;
+		/* The binding's own WORK share is full: a per-container limit,
+		 * not a node fault (see se_owk_choose). */
+		result = SE_OL_QUOTA;
 	} else if (charge->state == SE_OWK_FREE && !charge->cookie &&
 		   !charge->scope && !charge->owner_locator &&
 		   !charge->owner_cookie && !charge->incarnation &&
@@ -441,8 +448,9 @@ se_owk_begin(struct se_ol_payload_handle *owner, __u32 work_slot,
 		 * whole account (chain10 with sync return; chain15 with the
 		 * reaper, burst-nosync-s6). Strictly newer and in range only:
 		 * cookies are unique, so a return equal to this cookie, or one
-		 * beyond the cookie limit, is corruption and faults below. */
-		result = SE_OL_CONTENDED;
+		 * beyond the cookie limit, is corruption and faults below. The
+		 * slot belongs to this account, so the race is its own. */
+		result = SE_OL_OWN_RACE;
 	} else if (charge->state != SE_OWK_FREE || charge->cookie ||
 		   charge->scope || charge->owner_locator ||
 		   charge->owner_cookie || charge->incarnation ||

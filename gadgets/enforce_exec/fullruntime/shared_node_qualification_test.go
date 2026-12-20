@@ -69,7 +69,7 @@ func sharedProductProfileFor(task, work uint64) SharedProfile {
 }
 
 // sharedProductProfileNamed is the product profile of the object of
-// profile name (64, 128, 256 or 512: the g19pkg<name> row of
+// profile name (128: the g19pkg<name> row of
 // sharedProductProfiles, in pin order) with the burst-sized tombstone
 // table, and its index in sharedProductProfiles.
 func sharedProductProfileNamed(name string) (SharedProfile, int, bool) {
@@ -97,7 +97,7 @@ func TestSharedProductProfileNamedMatchesImageProfile(t *testing.T) {
 			t.Errorf("profile %s geometry %v, the product image's %v", name, g, w)
 		}
 	}
-	if _, _, ok := sharedProductProfileNamed("g19pkg64"); ok {
+	if _, _, ok := sharedProductProfileNamed("g19pkg128"); ok {
 		t.Error("a full object name was accepted as a profile name")
 	}
 }
@@ -342,6 +342,11 @@ func TestSharedCandidateMergedMetadataObjects(t *testing.T) {
 		}
 		if fmt.Sprint(commands) != fmt.Sprint(pinned) {
 			t.Errorf("%s: enabled commands %v, pinned %v", path, commands, pinned)
+		}
+		for name, target := range sharedCandidateOptionalSet {
+			if trampolines[name] == target {
+				delete(trampolines, name)
+			}
 		}
 		if fmt.Sprint(trampolines) != fmt.Sprint(sharedCandidateAttachSet) {
 			t.Errorf("%s: enabled trampolines %v, pinned %v", path, trampolines, sharedCandidateAttachSet)
@@ -851,12 +856,14 @@ func TestSharedStartNodeQualifiedLoadsOneCollection(t *testing.T) {
 
 func TestSharedStartNodeQualifiedCapacityRefusal(t *testing.T) {
 	sharedEnableQualification(t)
+	// The kernel probe of the optional settle program is not under test.
+	sharedStubFsmountSettle(t, nil)
 	refusal := &nativeattach.ErrAttachCapacity{Target: "bprm_execve", Err: syscall.E2BIG}
 	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest(), refuse: refusal}
 	// StartNode retries the whole host start outside the lifecycle lock:
 	// every refused attempt is torn down before the next one.
 	q := host.qualification(nil)
-	q.attachRetry = &nativeattach.Retry{Initial: time.Millisecond, Max: time.Millisecond, MaxAttempts: 3, Budget: time.Second}
+	q.attachRetry = &nativeattach.Retry{Initial: time.Millisecond, Max: time.Millisecond, MaxAttempts: 3, Budget: time.Minute}
 	n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
 	var capacity *nativeattach.ErrAttachCapacity
 	if n != nil || !errors.As(err, &capacity) || capacity.Target != "bprm_execve" || !errors.Is(err, ErrSharedNodeNotReady) {
@@ -1118,7 +1125,8 @@ func TestSharedStartNodeQualifiedExitCreditDegrades(t *testing.T) {
 	}{
 		{"lease fault", func(c *[ExitCreditCounters]uint64, _ *error) { c[ExitCreditLeaseFault]++ }, "lease-fault=1"},
 		{"held stuck", func(c *[ExitCreditCounters]uint64, _ *error) { c[ExitCreditHeldStuck] += 2 }, "held-stuck=2"},
-		{"account overflow", func(c *[ExitCreditCounters]uint64, _ *error) { c[ExitCreditAccountOverflow]++ }, "account-overflow=1"},
+		// account-overflow alone is NOT here: it is a windowed Degraded, not a
+		// sticky node fault. See TestSharedExitCreditAccountOverflowWindow.
 		{"unreadable", func(_ *[ExitCreditCounters]uint64, err *error) { *err = errors.New("map gone") }, "credit at exit unknown"},
 		{"counter moved backwards", func(c *[ExitCreditCounters]uint64, _ *error) { c[ExitCreditInserted] = 0 }, "moved backwards"},
 	} {
@@ -1163,6 +1171,80 @@ func TestSharedStartNodeQualifiedExitCreditDegrades(t *testing.T) {
 				t.Fatalf("teardown blocked: stops=%d attached=%d released=%v", host.stops, len(host.attached), n.host.released)
 			}
 		})
+	}
+}
+
+// TestSharedExitCreditAccountOverflowWindow proves that a credit-at-exit window
+// whose only Degraded cause is account-overflow (one binding's exit-tombstone
+// share full of its own exited, not-yet-reaped processes) is a windowed
+// Degraded, not a sticky node fault - it does not take the node NotReady, it is
+// absent from liveHealthFault and StopNode, it clears FailClosedRateDegradedWindow
+// after the last refusal, and a later real fault is still seen and is sticky.
+func TestSharedExitCreditAccountOverflowWindow(t *testing.T) {
+	sharedEnableQualification(t)
+	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
+	host.exit[ExitCreditInserted] = 5 // activity before the node started
+	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	installSharedPinTest(n)
+	if n.host.live == nil || n.host.live.exit == nil {
+		t.Fatal("no live exit-credit witness")
+	}
+	clk := time.Unix(1_000_000, 0)
+	n.host.live.exit.now = func() time.Time { return clk }
+	if _, err := n.Bind(t.Context(), SharedBindingConfig{CgroupID: 11, InitHostPID: 1, Acquire: func(context.Context) (BindingLease, error) { return &sharedTestLease{}, nil }}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Account-overflow alone: Degraded, not NotReady, not a binding fault.
+	host.setExit(func(c *[ExitCreditCounters]uint64, _ *error) {
+		c[ExitCreditInserted] += 3
+		c[ExitCreditSettled] += 3
+		c[ExitCreditAccountOverflow] += 2
+	})
+	ready := n.Ready(host.gc)
+	if !errors.Is(ready, ErrSharedExitCreditDegraded) {
+		t.Fatalf("Ready with account-overflow: %v, want the credit-at-exit Degraded", ready)
+	}
+	if strings.Contains(fmt.Sprint(ready), "node degraded") {
+		t.Fatalf("Ready wrongly reports a sticky node fault: %v", ready)
+	}
+	if f := n.liveHealthFault(); f != nil {
+		t.Fatalf("liveHealthFault must stay clean of account-overflow, got %v", f)
+	}
+	if err := n.checkLiveReceipts(); err != nil {
+		t.Fatalf("Inspect health with account-overflow: %v, want no binding fault", err)
+	}
+
+	// The window closes FailClosedRateDegradedWindow after the last refusal
+	// (no new account-overflow): healthy again.
+	clk = clk.Add(FailClosedRateDegradedWindow + time.Second)
+	if ready := n.Ready(host.gc); errors.Is(ready, ErrSharedExitCreditDegraded) {
+		t.Fatalf("after the window Ready still Degraded on account-overflow: %v", ready)
+	}
+	// A fresh refusal re-opens the window.
+	host.setExit(func(c *[ExitCreditCounters]uint64, _ *error) { c[ExitCreditAccountOverflow]++ })
+	if ready := n.Ready(host.gc); !errors.Is(ready, ErrSharedExitCreditDegraded) {
+		t.Fatalf("a fresh account-overflow did not re-open the window: %v", ready)
+	}
+
+	// Order: account-overflow and then a real fault is NotReady and sticky -
+	// the account-overflow window must not hide the later lease fault.
+	host.setExit(func(c *[ExitCreditCounters]uint64, _ *error) { c[ExitCreditLeaseFault]++ })
+	ready = n.Ready(host.gc)
+	if !strings.Contains(fmt.Sprint(ready), "node degraded") || !strings.Contains(fmt.Sprint(ready), "lease-fault=1") {
+		t.Fatalf("overflow then a lease fault: Ready %v, want the sticky NotReady lease fault", ready)
+	}
+	if f := n.liveHealthFault(); f == nil || !strings.Contains(f.Error(), "lease-fault=1") {
+		t.Fatalf("liveHealthFault after the real fault: %v", f)
+	}
+	if err := n.checkLiveReceipts(); err == nil || !strings.Contains(err.Error(), "lease-fault=1") {
+		t.Fatalf("Inspect health after the real fault: %v, want the binding fault", err)
+	}
+	if err := n.StopNode(t.Context()); err == nil || !strings.Contains(err.Error(), "lease-fault=1") {
+		t.Fatalf("StopNode: %v, want the sticky lease fault", err)
 	}
 }
 

@@ -112,6 +112,249 @@ type productCommander struct {
 	// roots (optional) is se_binding_roots: the per-binding root mismatch
 	// count of the binding status (sharedRootMismatchReporter).
 	roots sharedBytesMap
+
+	// taskAccounts and workAccounts (optional) are se_opaque_accounts and
+	// se_opaque_work_accounts: the per-binding TASK (exec slot) and WORK
+	// (evaluation) accounts the leak check reads. nil: the counts are unknown,
+	// never zero (sharedOpaqueAccount).
+	taskAccounts, workAccounts sharedBytesMap
+	// exitAccounts (optional) is opaque_real_exit_accounts: the per-binding
+	// gauge of exited-but-unreaped TASK charges (a u64). nil or a read error
+	// leaves the share-full test unknown, never a false count.
+	exitAccounts sharedBytesMap
+	// taskCharges and workCharges (optional) are se_opaque_charges and
+	// se_opaque_work_charges: the TASK and WORK charge records the leak check
+	// reads for their cookies and cross-checks against taskMeta.
+	// taskMeta (optional) is se_opaque_meta (struct se_ol_meta): the owning
+	// task of a TASK or WORK charge. nil: the matching poll is
+	// SharedLeakUnreadable.
+	taskCharges, workCharges, taskMeta sharedBytesMap
+
+	// leakMu guards leaks, the per-slot leak watch the retry ticker updates
+	// (runLeakChecks) and Inspect reads (leakReport).
+	leakMu sync.Mutex
+	leaks  map[uint32]*sharedLeakWatch
+}
+
+// sharedLeakWatch is one binding's leak-check state across ticks: the last
+// refusal counts and when they moved (the refusal window), the recent leak
+// observations (sharedRefusalPolls agreement), and the agreed report Inspect
+// returns.
+type sharedLeakWatch struct {
+	scope              uint64
+	taskPrev, workPrev uint64
+	taskAt, workAt     time.Time
+	stallPrev          uint64 // StalledTask + StalledWork at the last tick
+	stallAt            time.Time
+	polls              []sharedLeakPoll
+	report             sharedLeakReport
+	withdrawn          bool // the route is WITHDRAWN but its range is still held
+}
+
+// sharedLeakReport is the agreed per-binding leak result, copied into
+// SharedBindingStatus by Inspect. unreapedLatch remembers that the exit gauge
+// reached its share, until held returns to 0 (the gauge drops on the first
+// reap), so a momentary gauge dip does not reclassify unreaped processes. A
+// tick with no check due and the gauge below its share also clears it.
+//
+// shortcut: while the check stays due (refusals keep coming), a latch from a
+// full share with nothing held then is kept, and a real leak in that time is
+// shown as unreaped processes (ExecTaskLimit) until a check finds 0 held; only
+// the node text and the reason are affected, never a verdict. Upgrade: key the
+// latch to the held set.
+//
+// watchUnreaped keeps the check due past the refusal window. Only an agreed
+// readable result that saw a held TASK while the latch was set sets it, and an
+// agreed readable result with no held TASK clears it, so a gauge that stays at
+// its share after its holders were reaped does not keep the check polling.
+type sharedLeakReport struct {
+	refusedTaskActive, refusedWorkActive bool
+	stalledActive                        bool
+	taskUsed, workUsed, unreaped         uint64
+	state                                SharedLeakState
+	suspected                            uint64
+	unreapedLatch                        bool
+	watchUnreaped                        bool
+}
+
+// workAccount reads the slot's WORK account (used evaluation slots, fault flag)
+// when its recorded scope is the binding scope. taskAccount does the same for
+// the TASK (exec slot) account. known is false when there is no accounts map, a
+// read error, a short value, or the account carries a different non-zero scope
+// (another incarnation): the counts are then unknown, never zero, because a
+// read that failed is not an empty account. An all-zero account (scope 0, used
+// 0, fault 0) is this binding's EMPTY account, reported known with zeros: an
+// adopted container can reach its TASK limit before its first WORK charge, and
+// that must not read as unknown.
+func (c *productCommander) workAccount(slot uint32, scope uint64) (used, fault uint32, known bool) {
+	return sharedReadOpaqueAccount(c.workAccounts, slot, scope)
+}
+
+func (c *productCommander) taskAccount(slot uint32, scope uint64) (used, fault uint32, known bool) {
+	return sharedReadOpaqueAccount(c.taskAccounts, slot, scope)
+}
+
+func sharedReadOpaqueAccount(m sharedBytesMap, slot uint32, scope uint64) (used, fault uint32, known bool) {
+	if m == nil || scope == 0 {
+		return 0, 0, false
+	}
+	raw, err := m.LookupBytes(slot)
+	if err != nil {
+		return 0, 0, false
+	}
+	account, err := decodeSharedOpaqueAccount(raw)
+	if err != nil {
+		return 0, 0, false
+	}
+	switch {
+	case account.Scope == scope:
+		return account.Used, account.Fault, true
+	case account.Scope == 0 && account.Used == 0 && account.Fault == 0:
+		return 0, 0, true // this binding's empty account
+	default:
+		return 0, 0, false // a different incarnation's scope: unknown
+	}
+}
+
+// exitAccount reads the slot's exited-but-unreaped TASK charge gauge
+// (opaque_real_exit_accounts, a per-binding u64). known is false when there is
+// no gauge map, a read error or a short value: the gauge is then unknown, never
+// a false zero.
+func (c *productCommander) exitAccount(slot uint32) (unreaped uint64, known bool) {
+	if c.exitAccounts == nil {
+		return 0, false
+	}
+	raw, err := c.exitAccounts.LookupBytes(slot)
+	if err != nil || len(raw) < 8 {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint64(raw), true
+}
+
+// sharedTaskChargeBytes and sharedWorkChargeBytes are struct se_oc_charge and
+// struct se_owk_charge, little-endian.
+const (
+	sharedTaskChargeBytes = 40  // cookie 0, scope 16, locator 24, state 36
+	sharedWorkChargeBytes = 56  // cookie 0, scope 16, owner_locator 24, owner_cookie 32, state 44, owner_slot 48
+	sharedTaskMetaMin     = 104 // struct se_ol_meta read through current_work_cookie (96..104)
+)
+
+// pollTaskCharges collects the occupied TASK charge cookies of slot's binding
+// block for scope whose owner is not present (taskOwnerPresent). ok is false on
+// a read error, a short value, or an occupied charge of another scope (a stale
+// read): the poll is then unreadable, never a short set that reads as fewer
+// charges.
+func (c *productCommander) pollTaskCharges(slot uint32, scope uint64) (map[uint64]struct{}, bool) {
+	if c.taskCharges == nil || c.taskMeta == nil {
+		return nil, false
+	}
+	cookies := map[uint64]struct{}{}
+	base := uint64(slot) * c.profile.PerBinding.Tasks
+	for i := uint64(0); i < c.profile.PerBinding.Tasks; i++ {
+		raw, err := c.taskCharges.LookupBytes(uint32(base + i))
+		if err != nil || len(raw) < sharedTaskChargeBytes {
+			return nil, false
+		}
+		cookie := binary.LittleEndian.Uint64(raw[0:])
+		if cookie == 0 {
+			continue
+		}
+		if binary.LittleEndian.Uint64(raw[16:]) != scope {
+			return nil, false
+		}
+		present, err := c.taskOwnerPresent(raw, scope)
+		if err != nil {
+			return nil, false
+		}
+		if !present {
+			cookies[cookie] = struct{}{}
+		}
+	}
+	return cookies, true
+}
+
+// taskOwnerPresent reports whether the TASK charge raw (struct se_oc_charge) is
+// OWNED and its locator names a se_opaque_meta entry of the same locator,
+// cookie and scope that is LIVE or still being born. A charge still BUILDING
+// (no locator yet), returning, fault-held, or naming a dead or recycled meta has
+// no present owner. A birth completes inside one fork, so a charge without an
+// owner in every poll of an agreement is held, not in flight. An error is an
+// unreadable owner meta.
+func (c *productCommander) taskOwnerPresent(raw []byte, scope uint64) (bool, error) {
+	le := binary.LittleEndian
+	locator := le.Uint64(raw[24:])
+	metaSlot := uint32(locator & sharedLocatorSlotMask)
+	if le.Uint32(raw[36:]) != sharedChargeOwned || locator>>sharedLocatorSlotBits == 0 || uint64(metaSlot) >= c.profile.Tasks {
+		return false, nil // the same test as se_ol_decode: no owner to read
+	}
+	meta, err := c.taskMeta.LookupBytes(metaSlot)
+	if err != nil || len(meta) < sharedTaskMetaMin {
+		return false, fmt.Errorf("owner meta slot %d: %w (%d bytes)", metaSlot, err, len(meta))
+	}
+	switch le.Uint32(meta[4:]) {
+	case sharedTaskMetaLive, sharedTaskMetaInitializing, sharedTaskMetaPendingBirth:
+	default:
+		return false, nil
+	}
+	return le.Uint64(meta[8:]) == locator && le.Uint64(meta[16:]) == le.Uint64(raw[0:]) && le.Uint64(meta[56:]) == scope, nil
+}
+
+// pollUnnamedWork collects the occupied WORK charge cookies of slot's binding
+// block that their owner does not name. faulted is true when a charge is
+// FAULT_HELD (a faulted account: the leak check is skipped). ok is false on a
+// read error, a short value, or an occupied charge of another scope.
+func (c *productCommander) pollUnnamedWork(slot uint32, scope uint64) (unnamed map[uint64]struct{}, faulted, ok bool) {
+	if c.workCharges == nil || c.taskMeta == nil {
+		return nil, false, false
+	}
+	unnamed = map[uint64]struct{}{}
+	base := uint64(slot) * c.profile.PerBinding.Scratch
+	for i := uint64(0); i < c.profile.PerBinding.Scratch; i++ {
+		idx := uint32(base + i)
+		raw, err := c.workCharges.LookupBytes(idx)
+		if err != nil || len(raw) < sharedWorkChargeBytes {
+			return nil, false, false
+		}
+		cookie := binary.LittleEndian.Uint64(raw[0:])
+		state := binary.LittleEndian.Uint32(raw[44:])
+		if cookie == 0 || state == sharedChargeFree {
+			continue
+		}
+		if state == sharedWorkFaultHeld {
+			return nil, true, false
+		}
+		if binary.LittleEndian.Uint64(raw[16:]) != scope {
+			return nil, false, false
+		}
+		ownerLocator := binary.LittleEndian.Uint64(raw[24:])
+		ownerCookie := binary.LittleEndian.Uint64(raw[32:])
+		ownerSlot := binary.LittleEndian.Uint32(raw[48:])
+		named, nerr := c.workOwnerNames(ownerSlot, ownerLocator, ownerCookie, scope, cookie, idx)
+		if nerr != nil {
+			return nil, false, false
+		}
+		if !named {
+			unnamed[cookie] = struct{}{}
+		}
+	}
+	return unnamed, false, true
+}
+
+// workOwnerNames reports whether the task at ownerSlot (se_opaque_meta, struct
+// se_ol_meta) is live and names the WORK charge at workIdx as its current work,
+// the one state in which a held WORK is a waiting exec's, not a leak.
+func (c *productCommander) workOwnerNames(ownerSlot uint32, ownerLocator, ownerCookie, scope, chargeCookie uint64, workIdx uint32) (bool, error) {
+	raw, err := c.taskMeta.LookupBytes(ownerSlot)
+	if err != nil || len(raw) < sharedTaskMetaMin {
+		return false, fmt.Errorf("owner meta slot %d: %w (%d bytes)", ownerSlot, err, len(raw))
+	}
+	return binary.LittleEndian.Uint32(raw[4:]) == sharedTaskMetaLive &&
+		binary.LittleEndian.Uint64(raw[8:]) == ownerLocator &&
+		binary.LittleEndian.Uint64(raw[16:]) == ownerCookie &&
+		binary.LittleEndian.Uint64(raw[56:]) == scope &&
+		binary.LittleEndian.Uint32(raw[92:]) == 1 &&
+		binary.LittleEndian.Uint64(raw[96:]) == chargeCookie &&
+		binary.LittleEndian.Uint32(raw[88:]) == workIdx, nil
 }
 
 // sharedCtxLock is a mutex whose wait ends with a context: a send takes it,
@@ -1451,6 +1694,38 @@ func (c *productCommander) rootMismatches(slot uint32, scope uint64) (uint64, bo
 		return 0, false
 	}
 	return root.RootMismatches, true
+}
+
+// bindingCounts reads the slot's own-limit QUOTA refusal counts (a full
+// TASK share, a full WORK share) and the part of them that BPF counted while
+// the node reaper was stalled (no heartbeat for 200 ms: the stall may be the
+// cause, so they do not prove the container's own limit), all four from one
+// read of the anchor record of the binding scope. BPF adds to a refusal count
+// before its stalled part, so a read with more stalled than refused
+// refusals is torn: known is false then, as when no anchor is recorded for
+// that scope or there is no roots map. The counts are then unknown, never
+// zero.
+func (c *productCommander) bindingCounts(slot uint32, scope uint64) (sharedBindingRoot, bool) {
+	root, ok := c.bindingRoot(slot, scope)
+	if !ok || root.StalledTask > root.RefusedTask || root.StalledWork > root.RefusedWork {
+		return sharedBindingRoot{}, false
+	}
+	return root, true
+}
+
+func (c *productCommander) bindingRoot(slot uint32, scope uint64) (sharedBindingRoot, bool) {
+	if c.roots == nil || scope == 0 {
+		return sharedBindingRoot{}, false
+	}
+	raw, err := c.roots.LookupBytes(slot)
+	if err != nil {
+		return sharedBindingRoot{}, false
+	}
+	root, err := decodeSharedBindingRoot(raw)
+	if err != nil || root.Scope != scope {
+		return sharedBindingRoot{}, false
+	}
+	return root, true
 }
 
 func (c *productCommander) slotState(slot uint32) (sharedProductAdoptState, error) {
