@@ -187,12 +187,6 @@ func TestOpaqueRealVerdictCandidateCompileGuards(t *testing.T) {
 	source := string(raw)
 	for _, guard := range []string{
 		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE) && \\\n" +
-			"    defined(ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC)\n" +
-			"#error \"verdict candidate has no proved pre-dispatch interpreter class recovery\"\n#endif\n",
-		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC) && \\\n" +
-			"    !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_BRIDGE_CANDIDATE)\n" +
-			"#error \"same-bprm continuation requires the exact policy bridge\"\n#endif\n",
-		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE) && \\\n" +
 			"    (!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_STAGE_BEGIN_DIAGNOSTIC) || \\\n" +
 			"     !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RULE_WINDOW_DIAGNOSTIC) || \\\n" +
 			"     !defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_READER_CATALOGUE_CANDIDATE))\n" +
@@ -200,78 +194,21 @@ func TestOpaqueRealVerdictCandidateCompileGuards(t *testing.T) {
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_SOURCE_CAPSULE_CANDIDATE\n" +
 			"#ifndef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE\n" +
 			"#error \"source capsule admission requires the real-policy verdict candidate\"\n#endif\n",
-		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_POLICY_TASK_CLOSE_FAULT_DIAGNOSTIC) && \\\n" +
-			"    (!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE) || \\\n" +
-			"     !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC))\n" +
-			"#error \"policy close injection requires guarded verdict and disposable bootstrap\"\n#endif\n",
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_ABORT_INJECTOR_DIAGNOSTIC\n" +
-			"#if !defined(ENFORCE_EXEC_POOL_OPAQUE_SUCCESSFUL_BIRTH_DIAGNOSTIC) || \\\n" +
-			"    !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC)\n" +
-			"#error \"abort injection requires successful-birth disposable bootstrap\"\n#endif\n",
-		"#ifdef SE_TEST_DEFERRED_STORAGE_ENTRIES\n" +
-			"#if !defined(ENFORCE_EXEC_POOL_OPAQUE_DEFERRED_STORAGE_WITNESS_DIAGNOSTIC) || \\\n" +
-			"    !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC)\n" +
-			"#error \"shrunken deferred storage requires its witness and disposable bootstrap\"\n#endif\n",
-		"#if SE_TEST_DEFERRED_STORAGE_ENTRIES < 1 || \\\n" +
-			"    SE_TEST_DEFERRED_STORAGE_ENTRIES > SE_PROFILE_TASKS\n" +
-			"#error \"deferred storage override must be 1..SE_PROFILE_TASKS\"\n#endif\n",
-		// G025 batch C: per-map storage overrides, route migration and
-		// the generation advance stay test-only.
-		"#if defined(SE_TEST_TERMINAL_RECEIPT_ENTRIES) || \\\n" +
-			"    defined(SE_TEST_BIRTH_RECEIPT_ENTRIES) || \\\n" +
-			"    defined(SE_TEST_FAILURE_FRAME_ENTRIES)\n" +
-			"#if !defined(ENFORCE_EXEC_POOL_OPAQUE_DEFERRED_STORAGE_WITNESS_DIAGNOSTIC) || \\\n" +
-			"    !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC)\n" +
-			"#error \"per-map deferred storage overrides require the witness and disposable bootstrap\"\n#endif\n#endif\n",
-		"#if SE_TEST_TERMINAL_RECEIPT_ENTRIES < 1 || \\\n" +
-			"    SE_TEST_TERMINAL_RECEIPT_ENTRIES > SE_PROFILE_TASKS\n" +
-			"#error \"terminal receipt override must be 1..SE_PROFILE_TASKS\"\n#endif\n",
-		"#if SE_TEST_BIRTH_RECEIPT_ENTRIES < 1 || \\\n" +
-			"    SE_TEST_BIRTH_RECEIPT_ENTRIES > SE_PROFILE_TASKS\n" +
-			"#error \"birth receipt override must be 1..SE_PROFILE_TASKS\"\n#endif\n",
-		"#if SE_TEST_FAILURE_FRAME_ENTRIES < 1 || \\\n" +
-			"    SE_TEST_FAILURE_FRAME_ENTRIES > SE_PROFILE_TASKS\n" +
-			"#error \"failure frame override must be 1..SE_PROFILE_TASKS\"\n#endif\n",
-		// G019 M4 review L3 and lead decision (b): the uncovered-capsule
-		// diagnostic, the WORK fault-site witness and a product object
-		// without the synchronous WORK return are refused.
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_CAPSULE_UNCOVERED_DIAGNOSTIC\n#ifdef SE_PRODUCT_NO_TEST_RUN\n" +
-			"#error \"the uncovered-capsule diagnostic is test only\"\n#endif\n",
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_FAULT_SITE_DIAGNOSTIC\n#ifdef SE_PRODUCT_NO_TEST_RUN\n" +
-			"#error \"the WORK fault-site witness is diagnostic only\"\n#endif\n",
-		"#if defined(SE_PRODUCT_NO_TEST_RUN) && \\\n" +
-			"    !defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE)\n" +
+		// Lead decision (b): the product requires the synchronous WORK return.
+		"#ifndef ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE\n" +
 			"#error \"the product object requires the synchronous WORK return\"\n#endif\n",
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_ROUTE_MIGRATION_DIAGNOSTIC\n" +
-			"#if !defined(ENFORCE_EXEC_POOL_OPAQUE_SOURCE_CAPSULE_CANDIDATE) || \\\n" +
-			"    !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC) || \\\n" +
-			"    SE_PROFILE_BINDINGS < 2\n" +
-			"#error \"route migration requires the source capsule, disposable bootstrap and two bindings\"\n#endif\n#endif\n",
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_RELOAD_DIAGNOSTIC\n" +
-			"#if !defined(ENFORCE_EXEC_POOL_OPAQUE_SOURCE_CAPSULE_CANDIDATE) || \\\n" +
-			"    !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC)\n" +
-			"#error \"generation advance requires the source capsule and disposable bootstrap\"\n#endif\n#endif\n",
 		// G019 gap 4 (review H1): the interpreter continuation needs the
 		// verdict, the capsule's frozen class and the final failure frames,
-		// replaces the same-bprm diagnostic (whose #error above stays), and
-		// is part of every product object.
+		// and is part of every product object.
 		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_INTERP_CONTINUATION_CANDIDATE) && \\\n" +
 			"    (!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE) || \\\n" +
 			"     !defined(ENFORCE_EXEC_POOL_OPAQUE_SOURCE_CAPSULE_CANDIDATE) || \\\n" +
 			"     !defined(ENFORCE_EXEC_POOL_OPAQUE_FAILURE_FINAL_RETURN_PROBE) || \\\n" +
 			"     !defined(ENFORCE_EXEC_POOL_OPAQUE_READER_BEGIN_PROBE))\n" +
 			"#error \"interpreter continuation requires the real-policy verdict, the source capsule and the final failed-exec frames\"\n#endif\n",
-		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_INTERP_CONTINUATION_CANDIDATE) && \\\n" +
-			"    defined(ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC)\n" +
-			"#error \"interpreter continuation replaces the same-bprm continuation diagnostic\"\n#endif\n",
 		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE) && \\\n" +
 			"    !defined(ENFORCE_EXEC_POOL_OPAQUE_INTERP_CONTINUATION_CANDIDATE)\n" +
 			"#error \"the product publisher requires the interpreter continuation\"\n#endif\n",
-		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_INTERP_STALE_RESUME_DIAGNOSTIC) && \\\n" +
-			"    ((defined(SE_PRODUCT_NO_TEST_RUN) && \\\n" +
-			"      !defined(SE_PRODUCT_DIAGNOSTIC_TWIN)) || \\\n" +
-			"     !defined(ENFORCE_EXEC_POOL_OPAQUE_INTERP_CONTINUATION_CANDIDATE))\n" +
-			"#error \"the stale-resume injector is test only and needs the interpreter continuation\"\n#endif\n",
 		// G025 batch D: the fail-closed rate witness rides only the
 		// guarded verdict, and the quota profile stays an exact per-binding
 		// partition within the measured stack range.
@@ -325,29 +262,18 @@ func TestOpaqueRealVerdictCandidateCompileGuards(t *testing.T) {
 		"#ifdef SE_REAL_OWNER_BIRTH_QUALIFY\n\tif (real_owner_image_configured() &&\n" +
 			"\t    SE_FC_QUALIFY_FAULT(real_owner_birth_qualify(\n\t\t    (struct task_struct *)bpf_get_current_task_btf())))\n" +
 			"\t\tterminal_fault = 2;\n#endif\n",
-		// G019 fail-closed injectors: test-only, and compiled to the
-		// product expressions (no fault, qualify < 0) without the flag.
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_DIAGNOSTIC\n" +
-			"#if (!defined(ENFORCE_EXEC_POOL_OPAQUE_ABORT_INJECTOR_DIAGNOSTIC) && \\\n" +
-			"\t!defined(SE_PRODUCT_DIAGNOSTIC_TWIN)) || \\\n",
-		"!defined(SE_REAL_OWNER_BIRTH_QUALIFY)\n" +
-			"#error \"fail-closed injectors require the abort injector or the product diagnostic twin, rate witness, success completion and birth qualification\"\n#endif\n",
-		"#else\n#define SE_FC_PENDING_SKIP(physical) 0\n#define SE_FC_OPEN_PARENT_FAULT() 0\n" +
-			"#define SE_FC_QUALIFY_FAULT(qualified) ((qualified) < 0)\n#endif\n",
+		// The fail-closed fault points compile to the product expressions
+		// (no fault, qualify < 0).
+		"#define SE_FC_PENDING_SKIP(physical) 0\n#define SE_FC_OPEN_PARENT_FAULT() 0\n" +
+			"#define SE_FC_QUALIFY_FAULT(qualified) ((qualified) < 0)\n",
 		"if (SE_FC_OPEN_PARENT_FAULT() ||\n\t    real_owner_child_open_parent(&parent) != SE_OL_OK) {\n" +
 			"\t\tSE_EXEC_EXCLUSION_WITNESS(2);\n",
 		"if (receipt && !SE_FC_PENDING_SKIP(key) &&\n\t    real_owner_terminal_transition(\n",
-		// The extended injectors (exec open parent, exec and birth
-		// admission) are test-only, need the selector injectors and the
-		// product publisher, and compile to no fault without the flag.
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_EXT_DIAGNOSTIC\n" +
-			"#if !defined(ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_DIAGNOSTIC) || \\\n" +
-			"\t!defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE) || \\\n" +
-			"\t!defined(ENFORCE_EXEC_POOL_OPAQUE_INTERP_CONTINUATION_CANDIDATE)\n" +
-			"#error \"the extended fail-closed injector requires the fail-closed injectors and the product publisher\"\n#endif\n",
-		"#else\n#define SE_FC_EXEC_OPEN_PARENT_FAULT(key) 0\n#define SE_FC_EXEC_ADMISSION_FAULT(later) 0\n" +
+		// The exec open-parent, exec and birth admission fault points are no
+		// fault.
+		"#define SE_FC_EXEC_OPEN_PARENT_FAULT(key) 0\n#define SE_FC_EXEC_ADMISSION_FAULT(later) 0\n" +
 			"#define SE_FC_BIRTH_ADMISSION_FAULT() 0\n#define SE_FC_TARGET_ADMISSION_FAULT() 0\n" +
-			"#define SE_FC_READER_BEGIN_FAULT() 0\n#endif\n",
+			"#define SE_FC_READER_BEGIN_FAULT() 0\n",
 		"good = !SE_FC_EXEC_OPEN_PARENT_FAULT(key) &&\n\t\t       real_owner_child_open_parent(&owner) == SE_OL_OK;\n",
 		// G020 carryover: the target re-admission and reader-not-begun
 		// injectors (every[3], every[4]) take the product's own paths.
@@ -357,86 +283,20 @@ func TestOpaqueRealVerdictCandidateCompileGuards(t *testing.T) {
 		"(frozen_class != claim.execution_class ||\n\t     SE_FC_EXEC_ADMISSION_FAULT(later))) {\n",
 		"if (admission == SE_ROUTE_OWNED && SE_FC_BIRTH_ADMISSION_FAULT()) {\n" +
 			"\t\t(void)real_owner_child_release_claim(&claim);\n",
-		// G019 section 8: the product object (SE_PRODUCT_NO_TEST_RUN) has
-		// no TC program, recovery authority, disposable bootstrap or
-		// injector, and needs the product reaper.
-		"#ifdef SE_PRODUCT_NO_TEST_RUN\n" +
-			"#if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) || \\\n" +
-			"\tdefined(ENFORCE_EXEC_POOL_OPAQUE_PRCTL_ARM_CANDIDATE) || \\\n" +
-			"\tdefined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC) || \\\n" +
-			"\tdefined(ENFORCE_EXEC_POOL_OPAQUE_ABORT_INJECTOR_DIAGNOSTIC) || \\\n" +
-			"\tdefined(ENFORCE_EXEC_POOL_OPAQUE_DEFERRED_STORAGE_WITNESS_DIAGNOSTIC) || \\\n" +
-			"\tdefined(ENFORCE_EXEC_POOL_OPAQUE_PENDING_RECEIPT_DIAGNOSTIC) || \\\n" +
-			"\t(defined(ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_DIAGNOSTIC) && \\\n" +
-			"\t!defined(SE_PRODUCT_DIAGNOSTIC_TWIN)) || \\\n" +
-			"\t(defined(ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_EXT_DIAGNOSTIC) && \\\n" +
-			"\t!defined(SE_PRODUCT_DIAGNOSTIC_TWIN)) || \\\n" +
-			"\t!defined(ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE)\n" +
-			"#error \"product object has no TEST_RUN classifier programs and needs the product reaper\"\n#endif\n#endif\n",
-		// The exact WORK high-water witness is test-only, never product.
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_HIGH_WATER_DIAGNOSTIC\n#ifdef SE_PRODUCT_NO_TEST_RUN\n" +
-			"#error \"the WORK high-water witness is diagnostic only\"\n#endif\n",
-		// Reap events stand without recovery only in the product object.
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE\n" +
-			"#if !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) && \\\n" +
-			"\t!defined(SE_PRODUCT_NO_TEST_RUN)\n" +
-			"#error \"reap events require the recovered reaper or the product object\"\n#endif\n",
+		// G019 section 8: the product object needs the product reaper.
+		"#ifndef ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE\n" +
+			"#error \"product object needs the product reaper\"\n#endif\n",
 		// Review S1: the product reap command has the held-lease witness
-		// (credit at exit); OFF profiles are qualification-only.
-		"#if !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) && \\\n" +
-			"\t!defined(ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE)\n" +
+		// (credit at exit).
+		"#ifndef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n" +
 			"#error \"product reap events require credit at exit (the held-lease witness)\"\n#endif\n",
-		// Only the reaper visit helpers (and the credit-at-exit pre-visit)
-		// are hoisted out of recovery: wire and control stay recovery-only,
-		// and the pool reaper maps, chunk and transport also stay out of
-		// SE_PRODUCT_NO_POOL_REAPER.
-		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) || \\\n" +
-			"\tdefined(ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE)\n" +
-			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE\n" +
-			"#define ENFORCE_EXEC_POOL_REAPER_CANDIDATE 1\n" +
-			"#include \"shared_pool_reaper_wire_candidate.h\"\n" +
-			"#define SE_POOL_T SE_OL_TASKS\n#define SE_POOL_W SE_OWK_WORKS\n" +
-			"#include \"shared_pool_reaper_control_candidate.h\"\n#endif\n" +
+		// The reaper visit helpers (and the credit-at-exit pre-visit) serve
+		// the product reap command.
+		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE\n" +
 			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n",
-		"#include \"shared_pool_opaque_reaper_visit_candidate.h\"\n" +
-			"/* Product/qualification profile: omit the recovery-only pool reaper\n" +
-			" * (se_pool_reaper_* programs, se_pool_reap_* maps); the visit helpers above\n" +
-			" * stay for the product reap command opaque_real_reap. */\n" +
-			"#if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) && \\\n" +
-			"\t!defined(SE_PRODUCT_NO_POOL_REAPER)\n" +
-			"/* Reaper transport is not selected by the product.",
-		// The TEST_RUN-only (TC) entrypoints and their selector maps are
-		// compiled out of the product object; the completion helpers stay
-		// for the real terminal producers.
-		"#ifndef SE_PRODUCT_NO_TEST_RUN\nstruct {\n\t__uint(type, BPF_MAP_TYPE_ARRAY);\n\t__uint(max_entries, 1);\n" +
-			"\t__uint(map_flags, BPF_F_RDONLY_PROG);\n\t__type(key, __u32);\n\t__type(value, __u32);\n" +
-			"} opaque_real_owner_work_completion_gate SEC(\".maps\");\n",
-		"} opaque_real_owner_work_completion_selector SEC(\".maps\");\n#endif\n",
-		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_TERMINAL_RACE_DIAGNOSTIC) && \\\n" +
-			"\t!defined(SE_PRODUCT_NO_TEST_RUN)\nSEC(\"tc\")\nint opaque_real_owner_terminal_race_complete(",
-		"#ifndef SE_PRODUCT_NO_TEST_RUN\nSEC(\"tc\")\nint opaque_real_owner_work_completion_probe(",
-		// The terminal-race rendezvous (witness map, bounded bpf_ktime
-		// spin on every WORK completion) never reaches the product object;
-		// only the retain tail-call target stays under TERMINAL_RACE.
-		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_TERMINAL_RACE_DIAGNOSTIC) && \\\n" +
-			"\t!defined(SE_PRODUCT_NO_TEST_RUN)\n#define SE_TERMINAL_RACE_RENDEZVOUS 1\n#endif\n",
-		"#ifdef SE_TERMINAL_RACE_RENDEZVOUS\nstruct opaque_real_terminal_race_witness {",
-		"#ifdef SE_TERMINAL_RACE_RENDEZVOUS\n\treal_owner_terminal_auth_enter();\n#endif\n" +
-			"\tresult = real_owner_work_complete_active(&owner, key);\n" +
-			"#ifdef SE_TERMINAL_RACE_RENDEZVOUS\n\treal_owner_terminal_auth_exit();\n#endif\n",
+		// TERMINAL_RACE gates only the retain tail-call target.
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_TERMINAL_RACE_DIAGNOSTIC\n" +
 			"/* Leave the exact source-issued reader/receipt to the real terminal producer.",
-		"#ifndef SE_PRODUCT_NO_TEST_RUN\nSEC(\"tc\")\nint opaque_real_owner_work_retry_probe(",
-		// Security review L-2: the product diagnostic twin marker is exactly
-		// 1 and admits only the product publisher object plus the
-		// publication fault injector.
-		"#if defined(SE_PRODUCT_DIAGNOSTIC_TWIN) && SE_PRODUCT_DIAGNOSTIC_TWIN != 1\n" +
-			"#error \"SE_PRODUCT_DIAGNOSTIC_TWIN must be exactly 1\"\n#endif\n",
-		"#if defined(SE_PRODUCT_DIAGNOSTIC_TWIN) && \\\n" +
-			"\t(!defined(SE_PRODUCT_NO_TEST_RUN) || \\\n" +
-			"\t !defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE) || \\\n" +
-			"\t !defined(ENFORCE_EXEC_POOL_OPAQUE_PUBLISH_FAULT_DIAGNOSTIC))\n" +
-			"#error \"the product diagnostic twin is the product publisher object plus the publication fault injector and test-only fault injectors\"\n#endif\n",
 	} {
 		if strings.Count(squashSpace(source), squashSpace(guard)) != 1 {
 			t.Errorf("verdict candidate compile guard missing or changed:\n%s", guard)
@@ -447,14 +307,7 @@ func TestOpaqueRealVerdictCandidateCompileGuards(t *testing.T) {
 	// (build-g19pkg.sh checks the built product object has none): a new
 	// one fails here until it is classified.
 	tcEntrypoints := map[string]string{
-		"opaque_real_pending_receipt_cleanup":      "PENDING_RECEIPT_DIAGNOSTIC",
-		"opaque_real_owner_policy_seed_diagnostic": "REAL_LIVE_BOOTSTRAP_DIAGNOSTIC",
-		"opaque_real_owner_second_policy_seed":     "REAL_LIVE_BOOTSTRAP_DIAGNOSTIC",
-		"opaque_real_reuse_hold":                   "ABORT_INJECTOR_DIAGNOSTIC",
-		"opaque_real_owner_alt_request_probe":      "!REAL_POLICY_VERDICT_CANDIDATE",
-		"opaque_real_owner_terminal_race_complete": "SE_PRODUCT_NO_TEST_RUN",
-		"opaque_real_owner_work_completion_probe":  "SE_PRODUCT_NO_TEST_RUN",
-		"opaque_real_owner_work_retry_probe":       "SE_PRODUCT_NO_TEST_RUN",
+		"opaque_real_owner_alt_request_probe": "!REAL_POLICY_VERDICT_CANDIDATE",
 	}
 	found := map[string]string{}
 	for _, m := range regexp.MustCompile(`SEC\("tc"\)\s*int (\w+)\(`).FindAllStringSubmatch(source, -1) {
@@ -463,14 +316,12 @@ func TestOpaqueRealVerdictCandidateCompileGuards(t *testing.T) {
 	if fmt.Sprint(found) != fmt.Sprint(tcEntrypoints) {
 		t.Errorf("TC entrypoints %v, pinned %v", slices.Sorted(maps.Keys(found)), slices.Sorted(maps.Keys(tcEntrypoints)))
 	}
-	// TERMINAL_RACE itself gates only the retain target (and, with the
-	// product excluded, the TC contender and the rendezvous define): any
-	// new code under the raw flag would reach the product object.
+	// TERMINAL_RACE gates only the retain target.
 	if n := strings.Count(source, "#ifdef ENFORCE_EXEC_POOL_OPAQUE_TERMINAL_RACE_DIAGNOSTIC\n"); n != 1 {
-		t.Errorf("%d #ifdef ENFORCE_EXEC_POOL_OPAQUE_TERMINAL_RACE_DIAGNOSTIC blocks, want 1 (the retain target); gate diagnostics on SE_TERMINAL_RACE_RENDEZVOUS", n)
+		t.Errorf("%d #ifdef ENFORCE_EXEC_POOL_OPAQUE_TERMINAL_RACE_DIAGNOSTIC blocks, want 1 (the retain target)", n)
 	}
-	if n := strings.Count(source, "defined(ENFORCE_EXEC_POOL_OPAQUE_TERMINAL_RACE_DIAGNOSTIC)"); n != 2 {
-		t.Errorf("%d defined(...TERMINAL_RACE_DIAGNOSTIC) conditions, want 2 (rendezvous define, TC contender), both excluding the product", n)
+	if n := strings.Count(source, "defined(ENFORCE_EXEC_POOL_OPAQUE_TERMINAL_RACE_DIAGNOSTIC)"); n != 0 {
+		t.Errorf("%d defined(...TERMINAL_RACE_DIAGNOSTIC) conditions, want 0", n)
 	}
 	// The WORK charge diagnostic hooks are empty unless a test build
 	// defines them, and the locked copy sits inside the account lock right
@@ -565,6 +416,35 @@ func TestOpaqueRealVerdictCandidateCompileGuards(t *testing.T) {
 // squashSpace removes all whitespace, so the compile guard pins survive
 // clang-format re-wrapping and re-indentation while still failing when a
 // guard, call or condition is removed or changed.
+// TestProductSourceHasNoDiagnosticTwins: build-product.sh is the only build
+// of the product source, so it carries no switch of a diagnostic or test
+// build that the product never defines.
+func TestProductSourceHasNoDiagnosticTwins(t *testing.T) {
+	switches := regexp.MustCompile(`\b(SE_PRODUCT_NO_TEST_RUN|SE_PRODUCT_DIAGNOSTIC_TWIN|SE_PRODUCT_NO_POOL_REAPER|` +
+		`SE_TERMINAL_RACE_RENDEZVOUS|SE_TERMINAL_RACE_NO_SPIN|SE_FC_EXIT_INJECTOR|SE_OWK_SYNC_STRAIGHT_LINE|` +
+		`SE_TEST_[A-Z_]+_ENTRIES|ENFORCE_EXEC_SHARED_RECOVERY|` +
+		`ENFORCE_EXEC_D1_(PRECLASS_FAULT|SKIP_EXIT|UNRESOLVED_KSYM)_DIAGNOSTIC|` +
+		`ENFORCE_EXEC_POOL_OPAQUE_(REAL_RECOVERY_CANDIDATE|PRCTL_ARM_CANDIDATE|PASS_FACTS_WITNESS|` +
+		`(ABORT_INJECTOR|ADVANCE|BIRTH_CLOSE_FAULT|BIRTH_PARK_SPIN|BIRTH_RELEASE_FAULT|CAPSULE_UNCOVERED|` +
+		`DEFERRED_STORAGE_WITNESS|FAIL_CLOSED_INJECTOR|FAIL_CLOSED_INJECTOR_EXT|INITIAL_TASK|INTERP_STALE_RESUME|` +
+		`PENDING_RECEIPT|POLICY_TASK_CLOSE_FAULT|POST_PUBLISH_CLOSE_FAULT|POST_PUBLISH_TASK_CLOSE_FAULT|` +
+		`PUBLISH_FAULT|REAL_LIVE_BOOTSTRAP|RECOVERED_INITIAL_TASK|RELOAD|ROUTE_MIGRATION|SAME_BPRM_CONTINUE|` +
+		`SOURCE_TERMINAL_DRAIN|VERDICT_SUSPEND_FAULT|WORK_DECISION_WITNESS|WORK_FAULT_SITE|WORK_HIGH_WATER)_DIAGNOSTIC))\b`)
+	for _, name := range []string{
+		"bpf/opaque_real_owner_child_candidate.bpf.c",
+		"bpf/opaque_real_owner_product_publisher.h",
+		"bpf/opaque_real_owner_product_image.h",
+	} {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := switches.FindAllString(string(raw), -1); len(found) > 0 {
+			t.Errorf("%s names diagnostic switches %v", name, slices.Compact(slices.Sorted(slices.Values(found))))
+		}
+	}
+}
+
 func squashSpace(s string) string {
 	return strings.Join(strings.Fields(s), "")
 }

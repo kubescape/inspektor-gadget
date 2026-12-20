@@ -19,8 +19,7 @@
 #endif
 /* G019 M4 product publisher: authenticated stage/publish/withdraw/recycle
  * and root-task adoption commands (opaque_real_owner_product_publisher.h).
- * Only on the product object and its product-source twins: it extends the
- * route anchor (104 -> 112 B), so every IDENT baseline stays without it. */
+ * It extends the route anchor (104 -> 112 B). */
 #if defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE) &&      \
 	(!defined(ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_RATE_CANDIDATE) || \
 	 !defined(ENFORCE_EXEC_POOL_OPAQUE_SOURCE_CAPSULE_CANDIDATE) ||   \
@@ -60,24 +59,6 @@ struct se_unevaluated_id {
 	__u64 scope, generation;
 	__u32 entry, set;
 };
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_WITNESS) && \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_CANDIDATE)
-#error "the per-pass fact witness requires the per-pass exec facts"
-#endif
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_WITNESS) && \
-	defined(SE_PRODUCT_NO_TEST_RUN) &&                  \
-	!defined(SE_PRODUCT_DIAGNOSTIC_TWIN)
-#error "the per-pass fact witness is test-only: a product object never carries it"
-#endif
-#if defined(SE_PRODUCT_DIAGNOSTIC_TWIN) && SE_PRODUCT_DIAGNOSTIC_TWIN != 1
-#error "SE_PRODUCT_DIAGNOSTIC_TWIN must be exactly 1"
-#endif
-#if defined(SE_PRODUCT_DIAGNOSTIC_TWIN) &&                                 \
-	(!defined(SE_PRODUCT_NO_TEST_RUN) ||                               \
-	 !defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE) || \
-	 !defined(ENFORCE_EXEC_POOL_OPAQUE_PUBLISH_FAULT_DIAGNOSTIC))
-#error "the product diagnostic twin is the product publisher object plus the publication fault injector and test-only fault injectors"
-#endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
 #define SE_EXEC_ROLE_FILL_BPF_LOOP 1
 #endif
@@ -98,38 +79,20 @@ struct se_unevaluated_id {
  * this complete real-map path has passed admitted-kernel qualification. */
 #define ENFORCE_EXEC_POOL_OPAQUE_CHILD_WORK_TAILCALL_DIAGNOSTIC 1
 /* G019 section 8 product object: no TC (TEST_RUN classifier) program, no
- * recovery authority, no disposable bootstrap or injector, and the product
- * reaper's reap command and wakeups. The TEST_RUN-only entrypoints of the
- * WORK completion probe and the terminal race are compiled out below. The
- * fail-closed injectors (selector and extended) are admitted only in the
- * product diagnostic twin (SE_PRODUCT_DIAGNOSTIC_TWIN), never in a product
- * object. */
-#ifdef SE_PRODUCT_NO_TEST_RUN
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) ||                  \
-	defined(ENFORCE_EXEC_POOL_OPAQUE_PRCTL_ARM_CANDIDATE) ||                  \
-	defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC) ||       \
-	defined(ENFORCE_EXEC_POOL_OPAQUE_ABORT_INJECTOR_DIAGNOSTIC) ||            \
-	defined(ENFORCE_EXEC_POOL_OPAQUE_DEFERRED_STORAGE_WITNESS_DIAGNOSTIC) ||  \
-	defined(ENFORCE_EXEC_POOL_OPAQUE_PENDING_RECEIPT_DIAGNOSTIC) ||           \
-	(defined(ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_DIAGNOSTIC) &&     \
-	 !defined(SE_PRODUCT_DIAGNOSTIC_TWIN)) ||                                 \
-	(defined(ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_EXT_DIAGNOSTIC) && \
-	 !defined(SE_PRODUCT_DIAGNOSTIC_TWIN)) ||                                 \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE)
-#error "product object has no TEST_RUN classifier programs and needs the product reaper"
-#endif
+ * recovery authority, no bootstrap or injector, and the product reaper's reap
+ * command and wakeups. */
+#ifndef ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE
+#error "product object needs the product reaper"
 #endif
 /* G019 M4 revision headroom: the product publisher revises make-before-break
  * (it stages the new policy into a FREE object before the old one is
  * released), so with every binding published one policy object must still be
  * free. The product control refuses the same profile (PolicyObjects <=
  * Bindings) before any allocation. */
-#if defined(SE_PRODUCT_NO_TEST_RUN)
 _Static_assert(0ULL + SE_PROFILE_SLOTS_256 + SE_PROFILE_SLOTS_1024 +
 			       SE_PROFILE_SLOTS_4096 + SE_PROFILE_SLOTS_16384 >
 		       0ULL + SE_PROFILE_BINDINGS,
 	       "product object needs a spare policy object for revision");
-#endif
 /* G019 option C: synchronous WORK return at settle. The settling program
  * returns the exact WORK it just moved to DONE at its own top level
  * (real_owner_work_sync_return), so a WORK credit no longer waits for the
@@ -143,8 +106,7 @@ _Static_assert(0ULL + SE_PROFILE_SLOTS_256 + SE_PROFILE_SLOTS_1024 +
  * fs6x20: 4 of 160 zero-gate runs refused at (W-3)/2 on both kernels). The
  * product requires the synchronous return; a non-sync capacity is a
  * measured, test-only figure. */
-#if defined(SE_PRODUCT_NO_TEST_RUN) && \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE)
+#ifndef ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE
 #error "the product object requires the synchronous WORK return"
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE
@@ -169,39 +131,15 @@ _Static_assert(0ULL + SE_PROFILE_SLOTS_256 + SE_PROFILE_SLOTS_1024 +
 /* Without the flag the settling call still runs; only its slot is unused. */
 #define SE_WORK_SYNC_RETURN(settled, site) ((void)(settled))
 #endif
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_DECISION_WITNESS_DIAGNOSTIC) && \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE)
-#error "the WORK decision witness requires the synchronous WORK return"
-#endif
-/* The terminal-race rendezvous (its witness map and the bounded bpf_ktime
- * spin it adds to every WORK completion) is diagnostic only. The product
- * object keeps only the TERMINAL_RACE tail-call target
- * opaque_real_owner_terminal_retain_target (never attached, no spin). */
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_TERMINAL_RACE_DIAGNOSTIC) && \
-	!defined(SE_PRODUCT_NO_TEST_RUN)
-#define SE_TERMINAL_RACE_RENDEZVOUS 1
-#endif
-#if (defined(ENFORCE_EXEC_POOL_OPAQUE_POST_PUBLISH_CLOSE_FAULT_DIAGNOSTIC) ||       \
-     defined(ENFORCE_EXEC_POOL_OPAQUE_POST_PUBLISH_TASK_CLOSE_FAULT_DIAGNOSTIC)) && \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC)
-#error "post-publication close fault injection requires disposable bootstrap"
-#endif
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_POST_PUBLISH_CLOSE_FAULT_DIAGNOSTIC) && \
-	defined(ENFORCE_EXEC_POOL_OPAQUE_POST_PUBLISH_TASK_CLOSE_FAULT_DIAGNOSTIC)
-#error "inject only one post-publication close fault"
-#endif
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_NATIVE_CONFIG_GATE_CANDIDATE) &&        \
-	((!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) &&      \
-	  !defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE)) || \
-	 defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC))
-#error "native-config gate requires recovered control or the product publisher, and no synthetic bootstrap"
+#if defined(ENFORCE_EXEC_POOL_OPAQUE_NATIVE_CONFIG_GATE_CANDIDATE) && \
+	!defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE)
+#error "native-config gate requires the product publisher"
 #endif
 /* G019 M4 arming (fail-open fix): a product object arms its hooks only from
  * the authenticated node configuration the product control installs and
  * freezes (se_profile_matches(se_configuration)); the test gate map that
  * only the bootstrap publisher writes must not exist in it. */
-#if defined(SE_PRODUCT_NO_TEST_RUN) && \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_NATIVE_CONFIG_GATE_CANDIDATE)
+#ifndef ENFORCE_EXEC_POOL_OPAQUE_NATIVE_CONFIG_GATE_CANDIDATE
 #error "the product object arms only from the authenticated node configuration (NATIVE_CONFIG_GATE)"
 #endif
 #if defined(ENFORCE_EXEC_POOL_OPAQUE_READER_LIFECYCLE_PROBE) && \
@@ -228,16 +166,6 @@ _Static_assert(0ULL + SE_PROFILE_SLOTS_256 + SE_PROFILE_SLOTS_1024 +
 static __attribute__((noinline)) SE_SETTLE_T
 real_owner_work_completion_shape(__u64 key);
 #endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_SOURCE_TERMINAL_DRAIN_DIAGNOSTIC
-#if !defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_COMPLETION_PROBE) ||      \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_READER_LIFECYCLE_PROBE) || \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_READER_BEGIN_PROBE)
-#error "source terminal drain requires WORK completion and reader lifecycle"
-#endif
-static __attribute__((noinline)) int real_owner_source_terminal_drain(void);
-static __attribute__((noinline)) int
-real_owner_reader_quarantine_pending(__u64 physical);
-#endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 /* Live mode switch K3: the trace of an Audit exec pass that no policy
  * program decided (defined after real_owner_k3_admit). Strict passes (mode
@@ -251,19 +179,11 @@ static __attribute__((noinline)) int real_owner_k3_exec_fault(__u64 bprm);
 #else
 #define REAL_OWNER_K3_EXEC_FAULT(mode) 0
 #endif
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC) && \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_BRIDGE_CANDIDATE)
-#error "same-bprm continuation requires the exact policy bridge"
-#endif
 #if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE) &&     \
 	(!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_STAGE_BEGIN_DIAGNOSTIC) || \
 	 !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RULE_WINDOW_DIAGNOSTIC) || \
 	 !defined(ENFORCE_EXEC_POOL_OPAQUE_WORK_READER_CATALOGUE_CANDIDATE))
 #error "real-policy verdict requires staged evaluation and exact reader catalogue"
-#endif
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE) && \
-	defined(ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC)
-#error "verdict candidate has no proved pre-dispatch interpreter class recovery"
 #endif
 /* G019 gap 4 (review H1): the same-bprm script-interpreter continuation.
  * Its pre-dispatch class is the exec capsule's frozen ORIGINAL class (the
@@ -276,35 +196,6 @@ static __attribute__((noinline)) int real_owner_k3_exec_fault(__u64 bprm);
 	 !defined(ENFORCE_EXEC_POOL_OPAQUE_FAILURE_FINAL_RETURN_PROBE) ||    \
 	 !defined(ENFORCE_EXEC_POOL_OPAQUE_READER_BEGIN_PROBE))
 #error "interpreter continuation requires the real-policy verdict, the source capsule and the final failed-exec frames"
-#endif
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_INTERP_CONTINUATION_CANDIDATE) && \
-	defined(ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC)
-#error "interpreter continuation replaces the same-bprm continuation diagnostic"
-#endif
-/* Test-only (G019 gap 4 attached test): forces the continuation's WORK
- * resume to a mismatched stage class, i.e. a STALE resume refusal. Never
- * in a product object; admitted in the product diagnostic twin (the GAP
- * class of the live-node fail-closed injection test). */
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_INTERP_STALE_RESUME_DIAGNOSTIC) && \
-	((defined(SE_PRODUCT_NO_TEST_RUN) &&                            \
-	  !defined(SE_PRODUCT_DIAGNOSTIC_TWIN)) ||                      \
-	 !defined(ENFORCE_EXEC_POOL_OPAQUE_INTERP_CONTINUATION_CANDIDATE))
-#error "the stale-resume injector is test only and needs the interpreter continuation"
-#endif
-/* Test-only (G020 H2 attached test): the finish program's WORK suspension
- * of a clean proposal behaves as failed, so its staged decision event is
- * superseded by the pass's fault event. Never in a product object; admitted
- * in the product diagnostic twin only. */
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_VERDICT_SUSPEND_FAULT_DIAGNOSTIC) && \
-	((defined(SE_PRODUCT_NO_TEST_RUN) &&                              \
-	  !defined(SE_PRODUCT_DIAGNOSTIC_TWIN)) ||                        \
-	 !defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE))
-#error "the verdict suspend-fault injector is test only and needs the product publisher"
-#endif
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_POLICY_TASK_CLOSE_FAULT_DIAGNOSTIC) &&  \
-	(!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE) || \
-	 !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC))
-#error "policy close injection requires guarded verdict and disposable bootstrap"
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_STAGE_BEGIN_DIAGNOSTIC
 #ifndef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_BRIDGE_CANDIDATE
@@ -385,214 +276,23 @@ real_owner_stage_blob(unsigned int, unsigned long long, unsigned int);
 #define REAL_OWNER_NEXT_STAGE(ticket, fixed) (fixed)
 #define SE_OWK_EVAL_VIEW_STAGE REAL_OWNER_EVAL_STAGE
 #endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_ADVANCE_DIAGNOSTIC
-/* Disposable observation of the exact post-death locator CAS. */
-struct se_ow_advance_observation {
-	__u64 locator, observed, previous;
-	__u32 stage, exact, attempts, reserved;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, struct se_ow_advance_observation);
-} se_ow_advance_observation SEC(".maps");
-static __always_inline void se_ow_advance_observe(__u32 stage, __u64 locator,
-						  __u64 observed,
-						  __u64 previous, __u32 exact)
-{
-	__u32 zero = 0;
-	struct se_ow_advance_observation *o =
-		bpf_map_lookup_elem(&se_ow_advance_observation, &zero);
-	if (o) {
-		o->locator = locator;
-		o->observed = observed;
-		o->previous = previous;
-		o->stage = stage;
-		o->exact = exact;
-		o->attempts++;
-	}
-}
-#define SE_OW_ADVANCE_DIAG(stage, locator, observed, previous, exact) \
-	se_ow_advance_observe(stage, locator, observed, previous, exact)
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_ABORT_INJECTOR_DIAGNOSTIC
-#if !defined(ENFORCE_EXEC_POOL_OPAQUE_SUCCESSFUL_BIRTH_DIAGNOSTIC) || \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC)
-#error "abort injection requires successful-birth disposable bootstrap"
-#endif
-/* Test-only fault edge: every Nth published-zero child constructor takes the
- * exact semantic abort (phase ABORTED, charge still OWNED), the same path as
- * a naturally lost replacement. [0] of the selector is N; 0 disables it. */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, __u32);
-} opaque_real_abort_every SEC(".maps");
-/* [0] constructors reaching the fault edge while enabled, [1] injected
- * aborts, [2] exact semantic aborts to ABORTED (injected or natural). */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 3);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, __u64);
-} opaque_real_abort_counts SEC(".maps");
-static __always_inline void real_owner_abort_count(__u32 index)
-{
-	__u64 *count = bpf_map_lookup_elem(&opaque_real_abort_counts, &index);
-	if (count)
-		__sync_fetch_and_add(count, 1);
-}
-static __always_inline int real_owner_abort_inject(void)
-{
-	__u32 zero = 0;
-	const __u32 *every =
-		bpf_map_lookup_elem(&opaque_real_abort_every, &zero);
-	__u64 *seen = bpf_map_lookup_elem(&opaque_real_abort_counts, &zero);
-	__u32 n = every ? *every : 0;
-	if (!n || !seen || __sync_add_and_fetch(seen, 1) % n)
-		return 0;
-	real_owner_abort_count(1);
-	return 1;
-}
-#define SE_OP_ABORT_AFTER_PUBLISH_ZERO() real_owner_abort_inject()
-#define SE_OP_ABORTED_WITNESS() real_owner_abort_count(2)
-/* Test-only physical-reuse witness: replacement failures of a constructor
- * whose task address still had a directory entry (se_op_replace_charged_child):
- * [0] key gone before observation, [1] zero/withdrawn value, [2] predecessor
- * not holdable (claimed or not DEAD), [3] replacement claim lost. Leaf frame
- * only: the target chain is at the 512-byte combined stack. */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 4);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, __u64);
-} opaque_real_replace_failures SEC(".maps");
-static __attribute__((noinline)) void real_owner_replace_failure(__u32 site)
-{
-	__u32 key = site < 4 ? site : 3;
-	__u64 *count = bpf_map_lookup_elem(&opaque_real_replace_failures, &key);
-	if (count)
-		__sync_fetch_and_add(count, 1);
-}
-#define SE_OP_REPLACE_FAILURE(site) real_owner_replace_failure(site)
-#endif
-/* G025 step 7: a second disposable route of the opposite class on a second
- * cgroup, for migration. Admission must go through the source capsule. */
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_ROUTE_MIGRATION_DIAGNOSTIC
-#if !defined(ENFORCE_EXEC_POOL_OPAQUE_SOURCE_CAPSULE_CANDIDATE) ||           \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC) || \
-	SE_PROFILE_BINDINGS < 2
-#error "route migration requires the source capsule, disposable bootstrap and two bindings"
-#endif
-#endif
-/* G025 step 8: test-only generation advance through the product route and
- * binding commit primitives, during churn. */
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_RELOAD_DIAGNOSTIC
-#if !defined(ENFORCE_EXEC_POOL_OPAQUE_SOURCE_CAPSULE_CANDIDATE) || \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC)
-#error "generation advance requires the source capsule and disposable bootstrap"
-#endif
-#endif
-/* Deferred plain storage: the terminal receipt and failure-frame HASHes (and
- * the test-only birth receipts) are sized to the TASK pool. A test-only
- * override shrinks only these maps so every insert refusal is exercised. */
-#ifdef SE_TEST_DEFERRED_STORAGE_ENTRIES
-#if !defined(ENFORCE_EXEC_POOL_OPAQUE_DEFERRED_STORAGE_WITNESS_DIAGNOSTIC) || \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC)
-#error "shrunken deferred storage requires its witness and disposable bootstrap"
-#endif
-#if SE_TEST_DEFERRED_STORAGE_ENTRIES < 1 || \
-	SE_TEST_DEFERRED_STORAGE_ENTRIES > SE_PROFILE_TASKS
-#error "deferred storage override must be 1..SE_PROFILE_TASKS"
-#endif
-#define SE_DEFERRED_STORAGE_ENTRIES SE_TEST_DEFERRED_STORAGE_ENTRIES
-#else
+/* Deferred plain storage: the terminal receipt and failure-frame HASHes are
+ * sized to the TASK pool. */
 #define SE_DEFERRED_STORAGE_ENTRIES SE_PROFILE_TASKS
-#endif
-/* Independent test-only per-map overrides (G025 step 4b): shrinking only the
- * terminal receipts while birth receipts stay full size makes the terminal
- * receipt insert refusal reachable. Each defaults to the shared size. */
-#if defined(SE_TEST_TERMINAL_RECEIPT_ENTRIES) ||  \
-	defined(SE_TEST_BIRTH_RECEIPT_ENTRIES) || \
-	defined(SE_TEST_FAILURE_FRAME_ENTRIES)
-#if !defined(ENFORCE_EXEC_POOL_OPAQUE_DEFERRED_STORAGE_WITNESS_DIAGNOSTIC) || \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC)
-#error "per-map deferred storage overrides require the witness and disposable bootstrap"
-#endif
-#endif
-#ifdef SE_TEST_TERMINAL_RECEIPT_ENTRIES
-#if SE_TEST_TERMINAL_RECEIPT_ENTRIES < 1 || \
-	SE_TEST_TERMINAL_RECEIPT_ENTRIES > SE_PROFILE_TASKS
-#error "terminal receipt override must be 1..SE_PROFILE_TASKS"
-#endif
-#define SE_TERMINAL_RECEIPT_ENTRIES SE_TEST_TERMINAL_RECEIPT_ENTRIES
-#else
 #define SE_TERMINAL_RECEIPT_ENTRIES SE_DEFERRED_STORAGE_ENTRIES
-#endif
-#ifdef SE_TEST_BIRTH_RECEIPT_ENTRIES
-#if SE_TEST_BIRTH_RECEIPT_ENTRIES < 1 || \
-	SE_TEST_BIRTH_RECEIPT_ENTRIES > SE_PROFILE_TASKS
-#error "birth receipt override must be 1..SE_PROFILE_TASKS"
-#endif
-#define SE_BIRTH_RECEIPT_ENTRIES SE_TEST_BIRTH_RECEIPT_ENTRIES
-#else
 /* Constructed children (a TASK pool) plus the forks in flight whose target has
  * not yet decided (a WORK pool of headroom); unconstructed children are deleted
  * at the construct site and do not count. */
 #define SE_BIRTH_RECEIPT_ENTRIES (SE_PROFILE_TASKS + SE_OWK_WORKS)
-#endif
-#ifdef SE_TEST_FAILURE_FRAME_ENTRIES
-#if SE_TEST_FAILURE_FRAME_ENTRIES < 1 || \
-	SE_TEST_FAILURE_FRAME_ENTRIES > SE_PROFILE_TASKS
-#error "failure frame override must be 1..SE_PROFILE_TASKS"
-#endif
-#define SE_FAILURE_FRAME_ENTRIES SE_TEST_FAILURE_FRAME_ENTRIES
-#else
 /* One frame per charged task, plus up to one per binding for an init adopted
  * mid-exec: its frame opens on adopting (real_owner_adopting_frame) before the
  * adoption charges its TASK, so transiently it is not yet in the charged set.
  * cred_guard_mutex serialises a thread group's execs, so at most one such
  * uncharged frame per adopting binding coincides with the charged set. */
 #define SE_FAILURE_FRAME_ENTRIES (SE_DEFERRED_STORAGE_ENTRIES + SE_PROFILE_BINDINGS)
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_DEFERRED_STORAGE_WITNESS_DIAGNOSTIC
-#if !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE) ||   \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_SUCCESSFUL_BIRTH_DIAGNOSTIC) || \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_FAILURE_FINAL_RETURN_PROBE) ||  \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC)
-#error "deferred storage witness requires the verdict, birth and failure-frame disposable build"
-#endif
-/* Test-only insert-refusal witness, read by the attached verdict test.
- * [0] terminal receipt insert refused (verdict reader quarantined); [1] outer
- * failure frame insert refused; [2] handler failure frame insert refused;
- * [3] birth receipt insert refused (source finishes the birth WORK without a
- * target); [4] verdict reader quarantined because its frames were not ready. */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 5);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, __u64);
-} opaque_real_deferred_storage_refusals SEC(".maps");
-static __always_inline void real_owner_storage_refused(__u32 index)
-{
-	__u64 *count = bpf_map_lookup_elem(
-		&opaque_real_deferred_storage_refusals, &index);
-	if (count)
-		__sync_fetch_and_add(count, 1);
-}
-#define SE_DEFERRED_STORAGE_REFUSED(index) real_owner_storage_refused(index)
-#else
 #define SE_DEFERRED_STORAGE_REFUSED(index) \
 	do {                               \
 	} while (0)
-#endif
 /* G025 decision 3: fail-closed rate witness. Default-off candidate, not a
  * test diagnostic: a future product loader reads these counters and must
  * report NotReady/degraded when their deltas are nonzero (or above its
@@ -756,18 +456,11 @@ struct {
  * the reaper's fallback sweep covers, and is counted in
  * opaque_real_reap_event_drops. */
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE
-#if !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) && \
-	!defined(SE_PRODUCT_NO_TEST_RUN)
-#error "reap events require the recovered reaper or the product object"
-#endif
 /* A held death lease on a DEAD charge is a PENDING visit; only credit at
  * exit witnesses one that stays held (SE_OR_TASK_HELD, HELD_STUCK). Without
  * it a leaked lease would be PENDING forever with no counter, so the
- * product reaper (reap events without recovery) requires credit at exit.
- * Reap-event profiles without it (the OFF objects) are recovery builds for
- * qualification only, never a product. */
-#if !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) && \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE)
+ * product reaper requires credit at exit. */
+#ifndef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE
 #error "product reap events require credit at exit (the held-lease witness)"
 #endif
 #define REAL_OWNER_REAP_TASK_DEAD 1
@@ -900,16 +593,6 @@ static __always_inline void real_owner_reap_event(__u32 kind, __u32 slot,
 #endif
 /* Witness only: counted and skipped by the node Reaper. */
 #define REAL_OWNER_REAP_TASK_FREED 5
-#ifdef SE_TEST_EXIT_TOMBSTONE_ENTRIES
-#ifndef ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC
-#error "shrunken exit tombstones require the disposable bootstrap"
-#endif
-#if SE_TEST_EXIT_TOMBSTONE_ENTRIES < 1 || \
-	SE_TEST_EXIT_TOMBSTONE_ENTRIES > 32 * SE_PROFILE_TASKS
-#error "exit tombstone override must be 1..32*SE_PROFILE_TASKS"
-#endif
-#define SE_EXIT_TOMBSTONE_ENTRIES SE_TEST_EXIT_TOMBSTONE_ENTRIES
-#else
 /* U1 sizing: the tombstone table is a profile parameter of its own,
  * SE_PROFILE_EXIT_TOMBSTONES (node-wide, an exact multiple of the bindings),
  * sized for the exit burst, not for the TASK pool: it bounds tasks that
@@ -929,7 +612,6 @@ _Static_assert(
 		SE_PROFILE_EXIT_TOMBSTONES <= (1U << 20),
 	"exit tombstones must be a multiple of the bindings, at most 2^20");
 #define SE_EXIT_TOMBSTONE_ENTRIES SE_PROFILE_EXIT_TOMBSTONES
-#endif
 /* Per-binding share of the tombstones (S4: overflow stays in its account). */
 #define SE_EXIT_TOMBSTONE_ACCOUNT \
 	(SE_EXIT_TOMBSTONE_ENTRIES / SE_PROFILE_BINDINGS)
@@ -1124,67 +806,6 @@ _Static_assert(
  * compile time (measured: 2, 4, 8 and 16 at 512; 3 at 528). */
 _Static_assert((SE_PROFILE_SCRATCH_QUOTA & (SE_PROFILE_SCRATCH_QUOTA - 1)) == 0,
 	       "verdict WORK quota must be a power of two (1..32)");
-#endif
-/* Test-only exact WORK high-water witness (G019 burst capacity): per WORK
- * account, the largest used count any accepted charge produced, copied
- * inside the account lock (shared_pool_opaque_work_candidate.h hooks) and
- * raised with a bounded CAS after the unlock. lost counts a raise that lost
- * 8 CAS rounds (the high-water is then a lower bound; tests require 0). It
- * observes only; nothing reads it in BPF. Never in a product object. */
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_HIGH_WATER_DIAGNOSTIC
-#ifdef SE_PRODUCT_NO_TEST_RUN
-#error "the WORK high-water witness is diagnostic only"
-#endif
-struct opaque_real_work_high_water {
-	__u64 high;
-	__u64 lost;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, SE_PROFILE_BINDINGS);
-	__type(key, __u32);
-	__type(value, struct opaque_real_work_high_water);
-} opaque_real_work_high_water SEC(".maps");
-static __always_inline void real_owner_work_high_water(__u32 slot, __u32 used)
-{
-	struct opaque_real_work_high_water *high =
-		bpf_map_lookup_elem(&opaque_real_work_high_water, &slot);
-	if (!high)
-		return;
-	for (int i = 0; i < 8; i++) {
-		__u64 seen = *(volatile __u64 *)&high->high;
-		if (used <= seen || __sync_val_compare_and_swap(
-					    &high->high, seen, used) == seen)
-			return;
-	}
-	__sync_fetch_and_add(&high->lost, 1);
-}
-#define SE_OWK_CHARGED_DECL __u32 se_owk_charged_used = 0
-#define SE_OWK_CHARGED_LOCKED(used) (se_owk_charged_used = (used))
-#define SE_OWK_CHARGED(slot) \
-	real_owner_work_high_water((slot), se_owk_charged_used)
-#endif
-/* Test-only WORK account fault-site witness (chain15 burst-nosync-s6): each
- * site that sets a WORK account's fault (full/shared_pool_opaque_work_
- * candidate.h sites 1-8, _work_reap_candidate.h site 9) also ORs its own
- * bit into the same fault word, under the account lock it already holds:
- * fault stays nonzero exactly as before (bit 0), and bits 1-9 name every
- * site that fired. No local, helper or map: the fork chain's se_owk_begin
- * sits at the 512-byte limit. The harness prints the word. Never in a
- * product object. */
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_FAULT_SITE_DIAGNOSTIC
-#ifdef SE_PRODUCT_NO_TEST_RUN
-#error "the WORK fault-site witness is diagnostic only"
-#endif
-#define SE_OWK_FAULT_SITE(site) (account->fault |= 1U << (site))
-#define SE_OWK_FAULT_SITE_CLEAN(site) (account->fault = 1U | 1U << (site))
-#endif
-/* Test-only recovered-control composition. The physical admin registry
- * replaces TASK_STORAGE, but its guardian/admin protocol and native owner
- * must be qualified separately before any selected image may use it. */
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE
-#define ENFORCE_EXEC_SHARED_RECOVERY 1
-#include "shared_recovery_kernel.h"
 #endif
 /* Generic role helpers have no lexical scope parameter in this candidate.
  * Only the explicit scoped WORK catalogue path below is used for projection;
@@ -1487,208 +1108,14 @@ static __attribute__((noinline)) void real_owner_exec_exclusion(__u32 index)
 	do {                             \
 	} while (0)
 #endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_DIAGNOSTIC
-#if (!defined(ENFORCE_EXEC_POOL_OPAQUE_ABORT_INJECTOR_DIAGNOSTIC) &&              \
-     !defined(SE_PRODUCT_DIAGNOSTIC_TWIN)) ||                                     \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_RATE_CANDIDATE) ||          \
-	!defined(                                                                 \
-		ENFORCE_EXEC_POOL_OPAQUE_SUCCESS_SOURCE_COMPLETION_DIAGNOSTIC) || \
-	!defined(SE_REAL_OWNER_BIRTH_QUALIFY)
-#error "fail-closed injectors require the abort injector or the product diagnostic twin, rate witness, success completion and birth qualification"
-#endif
-/* Test-only G019 fail-closed injectors, one selector each; 0 disables it:
- * every[0] pending receipt: only the first exact success terminal of each
- * task lifetime (task pointer and start_time, so a reused task_struct is a
- * new task) is an edge, so a later exec of the same task always follows
- * (the FORKR helper's "reexec"); the Nth edge is skipped, so its REGISTERED
- * receipt stays pending and that next owned exec is refused (rate [7]). A
- * later terminal of a marked task has no next exec and is never an edge.
- * every[1] open parent: the Nth birth target behaves as if
- * real_owner_child_open_parent failed (rate [8]); births whose parent is
- * skip_parent are no edge. every[2] qualification: the Nth successful
- * first-exec qualification at bprm_check is reported as a fault (rate [6]).
- * Each fault then takes the product's own fail-closed path. */
-struct opaque_real_fc_inject_selector {
-	__u32 every[3];
-	__u32 reserved;
-	__u64 skip_parent;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, struct opaque_real_fc_inject_selector);
-} opaque_real_fc_inject_selector SEC(".maps");
-/* [0..2] edges seen while enabled, [3..5] injected, per selector. */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 6);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, __u64);
-} opaque_real_fc_inject_counts SEC(".maps");
-/* One task lifetime: a pending edge is its first success terminal only. */
-struct opaque_real_fc_task {
-	__u64 physical, start_time;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 4096);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, struct opaque_real_fc_task);
-	__type(value, __u32);
-} opaque_real_fc_pending_marked SEC(".maps");
-static __attribute__((noinline)) int real_owner_fc_inject(__u32 kind)
-{
-	__u32 zero = 0, edge = kind < 3 ? kind : 0;
-	const struct opaque_real_fc_inject_selector *selector =
-		bpf_map_lookup_elem(&opaque_real_fc_inject_selector, &zero);
-	if (!selector)
-		return 0;
-	__u32 n = edge == 0 ? selector->every[0] :
-		  edge == 1 ? selector->every[1] :
-			      selector->every[2];
-	if (!n || (edge == 1 &&
-		   selector->skip_parent == (__u64)bpf_get_current_task_btf()))
-		return 0;
-	__u64 *seen = bpf_map_lookup_elem(&opaque_real_fc_inject_counts, &edge);
-	if (!seen || __sync_add_and_fetch(seen, 1) % n)
-		return 0;
-	__u32 hit = edge + 3;
-	__u64 *injected =
-		bpf_map_lookup_elem(&opaque_real_fc_inject_counts, &hit);
-	if (injected)
-		__sync_fetch_and_add(injected, 1);
-	return 1;
-}
-static __attribute__((noinline)) int real_owner_fc_pending_skip(__u64 physical)
-{
-	__u32 zero = 0, marked = 1;
-	const struct opaque_real_fc_inject_selector *selector =
-		bpf_map_lookup_elem(&opaque_real_fc_inject_selector, &zero);
-	if (!selector || !selector->every[0])
-		return 0;
-	struct task_struct *task = bpf_get_current_task_btf();
-	struct opaque_real_fc_task id = { .physical = physical,
-					  .start_time = task->start_time };
-	if (bpf_map_lookup_elem(&opaque_real_fc_pending_marked, &id) ||
-	    bpf_map_update_elem(&opaque_real_fc_pending_marked, &id, &marked,
-				BPF_NOEXIST))
-		return 0;
-	return real_owner_fc_inject(0);
-}
-static __attribute__((noinline)) int real_owner_fc_qualify_fault(int qualified)
-{
-	return qualified < 0 || (qualified > 0 && real_owner_fc_inject(2));
-}
-#define SE_FC_PENDING_SKIP(physical) real_owner_fc_pending_skip(physical)
-#define SE_FC_OPEN_PARENT_FAULT() real_owner_fc_inject(1)
-#define SE_FC_QUALIFY_FAULT(qualified) real_owner_fc_qualify_fault(qualified)
-#else
 #define SE_FC_PENDING_SKIP(physical) 0
 #define SE_FC_OPEN_PARENT_FAULT() 0
 #define SE_FC_QUALIFY_FAULT(qualified) ((qualified) < 0)
-#endif
-/* The exit injector (below, with credit at exit) stays out of the product
- * diagnostic twin: the twin's fail-closed injectors are exactly the selector,
- * its counts and marker, and the extended injector. */
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_DIAGNOSTIC) && \
-	!defined(SE_PRODUCT_DIAGNOSTIC_TWIN)
-#define SE_FC_EXIT_INJECTOR 1
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_EXT_DIAGNOSTIC
-#if !defined(ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_DIAGNOSTIC) || \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE) || \
-	!defined(ENFORCE_EXEC_POOL_OPAQUE_INTERP_CONTINUATION_CANDIDATE)
-#error "the extended fail-closed injector requires the fail-closed injectors and the product publisher"
-#endif
-/* Test-only G019 extended fail-closed injectors (separate from the selector
- * above so that its objects keep their bytes), one period each; 0 disables:
- * every[0] exec open parent: the Nth owned exec (product branch of
- * real_owner_reader_begin_core) whose task has a TASK (se_opaque_keys hit)
- * behaves as if real_owner_child_open_parent failed: OPEN_PARENT [8], never
- * ENTRY; every[1] exec admission: the Nth owned first-pass exec admission
- * takes the frozen-class mismatch path (claim released, exec attempt [1],
- * ADMISSION [12]; Strict denies, Audit allows); every[2] birth admission:
- * the Nth owned fork admission (real_owner_child_prepare_claimed) releases
- * its claim before anything is parked and takes the source admission-fault
- * path (birth attempt [0], ADMISSION [12]; Strict refuses the fork, Audit
- * allows it unmanaged); every[3] target admission: the Nth fork target
- * (real_owner_child_claimed_construct) whose parked claim it took releases
- * it and takes the target re-admission fault path (ADMISSION [12] against
- * the source's birth attempt, never CONSTRUCT; Strict refuses the fork,
- * Audit allows it unmanaged); every[4] reader not begun: the Nth owned exec
- * whose TASK opened skips its reader begin (real_owner_reader_open_exact)
- * as if it failed: OPEN_PARENT [8], the TASK closed, no reader, no verdict
- * (Strict denies, Audit allows). Each fault then takes the product's own
- * path. */
-struct opaque_real_fc_inject_ext {
-	__u32 every[5];
-	__u32 reserved;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, struct opaque_real_fc_inject_ext);
-} opaque_real_fc_inject_ext SEC(".maps");
-/* [0..4] edges seen while enabled, [5..9] injected, per period. */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 10);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, __u64);
-} opaque_real_fc_inject_ext_counts SEC(".maps");
-static __attribute__((noinline)) int real_owner_fc_inject_ext(__u32 kind)
-{
-	__u32 zero = 0, edge = kind < 5 ? kind : 0;
-	const struct opaque_real_fc_inject_ext *ext =
-		bpf_map_lookup_elem(&opaque_real_fc_inject_ext, &zero);
-	if (!ext)
-		return 0;
-	__u32 n = edge == 0 ? ext->every[0] :
-		  edge == 1 ? ext->every[1] :
-		  edge == 2 ? ext->every[2] :
-		  edge == 3 ? ext->every[3] :
-			      ext->every[4];
-	if (!n)
-		return 0;
-	__u64 *seen =
-		bpf_map_lookup_elem(&opaque_real_fc_inject_ext_counts, &edge);
-	if (!seen || __sync_add_and_fetch(seen, 1) % n)
-		return 0;
-	__u32 hit = edge + 5;
-	__u64 *injected =
-		bpf_map_lookup_elem(&opaque_real_fc_inject_ext_counts, &hit);
-	if (injected)
-		__sync_fetch_and_add(injected, 1);
-	return 1;
-}
-/* An edge only for a task with a TASK, so the refusal is [8], never ENTRY. */
-static __attribute__((noinline)) int
-real_owner_fc_exec_open_parent_fault(__u64 key)
-{
-	if (!bpf_map_lookup_elem(&se_opaque_keys, &key))
-		return 0;
-	return real_owner_fc_inject_ext(0);
-}
-#define SE_FC_EXEC_OPEN_PARENT_FAULT(key) \
-	real_owner_fc_exec_open_parent_fault(key)
-#define SE_FC_EXEC_ADMISSION_FAULT(later) \
-	(!(later) && real_owner_fc_inject_ext(1))
-#define SE_FC_BIRTH_ADMISSION_FAULT() real_owner_fc_inject_ext(2)
-#define SE_FC_TARGET_ADMISSION_FAULT() real_owner_fc_inject_ext(3)
-#define SE_FC_READER_BEGIN_FAULT() real_owner_fc_inject_ext(4)
-#else
 #define SE_FC_EXEC_OPEN_PARENT_FAULT(key) 0
 #define SE_FC_EXEC_ADMISSION_FAULT(later) 0
 #define SE_FC_BIRTH_ADMISSION_FAULT() 0
 #define SE_FC_TARGET_ADMISSION_FAULT() 0
 #define SE_FC_READER_BEGIN_FAULT() 0
-#endif
 #include "shared_pool_opaque_inherit_candidate.h"
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_READER_CATALOGUE_CANDIDATE
 #include "shared_pool_opaque_exec_work_completion_candidate.h"
@@ -1735,95 +1162,11 @@ real_owner_terminal_transition(struct se_exec_terminal_receipt *receipt,
 					   terminal) ==
 	       SE_EXEC_TERMINAL_REGISTERED;
 }
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_PENDING_RECEIPT_DIAGNOSTIC
-/* Test-only injection of a mismatched receipt before the real bprm source.
- * Only the exact isolated physical task chosen by the controller is touched.
- * The separate cleanup entrypoint refuses to delete any other receipt. */
-struct opaque_real_pending_selector {
-	__u64 physical;
-	__u64 stale_cookie;
-	__u64 stale_locator;
-	__u64 cgroup;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, struct opaque_real_pending_selector);
-} opaque_real_pending_selector SEC(".maps");
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 4096);
-	__uint(map_flags, BPF_F_NO_PREALLOC | BPF_F_RDONLY_PROG);
-	__type(key, __u64);
-	__type(value, struct opaque_real_pending_selector);
-} opaque_real_pending_history SEC(".maps");
-static __attribute__((noinline)) int real_pending_receipt_inject(void)
-{
-	__u32 zero = 0;
-	const struct opaque_real_pending_selector *selected =
-		bpf_map_lookup_elem(&opaque_real_pending_selector, &zero);
-	__u64 physical = (__u64)bpf_get_current_task_btf();
-	if (!selected || selected->physical != physical)
-		selected = bpf_map_lookup_elem(&opaque_real_pending_history,
-					       &physical);
-	if (!selected || !physical || selected->physical != physical ||
-	    !selected->cgroup ||
-	    selected->cgroup != bpf_get_current_cgroup_id() ||
-	    !selected->stale_cookie || !selected->stale_locator)
-		return 0;
-	struct se_exec_terminal_receipt receipt = {
-		.physical = physical,
-		.bprm = 1,
-		.cookie = selected->stale_cookie,
-		.locator = selected->stale_locator,
-		.invocation = 1,
-		.scope = 10,
-		.generation = 1,
-		.phase = SE_EXEC_TERMINAL_REGISTERED,
-	};
-	(void)bpf_map_update_elem(&se_exec_terminal_receipts, &physical,
-				  &receipt, BPF_NOEXIST);
-	return 0;
-}
-SEC("tc")
-int opaque_real_pending_receipt_cleanup(struct __sk_buff *skb)
-{
-	(void)skb;
-	__u32 zero = 0;
-	const struct opaque_real_pending_selector *selected =
-		bpf_map_lookup_elem(&opaque_real_pending_selector, &zero);
-	if (!selected || !selected->physical || !selected->stale_cookie ||
-	    !selected->stale_locator)
-		return 1;
-	const struct se_exec_terminal_receipt *receipt = bpf_map_lookup_elem(
-		&se_exec_terminal_receipts, &selected->physical);
-	if (!receipt || receipt->physical != selected->physical ||
-	    receipt->cookie != selected->stale_cookie ||
-	    receipt->locator != selected->stale_locator ||
-	    receipt->phase != SE_EXEC_TERMINAL_REGISTERED)
-		return 2;
-	return bpf_map_delete_elem(&se_exec_terminal_receipts,
-				   &selected->physical) ?
-		       3 :
-		       0;
-}
-#endif
 #endif
 
-/* The reaper visit helpers (and the credit-at-exit pre-visit) serve both the
- * recovery pool reaper and the product reap command opaque_real_reap; the
- * reaper wire, control, chunk and transport are recovery-only. */
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) || \
-	defined(ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE)
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE
-#define ENFORCE_EXEC_POOL_REAPER_CANDIDATE 1
-#include "shared_pool_reaper_wire_candidate.h"
-#define SE_POOL_T SE_OL_TASKS
-#define SE_POOL_W SE_OWK_WORKS
-#include "shared_pool_reaper_control_candidate.h"
-#endif
+/* The reaper visit helpers (and the credit-at-exit pre-visit) serve the
+ * product reap command opaque_real_reap. */
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE
 /* A held death lease is accounted while this charge's own tombstone shows
  * its holder: DIR_PENDING (the exit kept it until its free, or the free is
@@ -1946,37 +1289,6 @@ real_owner_exit_tomb_reap(__u32 slot, __u64 cookie, __u64 locator)
 		 SE_OR_EMPTY)
 #endif
 #include "shared_pool_opaque_reaper_visit_candidate.h"
-/* Product/qualification profile: omit the recovery-only pool reaper
- * (se_pool_reaper_* programs, se_pool_reap_* maps); the visit helpers above
- * stay for the product reap command opaque_real_reap. */
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE) && \
-	!defined(SE_PRODUCT_NO_POOL_REAPER)
-/* Reaper transport is not selected by the product. Its request is writable
- * only by the controller; control and receipt are writable only by BPF. */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, struct se_pool_request);
-} se_pool_reap_request SEC(".maps");
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, struct se_pool_control);
-} se_pool_reap_control SEC(".maps");
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, struct se_pool_receipt);
-} se_pool_reap_receipt SEC(".maps");
-#include "shared_pool_opaque_reaper_chunk_candidate.h"
-#include "shared_pool_reaper_transport_candidate.h"
-#endif
 #endif
 
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE
@@ -2044,51 +1356,7 @@ static __attribute__((noinline)) void real_owner_work_sync_count(__u32 index)
 	if (count)
 		__sync_fetch_and_add(count, 1);
 }
-/* Test-only decision witness (never in a product object). The synchronous
- * return zeroes the evaluation WORK's payload before a test harness could
- * read its decision; this snapshots the decision fields the harness checks
- * (se_invocation observation.evaluator.decision deny/mode, as its payload
- * read before a reap does) right before the return, under the visit claim,
- * for every WORK carrying a decision. Last snapshot wins, as the harness's
- * own payload read; count is the number of snapshots. */
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_WORK_DECISION_WITNESS_DIAGNOSTIC
-#ifdef SE_PRODUCT_NO_TEST_RUN
-#error "the WORK decision witness is diagnostic only"
-#endif
-struct opaque_real_work_decision {
-	__u64 count, cookie;
-	__u32 deny, mode;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, __u32);
-	__type(value, struct opaque_real_work_decision);
-} opaque_real_work_decision SEC(".maps");
-static __attribute__((noinline)) void
-real_owner_work_decision_snapshot(__u32 slot, __u64 cookie)
-{
-	__u32 zero = 0;
-	struct se_owk_payload *payload = SE_OWK_PAYLOAD_LOOKUP(slot);
-	struct opaque_real_work_decision *witness =
-		bpf_map_lookup_elem(&opaque_real_work_decision, &zero);
-	if (!payload || !witness)
-		return;
-	const struct fe_decision *decision =
-		&payload->semantic.observation.evaluator.decision;
-	__u32 mode = decision->mode;
-	if (!mode)
-		return;
-	witness->deny = decision->deny;
-	witness->mode = mode;
-	witness->cookie = cookie;
-	__sync_fetch_and_add(&witness->count, 1);
-}
-#define SE_WORK_DECISION_SNAPSHOT(slot, cookie) \
-	real_owner_work_decision_snapshot((slot), (cookie))
-#else
 #define SE_WORK_DECISION_SNAPSHOT(slot, cookie) ((void)0)
-#endif
 /* A visit claim found held (held: its value). Returns 1 exactly once per
  * claim still the same REAL_OWNER_WORK_CLAIM_STUCK_NS after a visitor first
  * found it held, so a lost release is counted instead of an endless "held". */
@@ -2130,7 +1398,6 @@ struct real_owner_work_sync_ctx {
 	__u32 slot;
 	int result;
 };
-#ifndef SE_OWK_SYNC_STRAIGHT_LINE
 static long real_owner_work_sync_step(__u64 index, void *raw)
 {
 	struct real_owner_work_sync_ctx *ctx = raw;
@@ -2138,7 +1405,6 @@ static long real_owner_work_sync_step(__u64 index, void *raw)
 	ctx->result = se_owk_reap_step(ctx->slot, ctx->cookie);
 	return ctx->result != SE_OWK_PROGRESS;
 }
-#endif
 /* The synchronous return of the WORK a settling program just moved to DONE
  * (settled = its slot + 1; 0: nothing settled). Called only at a settling
  * program's top level: the bpf_loop ctx lives in this frame, never in a
@@ -2187,26 +1453,8 @@ static __attribute__((noinline)) void real_owner_work_sync_return(__u32 settled,
 		.slot = slot,
 		.result = SE_OWK_PENDING,
 	};
-#ifdef SE_OWK_SYNC_STRAIGHT_LINE
-	/* Fallback if bpf_loop with spin locks in its callback is refused
-	 * (run-g19sync-spike.sh): the same seven stages as direct calls. */
-	ctx.result = se_owk_reap_step(slot, cookie);
-	if (ctx.result == SE_OWK_PROGRESS)
-		ctx.result = se_owk_reap_step(slot, cookie);
-	if (ctx.result == SE_OWK_PROGRESS)
-		ctx.result = se_owk_reap_step(slot, cookie);
-	if (ctx.result == SE_OWK_PROGRESS)
-		ctx.result = se_owk_reap_step(slot, cookie);
-	if (ctx.result == SE_OWK_PROGRESS)
-		ctx.result = se_owk_reap_step(slot, cookie);
-	if (ctx.result == SE_OWK_PROGRESS)
-		ctx.result = se_owk_reap_step(slot, cookie);
-	if (ctx.result == SE_OWK_PROGRESS)
-		ctx.result = se_owk_reap_step(slot, cookie);
-#else
 	if (bpf_loop(7, real_owner_work_sync_step, &ctx, 0) < 0)
 		ctx.result = SE_OWK_PENDING;
-#endif
 	(void)__sync_val_compare_and_swap(&claim->claim, cookie, 0);
 	if (ctx.result == SE_OWK_RETURNED) {
 		real_owner_work_sync_count(REAL_OWNER_WORK_SYNC_RETURNED);
@@ -2367,347 +1615,7 @@ int opaque_real_reap(struct opaque_real_reap_command *args)
 }
 #endif
 
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC
-/* Disposable test authority only: it creates one synthetic parent in the
- * actual opaque maps so the real callbacks can be exercised while linked.
- * The selected image must never define this macro or expose these programs. */
-#include "opaque_real_owner_live_bootstrap_diagnostic.h"
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_BRIDGE_CANDIDATE
-/* Disposable BPF-only seed into the REAL fixed object/arena/binding maps.
- * Run once after bootstrap control and before any hook link is attached.
- * It bypasses native admission solely to exercise the source/reader/WORK
- * chain; the host manifest rejects this image as a product. */
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
-/* Test-only fallback for the one seeded policy: 0 none, 1 allow, 2 deny.
- * Frozen by the controller before the seed runs; never product config. */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, __u32);
-} opaque_real_policy_verdict_fallback SEC(".maps");
-/* Test-only rule count (1..256; 0 means 1). Rules 0..N-2 match only the
- * absent uid 4242; rule N-1 matches the expected uid, so an allow under a
- * deny fallback proves every window up to the last one was evaluated. */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, __u32);
-} opaque_real_policy_verdict_rules SEC(".maps");
-/* Test-only role the matching rule proposes (0: none). */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, __u32);
-} opaque_real_policy_verdict_set_role SEC(".maps");
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
-struct real_owner_seed_rules {
-	__u32 rules, mode, match_cell, miss_cell, written, base, set_role;
-	int error;
-};
-/* One test-only rule cell per iteration (an open-coded 256-cell loop was
- * too complex for the TC verifier on exact 6.18). */
-static int real_owner_seed_rule(__u32 i, void *raw)
-{
-	struct real_owner_seed_rules *ctx = raw;
-	if (i >= ctx->rules || i >= 256)
-		return 1;
-	__u32 cell = ctx->base + 9 + i;
-	struct se_arena_cell *slot = bpf_map_lookup_elem(&se_arena, &cell);
-	if (!slot) {
-		ctx->error = 1;
-		return 1;
-	}
-	struct fe_rule *r = (void *)slot;
-	r->policy = 0;
-	r->mode = ctx->mode;
-	r->deny = 0;
-	r->actor_image = -1;
-	r->target_image = -1;
-	r->stdin_pipe = -1;
-	r->uid.base = i + 1 == ctx->rules ? ctx->match_cell : ctx->miss_cell;
-	r->set_role = i + 1 == ctx->rules ? ctx->set_role : 0;
-	r->uid.count = 1;
-	ctx->written++;
-	return 0;
-}
-#endif
-SEC("tc")
-int opaque_real_owner_policy_seed_diagnostic(struct __sk_buff *skb)
-{
-	(void)skb;
-	__u32 zero = 0, one = 1;
-	const struct opaque_real_live_bootstrap_gate *gate =
-		bpf_map_lookup_elem(&opaque_real_live_bootstrap_gate, &zero);
-	const struct se_node_config *config =
-		bpf_map_lookup_elem(&se_configuration, &zero);
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
-	/* Layout: header 0, policy 1, rules 9..9+N-1, uid data after. More than
-	 * 245 rules exceed a 256-cell slot; use the first 1024-cell object. */
-	const __u32 *rules_value =
-		bpf_map_lookup_elem(&opaque_real_policy_verdict_rules, &zero);
-	__u32 seed_rules = rules_value && *rules_value ? *rules_value : 1;
-	__u32 seed_object = 0, seed_class_size = 0, seed_base = 0;
-	if (seed_rules > 256 || !config)
-		return -1;
-	if (seed_rules > 1 && 11 + seed_rules > 256)
-		seed_object = config->slots[0];
-	if (se_object_range(config, seed_object, &seed_class_size,
-			    &seed_base) ||
-	    se_object_capacity(seed_class_size) < 11 + seed_rules ||
-	    seed_base > 0xffffU)
-		return -1;
-	__u32 base_zero = seed_base, base_one = seed_base + 1;
-	__u32 base_nine = seed_base + 9, base_ten = seed_base + 10;
-#else
-	__u32 seed_rules = 1, seed_object = 0, seed_class_size = 0,
-	      seed_base = 0;
-	__u32 base_zero = 0, base_one = 1, base_nine = 9, base_ten = 10;
-#endif
-	struct se_shared_object *object =
-		bpf_map_lookup_elem(&se_objects, &seed_object);
-	struct se_arena_cell *header_cell =
-		bpf_map_lookup_elem(&se_arena, &base_zero);
-	struct se_arena_cell *policy_cell =
-		bpf_map_lookup_elem(&se_arena, &base_one);
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RULE_WINDOW_DIAGNOSTIC
-	struct se_arena_cell *rule_cell =
-		bpf_map_lookup_elem(&se_arena, &base_nine);
-	struct se_arena_cell *uid_cell =
-		bpf_map_lookup_elem(&se_arena, &base_ten);
-	const __u32 *expected_uid =
-		bpf_map_lookup_elem(&opaque_real_owner_rule_uid_expect, &zero);
-#endif
-	struct se_shared_binding *binding =
-		bpf_map_lookup_elem(&se_bindings, &zero);
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
-	/* Route, snapshot, object, policy and rule classes stay equal; the
-	 * bootstrap control seeded the route/snapshot from the same gate. */
-	const __u32 *fallback_value = bpf_map_lookup_elem(
-		&opaque_real_policy_verdict_fallback, &zero);
-	__u32 seed_class = gate ? gate->execution_class : 0;
-	__u32 seed_fallback = fallback_value ? *fallback_value : ~0U;
-	/* Explicit class only: the route/snapshot were seeded from this gate. */
-	if (!gate || seed_class < 1 || seed_class > 2 || seed_fallback > 2)
-		return -1;
-#else
-	__u32 seed_class = 1, seed_fallback = 0;
-	if (gate && gate->execution_class != 0)
-		return -1;
-#endif
-	if (!gate || gate->enabled != 1 || gate->scope != 10 ||
-	    !se_profile_matches(config) || !object || !header_cell ||
-	    !policy_cell || !binding ||
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RULE_WINDOW_DIAGNOSTIC
-	    !rule_cell || !uid_cell || !expected_uid ||
-#endif
-	    object->state.phase != SE_OBJECT_FREE ||
-	    binding->state.scope != gate->scope ||
-	    binding->state.records[0].phase != SE_SNAPSHOT_ACTIVE ||
-	    binding->state.records[0].tickets[0].phase != SE_TICKET_EMPTY)
-		return -1;
-	struct fe_header *header = (void *)header_cell;
-	struct fe_policy *policy = (void *)policy_cell;
-	header->policies = 1;
-	header->rule_base = 9;
-	policy->uid = 1;
-	policy->root_role = 1;
-	policy->mode = seed_class;
-	policy->fallback = seed_fallback;
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RULE_WINDOW_DIAGNOSTIC
-	struct fe_rule *rule = (void *)rule_cell;
-	header->rules = seed_rules;
-	rule->policy = 0;
-	rule->mode = seed_class;
-	rule->actor_image = -1;
-	rule->target_image = -1;
-	rule->stdin_pipe = -1;
-	rule->uid.base = 10;
-	rule->uid.count = 1;
-	((struct fm_blob *)uid_cell)->words[0] = *expected_uid;
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
-	const __u32 *set_role_value = bpf_map_lookup_elem(
-		&opaque_real_policy_verdict_set_role, &zero);
-	__u32 seed_set_role = set_role_value ? *set_role_value : 0;
-	if (seed_rules == 1)
-		rule->set_role = seed_set_role;
-	if (seed_rules > 1) {
-		/* Cells: rules 9..9+N-1, matching uid 9+N, absent uid 9+N+1. */
-		/* Rule uid lists hold object-relative cell indices. */
-		__u32 match_cell = 9 + seed_rules, miss_cell = 10 + seed_rules;
-		__u32 match_abs = seed_base + match_cell;
-		__u32 miss_abs = seed_base + miss_cell;
-		struct se_arena_cell *match =
-			bpf_map_lookup_elem(&se_arena, &match_abs);
-		struct se_arena_cell *miss =
-			bpf_map_lookup_elem(&se_arena, &miss_abs);
-		if (!match || !miss)
-			return -1;
-		((struct fm_blob *)match)->words[0] = *expected_uid;
-		((struct fm_blob *)miss)->words[0] = 4242;
-		struct real_owner_seed_rules ctx = { .rules = seed_rules,
-						     .base = seed_base,
-						     .set_role = seed_set_role,
-						     .mode = seed_class,
-						     .match_cell = match_cell,
-						     .miss_cell = miss_cell };
-		bpf_loop(256, real_owner_seed_rule, &ctx, 0);
-		if (ctx.error || ctx.written != seed_rules)
-			return -1;
-	}
-#endif
-#endif
-	object->state.generation = 1;
-	object->state.slot = seed_object;
-	object->state.size_class = seed_class_size;
-	object->state.phase = SE_OBJECT_READY;
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RULE_WINDOW_DIAGNOSTIC
-	/* Physical preparation reserves one post-rule data cell even for a rule
-	 * with no data predicates: entries >= 10 + rules. */
-	object->state.length = seed_rules > 1 ? 11 + seed_rules : 11;
-	object->state.completed = object->state.length;
-#else
-	object->state.length = 10;
-	object->state.completed = 10;
-#endif
-	object->state.pins = 1;
-	object->state.execution_class = seed_class;
-	struct se_pin_ticket *ticket = &binding->state.records[0].tickets[0];
-	ticket->scope = gate->scope;
-	ticket->snapshot_serial = 1;
-	ticket->object_generation = 1;
-	ticket->position = 0;
-	ticket->object_slot = seed_object;
-	ticket->phase = SE_TICKET_HELD;
-	return 0;
-}
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE) &&   \
-	(defined(ENFORCE_EXEC_POOL_OPAQUE_ROUTE_MIGRATION_DIAGNOSTIC) || \
-	 defined(ENFORCE_EXEC_POOL_OPAQUE_RELOAD_DIAGNOSTIC))
-/* G025 steps 7/8, test-only second policy in fixed 256-cell object 1, with
- * one rule for the expected uid. binding 1 tickets it into the second
- * route's ACTIVE snapshot (migration); binding 0 leaves it READY and
- * unpinned for the generation advance (reload: same class, the frozen
- * fallback may differ). Run once after the first seed, before any link. */
-struct opaque_real_second_policy {
-	__u32 execution_class, fallback, binding, enabled;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, struct opaque_real_second_policy);
-} opaque_real_second_policy SEC(".maps");
-SEC("tc")
-int opaque_real_owner_second_policy_seed(struct __sk_buff *skb)
-{
-	(void)skb;
-	__u32 zero = 0, one = 1, class_size = 0, base = 0;
-	const struct opaque_real_second_policy *want =
-		bpf_map_lookup_elem(&opaque_real_second_policy, &zero);
-	const struct se_node_config *config =
-		bpf_map_lookup_elem(&se_configuration, &zero);
-	const __u32 *expected_uid =
-		bpf_map_lookup_elem(&opaque_real_owner_rule_uid_expect, &zero);
-	const __u32 *set_role_value = bpf_map_lookup_elem(
-		&opaque_real_policy_verdict_set_role, &zero);
-	if (!want || want->enabled != 1 || want->execution_class < 1 ||
-	    want->execution_class > 2 || want->fallback > 2 ||
-	    want->binding > 1 || !config || !expected_uid ||
-	    !se_profile_matches(config) ||
-	    se_object_range(config, 1, &class_size, &base) ||
-	    se_object_capacity(class_size) < 11 || base > 0xffffU)
-		return -1;
-	__u32 header_index = base, policy_index = base + 1;
-	__u32 rule_index = base + 9, uid_index = base + 10;
-	struct se_shared_object *object =
-		bpf_map_lookup_elem(&se_objects, &one);
-	struct se_arena_cell *header_cell =
-		bpf_map_lookup_elem(&se_arena, &header_index);
-	struct se_arena_cell *policy_cell =
-		bpf_map_lookup_elem(&se_arena, &policy_index);
-	struct se_arena_cell *rule_cell =
-		bpf_map_lookup_elem(&se_arena, &rule_index);
-	struct se_arena_cell *uid_cell =
-		bpf_map_lookup_elem(&se_arena, &uid_index);
-	struct se_shared_binding *binding =
-		want->binding ? bpf_map_lookup_elem(&se_bindings, &one) : 0;
-	if (!object || !header_cell || !policy_cell || !rule_cell ||
-	    !uid_cell || object->state.phase != SE_OBJECT_FREE)
-		return -1;
-	if (want->binding &&
-	    (!binding || binding->state.scope != 11 ||
-	     binding->state.records[0].phase != SE_SNAPSHOT_ACTIVE ||
-	     binding->state.records[0].execution_class !=
-		     want->execution_class ||
-	     binding->state.records[0].tickets[0].phase != SE_TICKET_EMPTY))
-		return -1;
-	struct fe_header *header = (void *)header_cell;
-	struct fe_policy *policy = (void *)policy_cell;
-	struct fe_rule *rule = (void *)rule_cell;
-	header->policies = 1;
-	header->rule_base = 9;
-	header->rules = 1;
-	policy->uid = 1;
-	policy->root_role = 1;
-	policy->mode = want->execution_class;
-	policy->fallback = want->fallback;
-	rule->policy = 0;
-	rule->mode = want->execution_class;
-	rule->actor_image = -1;
-	rule->target_image = -1;
-	rule->stdin_pipe = -1;
-	rule->uid.base = 10;
-	rule->uid.count = 1;
-	rule->set_role = set_role_value ? *set_role_value : 0;
-	((struct fm_blob *)uid_cell)->words[0] = *expected_uid;
-	object->state.generation = 1;
-	object->state.slot = 1;
-	object->state.size_class = class_size;
-	object->state.phase = SE_OBJECT_READY;
-	object->state.length = 11;
-	object->state.completed = 11;
-	object->state.pins = want->binding ? 1 : 0;
-	object->state.execution_class = want->execution_class;
-	if (binding) {
-		struct se_pin_ticket *ticket =
-			&binding->state.records[0].tickets[0];
-		ticket->scope = 11;
-		ticket->snapshot_serial = 1;
-		ticket->object_generation = 1;
-		ticket->position = 0;
-		ticket->object_slot = 1;
-		ticket->phase = SE_TICKET_HELD;
-	}
-	return 0;
-}
-#endif
-#endif
-#endif
 
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE
-/* Keep recovered-admin capture's lock frame out of the charged source
- * constructor's older-kernel call chain. The callee relooks the original
- * recovery maps; no map-value pointer crosses this boundary. */
-static __attribute__((noinline)) int
-real_owner_child_recovery_capture(struct task_struct *child,
-				  unsigned long clone_flags, int prior)
-{
-	return se_rm_capture(child, clone_flags, prior);
-}
-static __attribute__((noinline)) void
-real_owner_child_recovery_close(struct task_struct *physical)
-{
-	se_rm_close(physical);
-}
-#endif
 
 /* The native-config opt-in is a source-shape prerequisite, NOT an activation
  * switch: no product host admits this incomplete image. Configuration must
@@ -3353,16 +2261,7 @@ static __attribute__((noinline)) void d1_exec_mark(void)
 	mark->exec_id = task->self_exec_id;
 	mark->start = task->start_time;
 }
-#ifdef ENFORCE_EXEC_D1_UNRESOLVED_KSYM_DIAGNOSTIC
-#ifndef SE_PRODUCT_DIAGNOSTIC_TWIN
-#error "the D1 unresolved-ksym injector is test only (diagnostic twin)"
-#endif
-/* Test twin only: a weak ksym no kernel has, as when ftrace_enabled cannot
- * be resolved (no CONFIG_KALLSYMS_ALL, a restricted kallsyms). */
-#define D1_FTRACE_KSYM d1_s1_no_such_ksym
-#else
 #define D1_FTRACE_KSYM ftrace_enabled
-#endif
 extern const void D1_FTRACE_KSYM __ksym __weak;
 SEC("tp_btf/sched_process_exec")
 int BPF_PROG(d1_witness_exec, struct task_struct *physical, int old_pid,
@@ -3398,30 +2297,7 @@ int BPF_PROG(d1_witness_fork, struct task_struct *parent,
 		mark->parent = mark->parent_start = 0;
 	return 0;
 }
-#ifdef ENFORCE_EXEC_D1_SKIP_EXIT_DIAGNOSTIC
-#ifndef SE_PRODUCT_DIAGNOSTIC_TWIN
-#error "the D1 skipped-syscall-exit injector is test only (diagnostic twin)"
-#endif
-/* D1 oracle, test twin only: while armed with a cgroup ID, the two
- * syscall-exit programs do nothing for tasks of that cgroup, as for a task
- * that missed the syscall-tracepoint work flag (review F1). */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, __u64);
-} d1_skip_sys_exit SEC(".maps");
-static __always_inline int d1_sys_exit_skipped(void)
-{
-	__u32 zero = 0;
-	const __u64 *armed = bpf_map_lookup_elem(&d1_skip_sys_exit, &zero);
-	return armed && *armed && *armed == bpf_get_current_cgroup_id();
-}
-#define D1_SYS_EXIT_SKIPPED() d1_sys_exit_skipped()
-#else
 #define D1_SYS_EXIT_SKIPPED() 0
-#endif
 #endif
 #ifdef ENFORCE_EXEC_D1_LSM_ONLY
 /* D1 (LSM-only prototype): no probe on do_execveat_common.isra.N,
@@ -3702,12 +2578,6 @@ real_owner_child_release_claim(struct se_route_claim *claim)
 	return released;
 }
 
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_INITIAL_TASK_DIAGNOSTIC
-#include "opaque_real_owner_initial_task_diagnostic.h"
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_RECOVERED_INITIAL_TASK_DIAGNOSTIC
-#include "opaque_real_owner_recovered_initial_task_diagnostic.h"
-#endif
 
 /* Isolate the short-lived observation/lease frame while keeping TASK open's
  * internal lexical checks inline in this one BPF function. */
@@ -4187,12 +3057,6 @@ static __attribute__((noinline)) void real_owner_child_missing_target(void)
 	}
 }
 
-#if (defined(ENFORCE_EXEC_POOL_OPAQUE_BIRTH_CLOSE_FAULT_DIAGNOSTIC) ||     \
-     defined(ENFORCE_EXEC_POOL_OPAQUE_BIRTH_RELEASE_FAULT_DIAGNOSTIC)) &&  \
-	(!defined(ENFORCE_EXEC_POOL_OPAQUE_SUCCESSFUL_BIRTH_DIAGNOSTIC) || \
-	 !defined(ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC))
-#error "birth fault injection requires successful-birth disposable bootstrap"
-#endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 #ifndef ENFORCE_EXEC_POOL_OPAQUE_SOURCE_CAPSULE_CANDIDATE
 #error "the birth park's task_free release rides the exec capsule death retire"
@@ -4233,30 +3097,6 @@ static __attribute__((noinline)) void real_owner_birth_park_count(__u32 index)
 	if (count)
 		__sync_fetch_and_add(count, 1);
 }
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_BIRTH_PARK_SPIN_DIAGNOSTIC
-/* Never in a product object. Like the publication fault injector, its one
- * product-composition carrier is the explicit test twin
- * (SE_PRODUCT_DIAGNOSTIC_TWIN: se_admin authority, so the product publisher
- * binds and publishes on it; product admission refuses that twin by its
- * injector map). */
-#if defined(SE_PRODUCT_NO_TEST_RUN) && !defined(SE_PRODUCT_DIAGNOSTIC_TWIN)
-#error "the birth-park spin widens a diagnostic twin's straddle window only"
-#endif
-/* Test only (diagnostic twins): busy-wait between the source's park and
- * the target's take, so a revision every few milliseconds overlaps parked
- * births (the parked early claim holds its record, ACTIVE -> RETIRING, and
- * blocks only the withdrawal and reuse of that record). */
-static long real_owner_birth_park_spin_step(__u64 index, void *ctx)
-{
-	(void)index;
-	(void)ctx;
-	return 0;
-}
-static __attribute__((noinline)) void real_owner_birth_park_spin(void)
-{
-	(void)bpf_loop(1 << 16, real_owner_birth_park_spin_step, 0, 0);
-}
-#endif
 #endif
 #ifdef SE_REAL_OWNER_BIRTH_QUALIFY
 /* This issue is not proof of a successful fork. A zero row is allocated
@@ -4425,21 +3265,11 @@ real_owner_birth_qualify(struct task_struct *target)
 			}
 			if (se_ol_payload_close(&owner) != SE_OL_OK)
 				qualified = 0;
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_BIRTH_CLOSE_FAULT_DIAGNOSTIC
-			/* Exercise uncertain-close remediation after the real close;
-			 * this does not model a leaked lexical lease. */
-			qualified = 0;
-#endif
 		}
 	}
 	/* release may clear claim ownership; retain original identity scalars
 	 * in claim itself, as required by se_route_release_locked. */
 	int released = real_owner_child_release_claim(&claim);
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_BIRTH_RELEASE_FAULT_DIAGNOSTIC
-	/* Likewise, inject the result without deliberately leaking a claim. */
-	if (transitioned)
-		released = -1;
-#endif
 	receipt = bpf_map_lookup_elem(&opaque_birth_receipts, &key);
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 	if (qualified && !released && receipt && receipt->state == 4 &&
@@ -4604,9 +3434,6 @@ real_owner_child_prepare_claimed(struct task_struct *child,
 	 * the missing-target path (-2, counted there: one class). */
 	if (!result &&
 	    !se_birth_park_put(&claim, (__u64)child, parent_cookie)) {
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_BIRTH_PARK_SPIN_DIAGNOSTIC
-		real_owner_birth_park_spin();
-#endif
 		return 0;
 	}
 	if (!result) {
@@ -4677,21 +3504,7 @@ long BPF_PROG(opaque_real_owner_child_source_candidate,
 		real_owner_birth_qualify(
 			(struct task_struct *)bpf_get_current_task_btf()) < 0;
 #endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE
-	int recovery_ret =
-		real_owner_child_recovery_capture(child, clone_flags, prior);
-	if (recovery_ret)
-		return -1; /* prior was zero; recovery may only refuse this fork */
-#endif
 	int terminal_fault = birth_fault;
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_SOURCE_TERMINAL_DRAIN_DIAGNOSTIC
-	/* Finish the terminal outside the route-claim/parent-projection frame.
-	 * An uncertain Audit fork remains nonblocking, without trusted roles. */
-	terminal_fault |= real_owner_source_terminal_drain();
-	if (terminal_fault)
-		(void)real_owner_reader_quarantine_pending(
-			(__u64)bpf_get_current_task_btf());
-#endif
 	__u32 mode = 1;
 	int prepared = real_owner_child_prepare_claimed(child, clone_flags,
 							&mode, terminal_fault);
@@ -4899,12 +3712,6 @@ real_owner_child_finish(struct task_struct *child, __u32 *mode_out)
 	}
 	SE_SETTLE_T result =
 		real_owner_child_claimed_construct(&semantic, child, mode_out);
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_POST_PUBLISH_CLOSE_FAULT_DIAGNOSTIC
-	/* Test only: the child is already published, but the semantic handle
-	 * cannot complete. The strict LSM return must not deny that child. */
-	if (!SE_SETTLE_RESULT(result))
-		semantic.held = 0;
-#endif
 	if (se_owk_semantic_done(&semantic, &work) != SE_OL_OK) {
 		se_owk_fault_ticket(&ticket);
 		real_owner_child_fault_open_parent(&parent);
@@ -4914,12 +3721,6 @@ real_owner_child_finish(struct task_struct *child, __u32 *mode_out)
 	 * high half of R0 (no stack in this 512-byte chain). */
 	else
 		result = SE_SETTLE_PACK(result, ticket.work_slot + 1);
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_POST_PUBLISH_TASK_CLOSE_FAULT_DIAGNOSTIC
-	/* Test only: logical close precondition fails after successful WORK DONE.
-	 * The exact TASK lease remains held, so reaping must remain impossible. */
-	if (!SE_SETTLE_RESULT(result))
-		parent.locked = 1;
 #endif
 	if (se_ol_payload_close(&parent) != SE_OL_OK)
 		real_owner_child_fault_open_parent(&parent);
@@ -5267,156 +4068,10 @@ real_owner_child_work_death(struct se_of_lease *lease)
 #error "real-map birth requires the physical-reuse single insert retry"
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE
-#ifdef SE_FC_EXIT_INJECTOR
-/* Test-only exit injector. opaque_real_exit_inject_every[0] = N arms it (0
- * disables), [1] selects the fault (REAL_OWNER_EXIT_INJECT_*; 0 means
- * BEFORE_CLAIM):
- *   BEFORE_CLAIM, AFTER_CLAIM, AFTER_ADVANCE  every Nth exit that reaches
- *       its withdrawal stops before stage 1 (the key stays PUBLISHED),
- *       after stage 1 (WITHDRAW_CLAIM) or after stage 2 (WITHDRAWN_ZERO), as
- *       if the next stage refused: DIR_PENDING, resumed at free from there;
- *   UNSETTLED, UNSETTLED_FAULT  every Nth exit reports se_of_record_death
- *       CONTENDED or CORRUPT without calling it: the TASK is untouched and
- *       the task_free fallback settles it;
- *   SKIP_DELETE, SKIP_FREE  a cumulative budget instead of a period: while
- *       [1] injected < N, the next free of a SETTLED tombstone skips its
- *       delete (FREED left, as a failed delete) or its whole consumption
- *       (SETTLED left, as a missed task_free); the address's next lifetime
- *       finds it STALE;
- *   PENDING_SKIP_FREE  the same cumulative budget at the exit's withdrawal:
- *       the next exit refuses it before stage 1 (DIR_PENDING, lease held)
- *       and marks its tombstone (REAL_OWNER_EXIT_INJECT_SKIP_FREE_FLAG) so
- *       that its free skips the whole consumption (as a missed task_free;
- *       the free sets REAL_OWNER_EXIT_INJECT_FREE_SKIPPED as its witness):
- *       the address's next lifetime finds a stale DIR_PENDING.
- * Counts: [0] edges seen while enabled, [1] injected. */
-#define REAL_OWNER_EXIT_INJECT_BEFORE_CLAIM 1
-#define REAL_OWNER_EXIT_INJECT_AFTER_CLAIM 2
-#define REAL_OWNER_EXIT_INJECT_AFTER_ADVANCE 3
-#define REAL_OWNER_EXIT_INJECT_UNSETTLED 4
-#define REAL_OWNER_EXIT_INJECT_UNSETTLED_FAULT 5
-#define REAL_OWNER_EXIT_INJECT_SKIP_DELETE 6
-#define REAL_OWNER_EXIT_INJECT_SKIP_FREE 7
-#define REAL_OWNER_EXIT_INJECT_PENDING_SKIP_FREE 8
-/* Test-only tombstone flags (injector objects only). */
-#define REAL_OWNER_EXIT_INJECT_SKIP_FREE_FLAG 2
-#define REAL_OWNER_EXIT_INJECT_FREE_SKIPPED 4
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 2);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, __u32);
-} opaque_real_exit_inject_every SEC(".maps");
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 2);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, __u64);
-} opaque_real_exit_inject_counts SEC(".maps");
-/* Returns 1 when this edge of a fault in [lo, hi] is injected. */
-static __attribute__((noinline)) int real_owner_exit_inject(__u32 lo, __u32 hi)
-{
-	__u32 zero = 0, one = 1;
-	const __u32 *every =
-		bpf_map_lookup_elem(&opaque_real_exit_inject_every, &zero);
-	const __u32 *mode =
-		bpf_map_lookup_elem(&opaque_real_exit_inject_every, &one);
-	if (!every || !*every || !mode)
-		return 0;
-	__u32 fault = *mode ? *mode : REAL_OWNER_EXIT_INJECT_BEFORE_CLAIM;
-	if (fault < lo || fault > hi)
-		return 0;
-	__u64 n = *every;
-	__u64 *seen =
-		bpf_map_lookup_elem(&opaque_real_exit_inject_counts, &zero);
-	__u64 *injected =
-		bpf_map_lookup_elem(&opaque_real_exit_inject_counts, &one);
-	if (!seen || !injected)
-		return 0;
-	if (fault >= REAL_OWNER_EXIT_INJECT_SKIP_DELETE) {
-		__sync_fetch_and_add(seen, 1);
-		__u64 used = *injected;
-		return used < n && __sync_val_compare_and_swap(
-					   injected, used, used + 1) == used ?
-			       fault :
-			       0;
-	}
-	if (__sync_add_and_fetch(seen, 1) % n)
-		return 0;
-	__sync_fetch_and_add(injected, 1);
-	return fault;
-}
-/* The exit's withdrawal under the injector: se_of_withdraw_directory, or
- * its own stages (full/shared_pool_opaque_final_free_candidate.h) stopped
- * before stage 1, 2 or 3. */
-static __attribute__((noinline)) int
-real_owner_exit_withdraw(struct se_of_lease *lease,
-			 struct task_struct *physical)
-{
-	int fault =
-		real_owner_exit_inject(REAL_OWNER_EXIT_INJECT_BEFORE_CLAIM,
-				       REAL_OWNER_EXIT_INJECT_AFTER_ADVANCE);
-	if (!fault &&
-	    real_owner_exit_inject(REAL_OWNER_EXIT_INJECT_PENDING_SKIP_FREE,
-				   REAL_OWNER_EXIT_INJECT_PENDING_SKIP_FREE)) {
-		__u64 key = (__u64)physical;
-		struct real_owner_exit_tombstone *tomb =
-			bpf_map_lookup_elem(&se_exit_tombstones, &key);
-		if (tomb)
-			tomb->flags |= REAL_OWNER_EXIT_INJECT_SKIP_FREE_FLAG;
-		return SE_OL_CONTENDED;
-	}
-	if (!fault)
-		return se_of_withdraw_directory(lease, physical);
-	if (fault == REAL_OWNER_EXIT_INJECT_BEFORE_CLAIM)
-		return SE_OL_CONTENDED;
-	if (!lease || lease->held != 1 || lease->locked || !lease->meta ||
-	    !physical || lease->physical != physical || !lease->cookie)
-		return SE_OL_CORRUPT;
-	__u32 slot = 0;
-	if (se_ol_decode(lease->locator, &slot) != SE_OL_OK ||
-	    slot != lease->slot)
-		return SE_OL_CORRUPT;
-	const __u64 *archive = SE_OW_ARCHIVE_LOOKUP(slot);
-	if (!archive || *archive != (__u64)(unsigned long)physical)
-		return SE_OL_CONTENDED;
-	struct se_ol_meta *meta = lease->meta;
-	if (se_of_withdraw_claim(meta, lease->cookie, lease->locator) !=
-		    SE_OL_OK ||
-	    fault == REAL_OWNER_EXIT_INJECT_AFTER_CLAIM)
-		return SE_OL_CONTENDED;
-	(void)se_of_withdraw_advance(meta, archive, lease->cookie,
-				     lease->locator);
-	return SE_OL_CONTENDED;
-}
-static __always_inline int
-real_owner_exit_record_death(struct task_struct *physical,
-			     struct se_of_lease *lease)
-{
-	int fault =
-		real_owner_exit_inject(REAL_OWNER_EXIT_INJECT_UNSETTLED,
-				       REAL_OWNER_EXIT_INJECT_UNSETTLED_FAULT);
-	if (fault)
-		return fault == REAL_OWNER_EXIT_INJECT_UNSETTLED ?
-			       SE_OL_CONTENDED :
-			       SE_OL_CORRUPT;
-	return se_of_record_death(physical, lease);
-}
-#define SE_FC_EXIT_WITHDRAW(lease, physical) \
-	real_owner_exit_withdraw((lease), (physical))
-#define SE_FC_EXIT_RECORD_DEATH(physical, lease) \
-	real_owner_exit_record_death((physical), (lease))
-#define SE_FC_EXIT_FREE_FAULT()                                    \
-	real_owner_exit_inject(REAL_OWNER_EXIT_INJECT_SKIP_DELETE, \
-			       REAL_OWNER_EXIT_INJECT_SKIP_FREE)
-#else
 #define SE_FC_EXIT_WITHDRAW(lease, physical) \
 	se_of_withdraw_directory((lease), (physical))
 #define SE_FC_EXIT_RECORD_DEATH(physical, lease) \
 	se_of_record_death((physical), (lease))
-#endif
 
 /* RESERVED tombstone, inserted before se_of_record_death, charged to the
  * TASK binding of the charge the directory names (account). Returns 0 when
@@ -5833,17 +4488,6 @@ real_owner_exit_free(struct task_struct *physical)
 		real_owner_exit_count(REAL_OWNER_EXIT_TOMB_FAULT);
 		return 1;
 	}
-#ifdef SE_FC_EXIT_INJECTOR
-	if (stage == REAL_OWNER_EXIT_DIR_PENDING &&
-	    (tomb->flags & REAL_OWNER_EXIT_INJECT_SKIP_FREE_FLAG)) {
-		tomb->flags |= REAL_OWNER_EXIT_INJECT_FREE_SKIPPED;
-		return 1;
-	}
-	int fault = stage == REAL_OWNER_EXIT_SETTLED ? SE_FC_EXIT_FREE_FAULT() :
-						       0;
-	if (fault == REAL_OWNER_EXIT_INJECT_SKIP_FREE)
-		return 1;
-#endif
 	__u64 cookie = tomb->cookie, locator = tomb->locator;
 	__u32 slot = tomb->slot;
 	/* Normally retired at exit; retire a receipt whose exit-time delete
@@ -5859,10 +4503,6 @@ real_owner_exit_free(struct task_struct *physical)
 	if (stays)
 		return 1;
 	tomb->stage = REAL_OWNER_EXIT_FREED_STAGE;
-#ifdef SE_FC_EXIT_INJECTOR
-	if (fault == REAL_OWNER_EXIT_INJECT_SKIP_DELETE)
-		return 1;
-#endif
 	(void)real_owner_exit_tomb_delete(key, tomb->account);
 	/* A DIR_PENDING exit whose withdrawal this free just completed and
 	 * released (a SETTLED exit already ran its own synchronous return). */
@@ -5896,12 +4536,6 @@ int BPF_PROG(opaque_real_owner_child_final_free_candidate,
 	}
 #if defined(SE_REAL_OWNER_BIRTH_QUALIFY) && !defined(ENFORCE_EXEC_D1_LSM_ONLY)
 	real_owner_birth_retire((__u64)physical, 0);
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_RECOVERED_INITIAL_TASK_DIAGNOSTIC
-	opaque_recovered_initial_retire_physical(physical);
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_RECOVERY_CANDIDATE
-	real_owner_child_recovery_close(physical);
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_FAILURE_FINAL_RETURN_PROBE
 	__u64 failure_key = (__u64)physical;
@@ -5978,56 +4612,6 @@ int BPF_PROG(opaque_real_owner_child_final_free_candidate,
 	return 0;
 }
 
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_ABORT_INJECTOR_DIAGNOSTIC
-/* Test-only reader-hold injector for the physical-reuse fallback. Take: the
- * product speculative hold (se_ol_hold_observation) on a LIVE, PUBLISHED TASK
- * by its physical key, deliberately never converted or cancelled, so the
- * final-free withdrawal must refuse and leave the reaper path. Release: drop
- * exactly that one hold on the exact slot and cookie. It grants nothing. */
-struct opaque_real_reuse_hold_request {
-	__u64 physical, cookie;
-	__u32 slot, release;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, struct opaque_real_reuse_hold_request);
-} opaque_real_reuse_hold_request SEC(".maps");
-SEC("tc")
-int opaque_real_reuse_hold(struct __sk_buff *skb)
-{
-	(void)skb;
-	__u32 zero = 0;
-	const struct opaque_real_live_bootstrap_gate *gate =
-		opaque_real_live_gate();
-	const struct opaque_real_reuse_hold_request *request =
-		bpf_map_lookup_elem(&opaque_real_reuse_hold_request, &zero);
-	if (!gate || gate->enabled != 1 || !request || !request->physical)
-		return 1;
-	if (!request->release) {
-		__u64 key = request->physical;
-		struct se_ol_observation observation = {};
-		if (se_ol_observe(&key, &observation) != SE_OL_OK ||
-		    se_ol_read_observation(&observation) != SE_OL_OK ||
-		    se_ol_hold_observation(&observation) != SE_OL_OK)
-			return 2;
-		return 0;
-	}
-	if (request->slot >= SE_OL_TASKS || !request->cookie)
-		return 1;
-	struct se_ol_meta *meta = meta_lookup(request->slot);
-	if (!meta)
-		return 1;
-	bpf_spin_lock(&meta->lock);
-	int exact = meta->cookie == request->cookie && meta->reader_holds;
-	if (exact)
-		meta->reader_holds--;
-	bpf_spin_unlock(&meta->lock);
-	return exact ? 0 : 3;
-}
-#endif
 
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_READER_BEGIN_PROBE
 /* A pending receipt blocks a new reader so its exact original invocation
@@ -6113,59 +4697,6 @@ real_owner_policy_abort_handoff(__u64 physical, __u64 bprm, int limit)
 	return aborted && closed ? 0 : -1;
 }
 
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC
-/* Disposable witness only: never consulted for admission or ownership. */
-struct opaque_real_continue_witness {
-	__u64 physical, bprm, cookie, locator, invocation, scope, generation;
-	__u64 first_inode, second_inode, continuations;
-	__u64 first_record, first_serial, continued_record, continued_serial;
-	__u64 first_dev, second_dev;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, struct opaque_real_continue_witness);
-} opaque_real_owner_continue_witness SEC(".maps");
-static __attribute__((noinline)) void
-real_owner_continue_observe(const struct se_exec_terminal_receipt *receipt,
-			    __u64 bprm, int continued, __u64 record,
-			    __u64 serial)
-{
-	__u32 zero = 0;
-	struct opaque_real_continue_witness *w =
-		bpf_map_lookup_elem(&opaque_real_owner_continue_witness, &zero);
-	if (!w || !receipt)
-		return;
-	__u64 inode = BPF_CORE_READ((struct linux_binprm *)bprm, file, f_inode,
-				    i_ino);
-	__u64 dev = BPF_CORE_READ((struct linux_binprm *)bprm, file, f_inode,
-				  i_sb, s_dev);
-	if (continued) {
-		w->second_inode = inode;
-		w->second_dev = dev;
-		w->continued_record = record;
-		w->continued_serial = serial;
-		w->continuations++;
-	} else {
-		w->physical = receipt->physical;
-		w->bprm = receipt->bprm;
-		w->cookie = receipt->cookie;
-		w->locator = receipt->locator;
-		w->invocation = receipt->invocation;
-		w->scope = receipt->scope;
-		w->generation = receipt->generation;
-		w->first_inode = inode;
-		w->first_dev = dev;
-		w->second_dev = 0;
-		w->first_record = record;
-		w->first_serial = serial;
-		w->continued_record = w->continued_serial = 0;
-		w->second_inode = w->continuations = 0;
-	}
-}
-#endif
 
 /* Build the plain exact receipt in its own lexical frame. The source's
  * TASK-open frame must not retain this 64-byte temporary on the older
@@ -6197,10 +4728,6 @@ real_owner_policy_register_receipt(const struct se_ol_payload_handle *owner,
 					  &physical);
 		return 0;
 	}
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC
-	real_owner_continue_observe(&receipt, bprm, 0, claim->record,
-				    claim->serial);
-#endif
 	return 1;
 }
 
@@ -6342,13 +4869,6 @@ close_owner:
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_REAL_POLICY_VERDICT_CANDIDATE
 	/* No successor may evaluate after the source failed to release its TASK
 	 * lease. A failed close retains that exact handle; it grants no new one. */
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_POLICY_TASK_CLOSE_FAULT_DIAGNOSTIC
-	/* Disposable test: reject only the first post-suspension close without
-	 * corrupting metadata or pretending to hold an actual spinlock. */
-	if (suspended)
-		closed = SE_OL_CORRUPT;
-	else
-#endif
 		closed = se_ol_payload_close(&owner);
 	if (closed != SE_OL_OK) {
 		real_owner_policy_close_fault(&owner, (__u64)bprm, suspended);
@@ -6724,28 +5244,6 @@ se_verdict_stage(void *ctx __attribute__((btf_decl_tag("arg:ctx"))),
 	staged->armed = 1;
 	return 0;
 }
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_VERDICT_SUSPEND_FAULT_DIAGNOSTIC
-/* Test-only: the harness writes N; each of the next N clean proposals takes
- * the failed-suspension path (the WORK is released, the class failure
- * follows). */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, __u32);
-	__type(value, __u64);
-} opaque_real_verdict_suspend_fault SEC(".maps");
-static __attribute__((noinline)) int real_owner_verdict_suspend_fault(void)
-{
-	__u32 zero = 0;
-	__u64 *armed =
-		bpf_map_lookup_elem(&opaque_real_verdict_suspend_fault, &zero);
-	if (!armed || !*armed)
-		return 0;
-	__sync_fetch_and_sub(armed, 1);
-	return 1;
-}
-#define SE_VERDICT_SUSPEND_FAULT() real_owner_verdict_suspend_fault()
-#endif
 /* Publishes the staged event of this bprm exactly once (always 0). */
 __attribute__((noinline)) int
 se_verdict_publish(void *ctx __attribute__((btf_decl_tag("arg:ctx"))))
@@ -6767,9 +5265,7 @@ se_verdict_publish(void *ctx __attribute__((btf_decl_tag("arg:ctx"))))
 	return 0;
 }
 #endif
-#ifndef SE_VERDICT_SUSPEND_FAULT
 #define SE_VERDICT_SUSPEND_FAULT() 0
-#endif
 /* Resume/propose uses new lexical authority, never the suspended-read pointer.
  * Bit 1 means proposal and lexical cleanup succeeded; bit 0 is a policy deny.
  * A clean deny leaves the reader/receipt for the actual failure terminal. */
@@ -7410,55 +5906,6 @@ real_owner_pass_image(struct linux_binprm *bprm __arg_trusted,
 #include "shared_pass_facts.h"
 _Static_assert(SE_PF_STATS == REAL_OWNER_FACT_STATS,
 	       "opaque_real_fact_stats has one cell per SE_PF_* reason");
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_WITNESS
-/* Test-only per-pass witness ring (diagnostic twins; refused in a product
- * object above and by sharedProductForbiddenMaps): [0].seq is the head,
- * [1..16] the last 16 passes. */
-struct real_owner_pass_witness {
-	__u64 seq, tgid;
-	__s32 result, target_image, actor_image, stdin_pipe;
-	__u32 fs_mask, fs_known, ancestor_count, ancestors_complete;
-	__u32 target_length, actor_length, ancestor0_length, reserved;
-	__u8 target[256], actor[256], ancestor0[256];
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 17);
-	__type(key, __u32);
-	__type(value, struct real_owner_pass_witness);
-} opaque_real_fact_witness SEC(".maps");
-static __attribute__((noinline)) void
-real_owner_pass_witness(const struct fe_facts *facts, int result)
-{
-	__u32 zero = 0;
-	struct real_owner_pass_witness *head =
-		bpf_map_lookup_elem(&opaque_real_fact_witness, &zero);
-	if (!head)
-		return;
-	__u64 seq = __sync_fetch_and_add(&head->seq, 1) + 1;
-	__u32 key = 1 + ((seq - 1) & 15);
-	struct real_owner_pass_witness *w =
-		bpf_map_lookup_elem(&opaque_real_fact_witness, &key);
-	if (!w)
-		return;
-	w->seq = seq;
-	w->tgid = bpf_get_current_pid_tgid() >> 32;
-	w->result = result;
-	w->target_image = facts->target_image;
-	w->actor_image = facts->actor_image;
-	w->stdin_pipe = facts->stdin_pipe;
-	w->fs_mask = facts->fs_mask;
-	w->fs_known = facts->fs_known;
-	w->ancestor_count = facts->ancestor_count;
-	w->ancestors_complete = facts->ancestors_complete;
-	w->target_length = facts->target_path.length;
-	w->actor_length = facts->actor_path.length;
-	w->ancestor0_length = facts->ancestors[0].length;
-	__builtin_memcpy(w->target, facts->target_path.bytes, 256);
-	__builtin_memcpy(w->actor, facts->actor_path.bytes, 256);
-	__builtin_memcpy(w->ancestor0, facts->ancestors[0].bytes, 256);
-}
-#endif
 /* Global (verified once, its own frame): the facts of one evaluated pass into
  * the WORK's observation facts. bprm is the bprm_check argument of the
  * calling prepare program (trusted: bprm->file is BTF_TYPE_SAFE_TRUSTED on
@@ -7610,9 +6057,6 @@ static __attribute__((noinline)) int real_owner_prepare_frame(__u64 physical)
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 	    real_owner_pass_image(bprm, &work->observation.facts, image.handle,
 				  image.dev, image.known) >= 0 &&
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_WITNESS
-	    (real_owner_pass_witness(&work->observation.facts, 0), 1) &&
 #endif
 #endif
 	    se_owk_semantic_suspend(
@@ -7931,28 +6375,6 @@ real_owner_interp_reader(struct se_ol_payload_handle *owner,
 		return SE_INTERP_STAT_RECOVER;
 	return 0;
 }
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_INTERP_STALE_RESUME_DIAGNOSTIC
-/* Test-only: the harness writes N; each of the next N continuations
- * resumes with the prepare class instead of the terminal class. That is a
- * non-mutating STALE replay in se_owk_resume, refused as RESUME; the WORK
- * stays at its terminal stage for the refusal's cleanup cascade. */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, __u32);
-	__type(value, __u64);
-} opaque_real_interp_stale_resume SEC(".maps");
-static __attribute__((noinline)) int real_owner_interp_stale_armed(void)
-{
-	__u32 zero = 0;
-	__u64 *armed =
-		bpf_map_lookup_elem(&opaque_real_interp_stale_resume, &zero);
-	if (!armed || !*armed)
-		return 0;
-	__sync_fetch_and_sub(armed, 1);
-	return 1;
-}
-#endif
 /* (d) and the rebind: 0 with the WORK suspended at 3p+1, or the reason
  * with the WORK consumed (DONE) or never resumed. */
 static __attribute__((noinline)) int
@@ -7964,10 +6386,6 @@ real_owner_interp_rebind(struct se_ol_payload_handle *owner,
 	struct se_owk_semantic_handle semantic = {};
 	struct se_invocation *work = 0;
 	__u32 resume = REAL_OWNER_TERMINAL_RESUME;
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_INTERP_STALE_RESUME_DIAGNOSTIC
-	if (real_owner_interp_stale_armed())
-		resume = REAL_OWNER_PREPARE_RESUME;
-#endif
 	if (se_owk_resume(owner, resume, &ticket) != SE_OL_OK)
 		return SE_INTERP_STAT_RESUME;
 	__u32 pass = se_exec_continue_pass(ticket.continuation_stage,
@@ -8235,79 +6653,6 @@ static __attribute__((noinline)) int real_owner_reader_finish_exact(
 	return (good ? 1 : 0) | (retained ? 2 : 0);
 }
 #endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC
-static __attribute__((noinline)) int
-real_owner_continue_frames(const struct se_exec_terminal_receipt *receipt,
-			   __u64 key, __u64 bprm)
-{
-	const struct se_failure_outer_frame *outer =
-		bpf_map_lookup_elem(&se_failure_outer_frames, &key);
-	const struct se_failure_handler_frame *handler =
-		bpf_map_lookup_elem(&se_failure_handler_frames, &key);
-	return outer && handler && outer->physical == key &&
-	       outer->depth == 1 && !outer->uncertain && outer->bprm == bprm &&
-	       outer->bprm == receipt->bprm &&
-	       outer->cookie == receipt->cookie &&
-	       outer->locator == receipt->locator &&
-	       outer->invocation == receipt->invocation &&
-	       outer->scope == receipt->scope &&
-	       outer->generation == receipt->generation &&
-	       handler->bprm == bprm && handler->depth == 1 &&
-	       !handler->uncertain;
-}
-
-/* 0: absent/terminal, 1: recovered Audit, 2: strict fault, 3: Audit
- * fault, 4: unknown disposition. REGISTERED never reaches a fresh begin. */
-static __attribute__((noinline)) int
-real_owner_continue_reader(struct linux_binprm *bprm, int prior_denied)
-{
-	__u64 key = (__u64)bpf_get_current_task_btf();
-	const struct se_exec_terminal_receipt *receipt =
-		bpf_map_lookup_elem(&se_exec_terminal_receipts, &key);
-	if (!receipt || receipt->phase != SE_EXEC_TERMINAL_REGISTERED)
-		return 0;
-	struct se_ol_payload_handle owner = {};
-	if (se_ol_task_open(&key, &owner) != SE_OL_OK)
-		return 4;
-	__u32 slot = SE_OC_ACCOUNTS, mode = 0;
-	__u64 record = 0, serial = 0;
-	struct se_task_state *task = 0;
-	if (se_op_task_semantic_begin(&owner, &task) == SE_OL_OK) {
-		if (task->physical_cookie == owner.lease.cookie) {
-			slot = task->scope_slot;
-			mode = task->exec.execution_class;
-			record = task->reader.token.record;
-			serial = task->reader.token.serial;
-		}
-		se_op_task_semantic_end(&owner, &task);
-	}
-	struct se_shared_binding *binding =
-		slot < SE_OC_ACCOUNTS ?
-			bpf_map_lookup_elem(&se_bindings, &slot) :
-			0;
-	__u64 invocation = 0;
-	int valid = binding &&
-		    se_op_exec_reader_classify(&owner, &binding->state, receipt,
-					       key, (__u64)bprm) ==
-			    SE_EXEC_READER_CONTINUE &&
-		    real_owner_continue_frames(receipt, key, (__u64)bprm) &&
-		    se_op_exec_reader_recover(&owner, &binding->state,
-					      (__u64)bprm,
-					      &invocation) == SE_OL_OK &&
-		    invocation == receipt->invocation;
-	if (valid && prior_denied)
-		valid = se_op_task_note_prior_deny(&owner, (__u64)bprm) ==
-			SE_OL_OK;
-	if (valid && !prior_denied && mode == 1)
-		real_owner_continue_observe(receipt, (__u64)bprm, 1, record,
-					    serial);
-	if (se_ol_payload_close(&owner) != SE_OL_OK)
-		valid = 0;
-	if (mode == 2)
-		return 2; /* This diagnostic never grants a strict verdict. */
-	return mode == 1 ? (valid ? 1 : 3) : 4;
-}
-#endif
 
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_SOURCE_CAPSULE_CANDIDATE
 /* Source-only physical-exec capsule (full/shared_exec_capsule.h, G005-A).
@@ -8329,17 +6674,7 @@ static __always_inline void real_owner_capsule_stat(__u32 index);
 #define SE_CAP_MARKER_LOOKUP(pid) ((void)(pid), real_owner_marker(0))
 #define SE_CAP_MARKER_CREATE(pid) \
 	((void)(pid), real_owner_marker(BPF_LOCAL_STORAGE_GET_F_CREATE))
-/* Test-only (G019 M4 review M2 attached test): no exec matters at entry or
- * begin, so every exec is uncovered and freezes at its first selected
- * admission (the begin-time create skip, made deterministic). */
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_CAPSULE_UNCOVERED_DIAGNOSTIC
-#ifdef SE_PRODUCT_NO_TEST_RUN
-#error "the uncovered-capsule diagnostic is test only"
-#endif
-#define SE_CAP_MATTERS() (real_owner_capsule_matters() && 0)
-#else
 #define SE_CAP_MATTERS() real_owner_capsule_matters()
-#endif
 #define SE_CAP_NEXT_SEQUENCE() real_owner_capsule_sequence()
 #define SE_CAP_STAT(index) real_owner_capsule_stat(index)
 /* Product objects: an exec entry with a live capsule is always marked (review
@@ -8822,30 +7157,6 @@ real_owner_pending_class(__u64 key, __u64 bprm, __u32 later)
 		bprm, later);
 }
 #endif
-#ifdef ENFORCE_EXEC_D1_PRECLASS_FAULT_DIAGNOSTIC
-#ifndef SE_PRODUCT_DIAGNOSTIC_TWIN
-#error "the D1 pre-classification fault injector is test only (diagnostic twin)"
-#endif
-/* D1 oracle, test twin only: while armed with a cgroup ID, every exec
- * admission of that cgroup takes the route-invariant fault path, the
- * admission fault that has no execution class (the route's class invariant
- * is what failed). It is the engine's "fault before classification": it
- * must deny whatever the binding's mode. Userspace writes the cgroup ID
- * (0 disarms); programs only read it. */
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, __u64);
-} d1_preclass_fault SEC(".maps");
-static __attribute__((noinline)) int real_owner_d1_preclass_fault(void)
-{
-	__u32 zero = 0;
-	const __u64 *armed = bpf_map_lookup_elem(&d1_preclass_fault, &zero);
-	return armed && *armed && *armed == bpf_get_current_cgroup_id();
-}
-#endif
 static __attribute__((noinline)) int
 real_owner_reader_begin_core(struct linux_binprm *bprm, int terminal_fault,
 			     struct se_unevaluated_id *id)
@@ -8876,13 +7187,6 @@ real_owner_reader_begin_core(struct linux_binprm *bprm, int terminal_fault,
 	}
 #else
 	int admission = se_route_admit(bpf_get_current_cgroup_id(), &claim);
-#endif
-#ifdef ENFORCE_EXEC_D1_PRECLASS_FAULT_DIAGNOSTIC
-	if (real_owner_d1_preclass_fault()) {
-		if (admission == SE_ROUTE_OWNED)
-			(void)real_owner_child_release_claim(&claim);
-		admission = SE_ROUTE_INVARIANT_FAULT;
-	}
 #endif
 	if (admission != SE_ROUTE_OWNED) {
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
@@ -9104,35 +7408,8 @@ long BPF_PROG(opaque_real_owner_reader_begin_probe, struct linux_binprm *bprm,
 	 * domain; a 32-bit negation loses its range on the AL2023 6.12 verifier. */
 	__s64 prior_ret = (__s64)ctx[1];
 	if (prior_ret) {
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC
-		(void)real_owner_continue_reader(bprm, 1);
-#endif
 		return prior_ret;
 	}
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_SAME_BPRM_CONTINUE_DIAGNOSTIC
-	int continuation = real_owner_continue_reader(bprm, 0);
-	if (continuation) {
-		if (continuation == 1) {
-			bpf_tail_call(ctx, &opaque_real_owner_policy_targets,
-				      0);
-			(void)real_owner_policy_abort_handoff(
-				(__u64)bpf_get_current_task_btf(), (__u64)bprm, 0);
-		} else {
-			(void)real_owner_reader_quarantine_pending(
-				(__u64)bpf_get_current_task_btf());
-		}
-		if (continuation == 2 ||
-		    (continuation == 4 &&
-		     (real_owner_reader_begin_core(bprm, 1, 0) & 1))) {
-			asm volatile("" ::: "memory");
-			return -1L;
-		}
-		return 0;
-	}
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_PENDING_RECEIPT_DIAGNOSTIC
-	(void)real_pending_receipt_inject();
-#endif
 	/* 2: first-exec qualification fault (rate [6]); 1: terminal drain
 	 * fault. Either, or a pending terminal receipt, refuses the exec. */
 	int terminal_fault = 0;
@@ -9141,11 +7418,6 @@ long BPF_PROG(opaque_real_owner_reader_begin_probe, struct linux_binprm *bprm,
 	    SE_FC_QUALIFY_FAULT(real_owner_birth_qualify(
 		    (struct task_struct *)bpf_get_current_task_btf())))
 		terminal_fault = 2;
-#endif
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_SOURCE_TERMINAL_DRAIN_DIAGNOSTIC
-	/* Keep completion outside the new claim/TASK-open stack frame. */
-	if (real_owner_image_configured() && real_owner_source_terminal_drain())
-		terminal_fault |= 1;
 #endif
 	struct se_unevaluated_id unevaluated = {};
 	int result = real_owner_reader_begin_core(bprm, terminal_fault,
@@ -9325,28 +7597,7 @@ int BPF_PROG(opaque_real_owner_reader_success_probe,
 	!defined(ENFORCE_EXEC_POOL_OPAQUE_READER_LIFECYCLE_PROBE)
 #error "prepared WORK receipt probe requires the reader and terminal producer"
 #endif
-/* Never attached or selected. The controller supplies only a physical-key
- * selector; the read-only plain receipt map is written by the actual success
- * tracepoint, never by userspace. This probe cannot invent a terminal. The
- * product object (SE_PRODUCT_NO_TEST_RUN) has neither the TEST_RUN probes
- * nor their selector maps; the completion helpers stay for the real
- * terminal producers. */
-#ifndef SE_PRODUCT_NO_TEST_RUN
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, __u32);
-} opaque_real_owner_work_completion_gate SEC(".maps");
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY_PROG);
-	__type(key, __u32);
-	__type(value, __u64);
-} opaque_real_owner_work_completion_selector SEC(".maps");
-#endif
+/* The WORK completion helpers of the real terminal producers. */
 
 static __attribute__((noinline)) int
 real_owner_work_delete_receipt_exact(__u64 key,
@@ -9514,59 +7765,6 @@ real_owner_work_open_key(__u64 key, struct se_ol_payload_handle *owner)
 	return se_ol_task_open(&key, owner);
 }
 
-#ifdef SE_TERMINAL_RACE_RENDEZVOUS
-struct opaque_real_terminal_race_witness {
-	__u64 attempts;
-	__u64 commits;
-	__u64 inflight;
-	__u64 overlap;
-	__u64 authenticated;
-	__u64 auth_inflight;
-	__u64 auth_overlap;
-};
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(map_flags, BPF_F_RDONLY);
-	__type(key, __u32);
-	__type(value, struct opaque_real_terminal_race_witness);
-} opaque_real_terminal_race_witness SEC(".maps");
-
-/* A contender has already opened the exact TASK and validated the terminal
- * receipt before entering this bounded test-only rendezvous. */
-static __attribute__((noinline)) void real_owner_terminal_auth_enter(void)
-{
-	__u32 zero = 0;
-	struct opaque_real_terminal_race_witness *witness =
-		bpf_map_lookup_elem(&opaque_real_terminal_race_witness, &zero);
-	if (!witness)
-		return;
-	__sync_fetch_and_add(&witness->authenticated, 1);
-	__u64 entered = __sync_add_and_fetch(&witness->auth_inflight, 1);
-	if (entered > 1)
-		__sync_fetch_and_add(&witness->auth_overlap, 1);
-		/* SE_TERMINAL_RACE_NO_SPIN (the latency object only): keep the witness
-	 * counts but not the wait, so the exec hot path is measured as the
-	 * product runs it (up to 4096 bpf_ktime_get_ns spins, ~50 us, per
-	 * completion otherwise). */
-#ifndef SE_TERMINAL_RACE_NO_SPIN
-	for (__u32 spin = 0; spin < 4096; spin++) {
-		volatile __u64 tick = bpf_ktime_get_ns();
-		(void)tick;
-		if (*(volatile __u64 *)&witness->auth_inflight > 1)
-			break;
-	}
-#endif
-}
-static __attribute__((noinline)) void real_owner_terminal_auth_exit(void)
-{
-	__u32 zero = 0;
-	struct opaque_real_terminal_race_witness *witness =
-		bpf_map_lookup_elem(&opaque_real_terminal_race_witness, &zero);
-	if (witness)
-		__sync_fetch_and_sub(&witness->auth_inflight, 1);
-}
-#endif
 
 static __attribute__((noinline)) SE_SETTLE_T
 real_owner_work_completion_shape(__u64 key)
@@ -9577,13 +7775,7 @@ real_owner_work_completion_shape(__u64 key)
 		return -1;
 	if (!real_owner_work_receipt_exact(key, &owner))
 		goto close;
-#ifdef SE_TERMINAL_RACE_RENDEZVOUS
-	real_owner_terminal_auth_enter();
-#endif
 	result = real_owner_work_complete_active(&owner, key);
-#ifdef SE_TERMINAL_RACE_RENDEZVOUS
-	real_owner_terminal_auth_exit();
-#endif
 close:
 	/* A removed receipt is not permission to advance after a leaked lease. */
 	if (se_ol_payload_close(&owner) != SE_OL_OK)
@@ -9591,54 +7783,7 @@ close:
 	return result;
 }
 
-#if defined(ENFORCE_EXEC_POOL_OPAQUE_TERMINAL_RACE_DIAGNOSTIC) && \
-	!defined(SE_PRODUCT_NO_TEST_RUN)
-SEC("tc")
-int opaque_real_owner_terminal_race_complete(struct __sk_buff *skb)
-{
-	(void)skb;
-	__u32 zero = 0;
-	const __u32 *armed = bpf_map_lookup_elem(
-		&opaque_real_owner_work_completion_gate, &zero);
-	const __u64 *selected = bpf_map_lookup_elem(
-		&opaque_real_owner_work_completion_selector, &zero);
-	if (!armed || *armed != 1 || !selected || !*selected)
-		return 0;
-	struct opaque_real_terminal_race_witness *witness =
-		bpf_map_lookup_elem(&opaque_real_terminal_race_witness, &zero);
-	if (witness) {
-		__sync_fetch_and_add(&witness->attempts, 1);
-		__u64 entered = __sync_add_and_fetch(&witness->inflight, 1);
-		if (entered > 1)
-			__sync_fetch_and_add(&witness->overlap, 1);
-	}
-	int done = SE_SETTLE_RESULT(
-			   real_owner_work_completion_shape(*selected)) == 0;
-	if (witness) {
-		if (done)
-			__sync_fetch_and_add(&witness->commits, 1);
-		__sync_fetch_and_sub(&witness->inflight, 1);
-	}
-	return 0;
-}
-#endif
 
-#ifndef SE_PRODUCT_NO_TEST_RUN
-SEC("tc")
-int opaque_real_owner_work_completion_probe(struct __sk_buff *skb)
-{
-	(void)skb;
-	__u32 zero = 0;
-	const __u32 *armed = bpf_map_lookup_elem(
-		&opaque_real_owner_work_completion_gate, &zero);
-	const __u64 *selected = bpf_map_lookup_elem(
-		&opaque_real_owner_work_completion_selector, &zero);
-	if (armed && *armed == 1 && selected && *selected)
-		(void)SE_SETTLE_RESULT(
-			real_owner_work_completion_shape(*selected));
-	return 0;
-}
-#endif
 
 /* Separate bounded retry program: a postcommit fault must never rerun the
  * accepted-role patch. An owned transaction is intentionally NOT handled by
@@ -9660,59 +7805,7 @@ static __attribute__((noinline)) int real_owner_work_retry_shape(__u64 key)
 	return result;
 }
 
-#ifdef ENFORCE_EXEC_POOL_OPAQUE_SOURCE_TERMINAL_DRAIN_DIAGNOSTIC
-/* Deferred current-task drain only, not a complete failure lifecycle: an
- * idle task can still retain the failed invocation's reader. Kretprobes only
- * certify the terminal; these LSM sources may touch the lock-bearing maps.
- * REGISTERED is deliberately retained: same-bprm continuation is separate. */
-static __attribute__((noinline)) int real_owner_source_terminal_drain(void)
-{
-	__u64 key = (__u64)bpf_get_current_task_btf();
-	const struct se_exec_terminal_receipt *receipt =
-		bpf_map_lookup_elem(&se_exec_terminal_receipts, &key);
-	if (!receipt)
-		return 0;
-	if (!key || receipt->physical != key || !receipt->bprm ||
-	    !receipt->cookie || !receipt->locator || !receipt->invocation ||
-	    !receipt->scope || !receipt->generation || receipt->reserved ||
-	    (receipt->phase != SE_EXEC_TERMINAL_SUCCESS &&
-	     receipt->phase != SE_EXEC_TERMINAL_FAILURE))
-		return -1;
-	/* Retry first: a committed role patch must never be applied twice.
-	 * -2 means lexical close failed, so absence alone cannot authorize a
-	 * successor. Neither completion nor another retry may hide that fault. */
-	int result = real_owner_work_retry_shape(key);
-	if (result == -2)
-		return -1;
-	if (result) {
-		result =
-			SE_SETTLE_RESULT(real_owner_work_completion_shape(key));
-		if (result == -2)
-			return -1;
-		if (result)
-			result = real_owner_work_retry_shape(key);
-	}
-	if (result || bpf_map_lookup_elem(&se_exec_terminal_receipts, &key))
-		return -1;
-	return 0;
-}
-#endif
 
-#ifndef SE_PRODUCT_NO_TEST_RUN
-SEC("tc")
-int opaque_real_owner_work_retry_probe(struct __sk_buff *skb)
-{
-	(void)skb;
-	__u32 zero = 0;
-	const __u32 *armed = bpf_map_lookup_elem(
-		&opaque_real_owner_work_completion_gate, &zero);
-	const __u64 *selected = bpf_map_lookup_elem(
-		&opaque_real_owner_work_completion_selector, &zero);
-	if (armed && *armed == 1 && selected && *selected)
-		(void)real_owner_work_retry_shape(*selected);
-	return 0;
-}
-#endif
 #endif
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 #include "opaque_real_owner_product_publisher.h"

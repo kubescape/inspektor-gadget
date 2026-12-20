@@ -32,8 +32,7 @@ Status: draft PR (branch `universal/stage1-pr`, on main). It is qualified but no
 - **Run on** Fedora 43 6.17 and two other x86_64 kernels in Strict and Audit; on Debian 13 6.12 and Rocky 10 6.12, exec allow/deny was checked and image-origin facts are refused (fail closed because the `FMODE_BACKING` probe fails).
 - **Known limits:**
   - the attach-order change in `nativeattach` is global;
-  - a fork can get EPERM after a recursion-skipped sys_exit (Strict bindings only; Audit and unbound tasks never get EPERM). `NodeEnforcer.SysExitRecursionMisses` exports the kernel `RecursionMisses` counter;
-  - some qualification steps run on test twins of the product object.
+  - a fork can get EPERM after a recursion-skipped sys_exit (Strict bindings only; Audit and unbound tasks never get EPERM). `NodeEnforcer.SysExitRecursionMisses` exports the kernel `RecursionMisses` counter.
 
 ## Strict policy evaluation
 

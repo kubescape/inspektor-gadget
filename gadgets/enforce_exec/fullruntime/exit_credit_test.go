@@ -327,9 +327,9 @@ func TestExitCreditBPFSource(t *testing.T) {
 		"if (!real_owner_image_configured()) {\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n" +
 			"\t\t/* Consume a tombstone the armed exit left: a gate disarmed\n\t\t * between exit and free must not strand it. No fallback runs,\n" +
 			"\t\t * as before credit at exit. */\n\t\t(void)real_owner_exit_free(physical);\n#endif\n\t\treturn 0;\n\t}",
-		// Without the injector the exit calls the production helpers.
-		"#else\n#define SE_FC_EXIT_WITHDRAW(lease, physical) \\\n\tse_of_withdraw_directory((lease), (physical))\n" +
-			"#define SE_FC_EXIT_RECORD_DEATH(physical, lease) \\\n\tse_of_record_death((physical), (lease))\n#endif\n",
+		// The exit calls the production helpers.
+		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n#define SE_FC_EXIT_WITHDRAW(lease, physical) \\\n\tse_of_withdraw_directory((lease), (physical))\n" +
+			"#define SE_FC_EXIT_RECORD_DEATH(physical, lease) \\\n\tse_of_record_death((physical), (lease))\n",
 		// S5: the free-time resume reuses the withdrawal's own stages.
 		"if (directory == SE_OL_WITHDRAW_CLAIM) {\n\t\tint advanced =\n\t\t\tse_of_withdraw_advance(meta, archive, cookie, locator);\n" +
 			"\t\tif (advanced != SE_OL_OK)\n\t\t\treturn advanced;\n\t}\n\treturn se_of_withdraw_delete(meta, archive, cookie);",
@@ -339,28 +339,16 @@ func TestExitCreditBPFSource(t *testing.T) {
 		// delete and the uncharged-task lookup, so assert the two apart.
 		"\t(void)bpf_map_delete_elem(&opaque_birth_receipts, &key);\n#endif",
 		"\t/* An uncharged task carries nothing: one directory lookup. */",
-		// Guards: the feature needs the product reap events; the test-only
-		// tombstone override needs the disposable bootstrap and a bound.
+		// Guard: the feature needs the product reap events.
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n" +
 			"#ifndef ENFORCE_EXEC_POOL_OPAQUE_REAP_EVENTS_CANDIDATE\n" +
 			"#error \"credit at exit requires the product reap events\"\n#endif\n",
-		"#ifdef SE_TEST_EXIT_TOMBSTONE_ENTRIES\n" +
-			"#ifndef ENFORCE_EXEC_POOL_OPAQUE_REAL_LIVE_BOOTSTRAP_DIAGNOSTIC\n" +
-			"#error \"shrunken exit tombstones require the disposable bootstrap\"\n#endif\n",
-		"#if SE_TEST_EXIT_TOMBSTONE_ENTRIES < 1 || \\\n" +
-			"    SE_TEST_EXIT_TOMBSTONE_ENTRIES > 32 * SE_PROFILE_TASKS\n" +
-			"#error \"exit tombstone override must be 1..32*SE_PROFILE_TASKS\"\n#endif\n",
 		// U1: the table is its own profile parameter (default 32 x TASKS,
 		// an exact multiple of the bindings).
 		"#ifndef SE_PROFILE_EXIT_TOMBSTONES\n#define SE_PROFILE_EXIT_TOMBSTONES (32 * SE_PROFILE_TASKS)\n#endif\n" +
 			"_Static_assert(SE_PROFILE_EXIT_TOMBSTONES >= SE_PROFILE_BINDINGS &&\n" +
 			"\t\t       SE_PROFILE_EXIT_TOMBSTONES % SE_PROFILE_BINDINGS == 0 &&\n",
 		"#define SE_EXIT_TOMBSTONE_ENTRIES SE_PROFILE_EXIT_TOMBSTONES",
-		// The injector exists only with both the feature and the injectors,
-		// never in the product diagnostic twin.
-		"#if defined(ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_DIAGNOSTIC) && \\\n" +
-			"\t!defined(SE_PRODUCT_DIAGNOSTIC_TWIN)\n#define SE_FC_EXIT_INJECTOR 1\n#endif\n",
-		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n#ifdef SE_FC_EXIT_INJECTOR\n",
 		// task_free: the fallback is skipped only for a consumed tombstone.
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n" +
 			"\tif (real_owner_exit_free(physical))\n\t\treturn 0;\n#endif\n",

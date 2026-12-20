@@ -39,12 +39,9 @@ func TestSharedFactStatsCells(t *testing.T) {
 	if !strings.Contains(source, squashSpace(fmt.Sprintf("__uint(max_entries, %d);\n\t__uint(map_flags, BPF_F_RDONLY);\n\t__type(key, __u32);\n\t__type(value, __u64);\n} %s SEC(\".maps\");", FactStats, FactStatsMap))) {
 		t.Fatalf("%s is not a %d-cell RDONLY u64 array in the verdict source", FactStatsMap, FactStats)
 	}
-	if !strings.Contains(source, squashSpace(fmt.Sprintf("} %s SEC(\".maps\");", sharedFactWitnessMap))) {
-		t.Fatalf("witness %s not found", sharedFactWitnessMap)
-	}
-	// The witness is test-only: refused in a product object by the source.
-	if !strings.Contains(source, squashSpace("#if defined(ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_WITNESS) && \\\n\tdefined(SE_PRODUCT_NO_TEST_RUN) && \\\n\t!defined(SE_PRODUCT_DIAGNOSTIC_TWIN)\n#error")) {
-		t.Fatal("the fact witness is not refused in a product object")
+	// The witness is test-only: the product source has none.
+	if strings.Contains(source, squashSpace(fmt.Sprintf("} %s SEC(\".maps\");", sharedFactWitnessMap))) {
+		t.Fatalf("witness %s in the product source", sharedFactWitnessMap)
 	}
 }
 

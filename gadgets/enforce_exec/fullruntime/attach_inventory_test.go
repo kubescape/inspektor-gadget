@@ -142,8 +142,8 @@ const (
 	disabledProgram    = "gadget_program_disabled"
 )
 
-// candidateAttachSet is the qualified loader's steady-state trampoline attach
-// set (TestOpaqueRealPolicyVerdictAttached), pinned per program and per hook.
+// candidateAttachSet is the product loader's steady-state trampoline attach
+// set, pinned per program and per hook.
 var (
 	candidateAttachSet = map[string]string{
 		"opaque_real_owner_child_final_free_candidate": "bpf_lsm_task_free",
@@ -213,6 +213,20 @@ func candidateDisabled(config *viper.Viper) map[string]bool {
 		}
 	}
 	return out
+}
+
+// Verdict-class graphs installed by the loader (one static class each).
+var opaqueVerdictGraphs = map[string]string{
+	"opaque_real_policy_audit":   "opaque_real_owner_policy_audit",
+	"opaque_real_policy_strict":  "opaque_real_owner_policy_strict",
+	"opaque_real_prepare_audit":  "opaque_real_owner_prepare_audit",
+	"opaque_real_prepare_strict": "opaque_real_owner_prepare_strict",
+	"opaque_real_stage_audit":    "opaque_real_owner_stage_audit",
+	"opaque_real_stage_strict":   "opaque_real_owner_stage_strict",
+	"opaque_real_rule_audit":     "opaque_real_owner_rule_audit",
+	"opaque_real_rule_strict":    "opaque_real_owner_rule_strict",
+	"opaque_real_finish_audit":   "opaque_real_owner_finish_audit",
+	"opaque_real_finish_strict":  "opaque_real_owner_finish_strict",
 }
 
 // TestCandidateAttachSetDeclaration checks the packaging without the object:
