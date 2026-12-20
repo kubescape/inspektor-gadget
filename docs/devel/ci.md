@@ -357,17 +357,42 @@ packages the two objects into the product gadget image, an index over the
 (`go run ./gadgets/enforce_exec/fullruntime/cmd/productimages`), and
 compares the manifest and index digests with
 `fullruntime/testdata/shared_product_images.tsv`
-(`fullruntime.SharedProductImagePins()`). The OCI layout and
-`product-images.json` and the check output (`check.log`, one OK/FAIL line
-per image with the built and pinned digests) are uploaded as the artifact
-`enforce-exec-product-images`.
+(`fullruntime.SharedProductImagePins()`). The objects (`objects/<arch>`),
+the OCI layout and `product-images.json` and the check output (`check.log`,
+one OK/FAIL line per image with the built and pinned digests) are uploaded
+as the artifact `enforce-exec-product-images`.
+
+The job `test-enforce-exec-product-load` then loads (never attaches) the
+object of each architecture into real kernels: amd64 6.12 and 6.18 on
+`ubuntu-22.04`, and arm64 6.18 on `ubuntu-24.04-arm` (vimto boots only
+guests of the host architecture). Each kernel is a
+`ghcr.io/inspektor-gadget/ci-kernels` image pinned by digest, booted with
+vimto as root in its go test mode, as `gadgets-kernel-unittest` runs it:
+`go test -tags product_load_vm` in `gadgets/enforce_exec/test/product-load`
+runs `TestBoot` (3 minutes), which tells a boot hang from a load hang, then
+`TestKernelLoad` (`kernel-load.sh` in the VM). A load that takes longer than `KERNEL_LOAD_TIMEOUT` fails with a FAIL line:
+300 s on amd64 (KVM, a load takes about 5 s) and 900 s on arm64 (no KVM on
+the runner; the emulated load took 246 s). Each go test timeout and load step
+limit sits above it (amd64 8 and 10 minutes, arm64 17 and 20 minutes; the job 35). A
+load needs `CONFIG_BPF_LSM=y` and BTF, which these images have; `bpf` in the
+active LSM list is needed only to attach. Without `/dev/kvm` the VM runs
+emulated (`VIMTO_DISABLE_KVM=1`), which is slower. The job fails when an object does not
+match its pin or the kernel rejects any program, and the step summary
+reports the verified instruction count of the largest program against the
+verifier limit of 1,000,000.
+The job also fails when that program verifies more than 900,000 instructions (90% of the limit; `KERNEL_LOAD_MAX_INSNS` in `kernel-load.sh`, which the job does not set).
 
 A change to the BPF sources, the image metadata (`candidate/gadget.yaml`,
 the packaged attach declaration, the verdict emitter switch, the geometry
 annotations) or the packager fails this job until both pin tables are
 updated (`make enforce-exec-product-pins` rotates them). New pins need a new manual product-load run
-(`gadgets/enforce_exec/test/product-load`; the job only builds). Run the same steps locally with `make enforce-exec-product-images`
-(needs docker and Go).
+(`gadgets/enforce_exec/test/product-load`): the CI jobs build and load, but never attach. Locally,
+`make enforce-exec-product-images` (needs docker and Go) runs the build and
+image check of `test-enforce-exec-product-objects` only. To load the objects
+into a kernel as `test-enforce-exec-product-load` does, run `kernel-load.sh`
+as root on that kernel, or in a VM with vimto's go test mode (`go test -tags
+product_load_vm` in `gadgets/enforce_exec/test/product-load`; see
+`vm_test.go` and the job's Load step).
 
 The images are not published to a registry: node-agent rebuilds them from
 the pinned IG commit into its `tracers.tar` and checks the same digests.

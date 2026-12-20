@@ -447,8 +447,9 @@ The reference (tag) is not part of any digest.
   `product-images.json`, prints one OK/FAIL line per image with the built
   (and, on FAIL, the pinned) digests, and fails unless every digest equals
   the pins. The CI job `test-enforce-exec-product-objects` runs the same
-  steps and uploads the layout, the JSON and the check output
-  (`check.log`) as the artifact `enforce-exec-product-images`.
+  steps and uploads the objects (`objects/<arch>`), the layout, the JSON
+  and the check output (`check.log`) as the artifact
+  `enforce-exec-product-images`.
 - **The digest check is not optional.** `BuildSharedProductImage` itself
   compares the built manifest digests and the index digest with the pin and returns an
   error wrapping `ErrSharedProductImageMismatch` (with both digests) on any
@@ -464,9 +465,12 @@ The reference (tag) is not part of any digest.
   the built digests from the FAIL lines or `product-images.json`) and a
   requalification.
 
-The job only builds: loading the objects on a kernel is the manual
-product-load run (`test/product-load`: build a bundle on a workstation, run
-its guest script as root on any machine, judge the results).
+That job only builds. The CI job `test-enforce-exec-product-load` loads
+(never attaches) the objects into amd64 6.12 and 6.18 and arm64 6.18
+kernels in vimto VMs (`test/product-load/kernel-load.sh`). Attaching them
+and checking enforcement is the manual product-load run (`test/product-load`:
+build a bundle on a workstation, run its guest script as root on any
+machine, judge the results).
 
 ### Exported kernel check (other enforcement sections)
 
