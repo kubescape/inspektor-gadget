@@ -160,11 +160,13 @@ func TestSharedImageOverlayLayoutShape(t *testing.T) {
 // triggers one autoload then a re-read; a failed autoload or a non-ENOENT
 // error does not; failures are recorded as the node's unavailable reason.
 func TestResolveSharedImageOverlayLayoutAutoload(t *testing.T) {
-	oldRead, oldLoad := overlayLayoutReader, overlayModuleLoader
+	oldRead, oldLoad, oldBacking := overlayLayoutReader, overlayModuleLoader, fmodeBackingReader
 	t.Cleanup(func() {
-		overlayLayoutReader, overlayModuleLoader = oldRead, oldLoad
+		overlayLayoutReader, overlayModuleLoader, fmodeBackingReader = oldRead, oldLoad, oldBacking
 		sharedOverlayLayoutFailure.Store(nil)
 	})
+	// Faked also in the product_load_vm build, whose TestMain keeps the live probe.
+	fmodeBackingReader = func(uint32) (uint32, error) { return sharedFmodeBacking24, nil }
 	loaded, loads := false, 0
 	overlayLayoutReader = func() (uint32, error) {
 		if !loaded {

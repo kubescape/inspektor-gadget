@@ -334,10 +334,11 @@ FromImage policies are refused at publish. Real-kernel tests, build tag
   `TestSharedImageOverlayLoaderBuiltinLive` run in CI, in the vimto VMs of
   `test-enforce-exec-product-load` (6.12: realfile; 6.18: ovl_file). Those
   kernels have overlay built in.
-- `TestSharedImageOverlayAutoloadModule` covers the module autoload. It needs
-  overlay as a loaded module with no overlay mount, and it fails on any other
-  kernel. Run it by hand as root in a VM:
-  `go test -c -tags product_load_vm -o overlay.test ./gadgets/enforce_exec/fullruntime/`,
+- `TestSharedImageOverlayAutoloadModule` covers the module autoload. It is
+  built only with the extra tag `product_load_vm_module`, because it runs
+  `rmmod overlay`. It needs overlay as a loaded module with no overlay mount,
+  and it fails on any other kernel. Run it by hand as root in a VM:
+  `go test -c -tags 'product_load_vm product_load_vm_module' -o overlay.test ./gadgets/enforce_exec/fullruntime/`,
   then `sudo ./overlay.test -test.v -test.run '^TestSharedImageOverlayAutoloadModule$'`.
 
 After ftrace has been disabled, even briefly, the node can stay Degraded until
