@@ -1696,23 +1696,21 @@ func (c *productCommander) rootMismatches(slot uint32, scope uint64) (uint64, bo
 	return root.RootMismatches, true
 }
 
-// bindingRefusals reads the slot's own-limit QUOTA refusal counts (a full
-// TASK share, a full WORK share) when its anchor record is the one of the
-// binding scope. known is false when no anchor is recorded for that scope,
-// or there is no roots map: the counts are then unknown, never zero.
-func (c *productCommander) bindingRefusals(slot uint32, scope uint64) (uint64, uint64, bool) {
+// bindingCounts reads the slot's own-limit QUOTA refusal counts (a full
+// TASK share, a full WORK share) and the part of them that BPF counted while
+// the node reaper was stalled (no heartbeat for 200 ms: the stall may be the
+// cause, so they do not prove the container's own limit), all four from one
+// read of the anchor record of the binding scope. BPF adds to a refusal count
+// before its stalled part, so a read with more stalled than refused
+// refusals is torn: known is false then, as when no anchor is recorded for
+// that scope or there is no roots map. The counts are then unknown, never
+// zero.
+func (c *productCommander) bindingCounts(slot uint32, scope uint64) (sharedBindingRoot, bool) {
 	root, ok := c.bindingRoot(slot, scope)
-	return root.RefusedTask, root.RefusedWork, ok
-}
-
-// bindingStalls reads the part of the slot's own-limit refusal counts that
-// BPF counted while the node reaper was stalled (no heartbeat for 200 ms):
-// the stall may be the cause, so they do not prove the container's own
-// limit. Same scope rule as
-// bindingRefusals.
-func (c *productCommander) bindingStalls(slot uint32, scope uint64) (uint64, uint64, bool) {
-	root, ok := c.bindingRoot(slot, scope)
-	return root.StalledTask, root.StalledWork, ok
+	if !ok || root.StalledTask > root.RefusedTask || root.StalledWork > root.RefusedWork {
+		return sharedBindingRoot{}, false
+	}
+	return root, true
 }
 
 func (c *productCommander) bindingRoot(slot uint32, scope uint64) (sharedBindingRoot, bool) {

@@ -162,7 +162,8 @@ type SharedBindingStatus struct {
 	// refusals (a full TASK share, a full WORK share) since the container
 	// took the slot; they name the container at its own limit for the
 	// node-agent status. RefusalsKnown is false when the anchor for this
-	// scope is not readable, so the counts are unknown, never zero. They
+	// scope is not readable, or its one read shows more stalled than refused
+	// refusals (torn), so the counts are unknown, never zero. They
 	// restart per container, so a reader compares only samples with the
 	// same ScopeCookie; a reset is not a move backwards.
 	RefusedTask, RefusedWork uint64
@@ -782,17 +783,20 @@ func (s *BindingSession) Inspect() SharedBindingStatus {
 		}
 		if r, ok := publisher.(sharedRootMismatchReporter); ok && route.published {
 			status.RootMismatches, status.RootAnchored = r.rootMismatches(status.RouteSlot, route.state.Scope)
-			status.RefusedTask, status.RefusedWork, status.RefusalsKnown = r.bindingRefusals(status.RouteSlot, route.state.Scope)
-			// Stall counts that cannot be read make the refusal counts unknown
-			// too, never "no stall".
-			var stallsKnown bool
-			status.StalledTask, status.StalledWork, stallsKnown = r.bindingStalls(status.RouteSlot, route.state.Scope)
-			status.RefusalsKnown = status.RefusalsKnown && stallsKnown
+			// One read for all four counts: stall counts that cannot be read
+			// make the refusal counts unknown too, never "no stall".
+			counts, known := r.bindingCounts(status.RouteSlot, route.state.Scope)
+			status.RefusedTask, status.RefusedWork = counts.RefusedTask, counts.RefusedWork
+			status.StalledTask, status.StalledWork = counts.StalledTask, counts.StalledWork
+			status.RefusalsKnown = known
 		}
 		if r, ok := publisher.(sharedLeakReporter); ok && route.published {
 			if rep, reported := r.leakReport(status.RouteSlot, route.state.Scope); reported {
-				status.RefusedTaskActive, status.RefusedWorkActive = rep.refusedTaskActive, rep.refusedWorkActive
-				status.StalledActive = rep.stalledActive
+				// The active flags are set only with counts known now.
+				if status.RefusalsKnown {
+					status.RefusedTaskActive, status.RefusedWorkActive = rep.refusedTaskActive, rep.refusedWorkActive
+					status.StalledActive = rep.stalledActive
+				}
 				status.TaskUsed, status.WorkUsed, status.Unreaped = rep.taskUsed, rep.workUsed, rep.unreaped
 				status.TaskLimit, status.WorkLimit = n.config.Profile.PerBinding.Tasks, n.config.Profile.PerBinding.Scratch
 				status.LeakState, status.SuspectedLeaks = rep.state, rep.suspected

@@ -104,38 +104,32 @@ func TestProductCommanderRootMismatches(t *testing.T) {
 	if _, ok := c.rootMismatches(3, 0x77); ok {
 		t.Fatal("counted without the roots map")
 	}
-	if _, _, known := c.bindingRefusals(3, 0x77); known {
+	if _, known := c.bindingCounts(3, 0x77); known {
 		t.Fatal("refusals known without the roots map")
 	}
 	c.roots = roots
 	if n, ok := c.rootMismatches(3, 0x77); !ok || n != 5 {
 		t.Fatalf("slot 3: %d %v, want 5", n, ok)
 	}
-	if task, work, known := c.bindingRefusals(3, 0x77); !known || task != 11 || work != 22 {
-		t.Fatalf("slot 3 refusals: task %d work %d %v, want 11/22", task, work, known)
+	if n, known := c.bindingCounts(3, 0x77); !known || n.RefusedTask != 11 || n.RefusedWork != 22 || n.StalledTask != 5 || n.StalledWork != 11 {
+		t.Fatalf("slot 3 counts: %+v %v, want 11/22 stalled 5/11", n, known)
 	}
-	if task, work, known := c.bindingStalls(3, 0x77); !known || task != 5 || work != 11 {
-		t.Fatalf("slot 3 stalls: task %d work %d %v, want 5/11", task, work, known)
+	if _, known := c.bindingCounts(4, 0x77); known {
+		t.Fatal("slot 4's counts of another scope counted")
 	}
-	if _, _, known := c.bindingStalls(4, 0x77); known {
-		t.Fatal("slot 4's stalls of another scope counted")
-	}
-	if _, _, known := c.bindingStalls(8, 0x7c); known {
+	if _, known := c.bindingCounts(8, 0x7c); known {
 		t.Fatal("a 64-byte record (pre-stall-count layout) decoded")
 	}
 	if _, ok := c.rootMismatches(4, 0x77); ok {
 		t.Fatal("slot 4's record of another scope counted")
 	}
-	if _, _, known := c.bindingRefusals(4, 0x77); known {
-		t.Fatal("slot 4's refusals of another scope counted")
-	}
-	if _, _, known := c.bindingRefusals(3, 0); known {
+	if _, known := c.bindingCounts(3, 0); known {
 		t.Fatal("scope 0 refusals counted")
 	}
 	if _, ok := c.rootMismatches(5, 0x79); ok {
 		t.Fatal("a 40-byte record (pre-count layout) decoded")
 	}
-	if _, _, known := c.bindingRefusals(7, 0x7b); known {
+	if _, known := c.bindingCounts(7, 0x7b); known {
 		t.Fatal("a 48-byte record (pre-refusal-count layout) decoded")
 	}
 	if _, ok := c.rootMismatches(6, 0x7a); ok {
@@ -146,11 +140,21 @@ func TestProductCommanderRootMismatches(t *testing.T) {
 	if n, ok := p.rootMismatches(3, 0x77); !ok || n != 5 {
 		t.Fatalf("publisher: %d %v, want 5", n, ok)
 	}
-	if task, work, known := p.bindingRefusals(3, 0x77); !known || task != 11 || work != 22 {
-		t.Fatalf("publisher refusals: task %d work %d %v, want 11/22", task, work, known)
+	if n, known := p.bindingCounts(3, 0x77); !known || n.RefusedTask != 11 || n.StalledWork != 11 {
+		t.Fatalf("publisher counts: %+v %v, want refused task 11, stalled work 11", n, known)
 	}
-	if task, work, known := p.bindingStalls(3, 0x77); !known || task != 5 || work != 11 {
-		t.Fatalf("publisher stalls: task %d work %d %v, want 5/11", task, work, known)
+	// A torn read (more stalled than refused) is unknown, never counted.
+	torn := record(0x7d, 1, 1, 1)
+	binary.LittleEndian.PutUint64(torn[64:], 2) // stalled_task 2 > refused_task 1
+	roots.set(9, torn)
+	if _, known := c.bindingCounts(9, 0x7d); known {
+		t.Fatal("stalled_task above refused_task counted")
+	}
+	torn = record(0x7e, 1, 1, 1)
+	binary.LittleEndian.PutUint64(torn[72:], 2) // stalled_work 2 > refused_work 1
+	roots.set(10, torn)
+	if _, known := c.bindingCounts(10, 0x7e); known {
+		t.Fatal("stalled_work above refused_work counted")
 	}
 }
 

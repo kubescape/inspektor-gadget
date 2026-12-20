@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -256,6 +257,51 @@ func TestObserveBindingLeakStalledActive(t *testing.T) {
 	c.runLeakChecks(context.Background(), t0.Add(time.Second+sharedRefusalWindow+time.Second))
 	if rep, _ := c.leakReport(0, scope); rep.stalledActive {
 		t.Error("past the window with no move: not stalled")
+	}
+}
+
+// sharedSeqMap answers each lookup with the next value of seq, then the last
+// one: a counter record that BPF moves between two reads.
+type sharedSeqMap struct {
+	mu  sync.Mutex
+	seq [][]byte
+}
+
+func (m *sharedSeqMap) LookupBytes(interface{}) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b := m.seq[0]
+	if len(m.seq) > 1 {
+		m.seq = m.seq[1:]
+	}
+	return b, nil
+}
+
+// TestObserveBindingLeakOneRootRead: a stalled refusal that lands between two
+// reads of the anchor must not make the stall window active without the
+// refusal window. All four counts come from one read, so each tick sees the
+// refusal and its stalled part together or neither.
+func TestObserveBindingLeakOneRootRead(t *testing.T) {
+	const scope = 0xD
+	c := sharedLeakTestCommander()
+	c.profile.Bindings = 1
+	c.classChange = false
+	c.routes = sharedFakeMap{0: sharedRouteBytes(1, 0xc0, scope, 1, sharedTestRouteActive)}
+	c.taskAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 5, 0, 0, scope)}
+	c.workAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 0, 0, 0, scope)}
+	root := func(refused, stalled uint64) []byte {
+		b := sharedRootBytes(scope, refused, 0)
+		binary.LittleEndian.PutUint64(b[64:], stalled)
+		return b
+	}
+	c.roots = &sharedSeqMap{seq: [][]byte{root(0, 0), root(1, 1)}}
+	t0 := time.Unix(1_000_000, 0)
+	for i, want := range []bool{false, true} {
+		c.runLeakChecks(context.Background(), t0.Add(time.Duration(i)*time.Second))
+		rep, _ := c.leakReport(0, scope)
+		if rep.stalledActive != rep.refusedTaskActive || rep.stalledActive != want {
+			t.Fatalf("tick %d: refused %v stalled %v, want both %v", i, rep.refusedTaskActive, rep.stalledActive, want)
+		}
 	}
 }
 

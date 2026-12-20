@@ -28,13 +28,12 @@ type sharedAdoptionReporter interface {
 // during the pass), for the binding status (SharedBindingStatus.RootMismatches).
 type sharedRootMismatchReporter interface {
 	rootMismatches(slot uint32, scope uint64) (uint64, bool)
-	// bindingRefusals reports the slot's own-limit QUOTA refusal counts (a
-	// full TASK share, a full WORK share). known is false when the anchor
-	// for scope is not readable: the counts are then unknown, never zero.
-	bindingRefusals(slot uint32, scope uint64) (task, work uint64, known bool)
-	// bindingStalls reports the part of those counts made while the node
-	// reaper was stalled (a node fault). Same known rule.
-	bindingStalls(slot uint32, scope uint64) (task, work uint64, known bool)
+	// bindingCounts reports the slot's own-limit QUOTA refusal counts (a
+	// full TASK share, a full WORK share) and the part of them made while the
+	// node reaper was stalled, all four from one read of the anchor. known is
+	// false when the anchor for scope is not readable, or the read is not
+	// consistent: the counts are then unknown, never zero.
+	bindingCounts(slot uint32, scope uint64) (counts sharedBindingRoot, known bool)
 }
 
 func (p *productRoutePublisher) rootMismatches(slot uint32, scope uint64) (uint64, bool) {
@@ -44,18 +43,11 @@ func (p *productRoutePublisher) rootMismatches(slot uint32, scope uint64) (uint6
 	return 0, false
 }
 
-func (p *productRoutePublisher) bindingRefusals(slot uint32, scope uint64) (uint64, uint64, bool) {
+func (p *productRoutePublisher) bindingCounts(slot uint32, scope uint64) (sharedBindingRoot, bool) {
 	if r, ok := p.cmd.(sharedRootMismatchReporter); ok {
-		return r.bindingRefusals(slot, scope)
+		return r.bindingCounts(slot, scope)
 	}
-	return 0, 0, false
-}
-
-func (p *productRoutePublisher) bindingStalls(slot uint32, scope uint64) (uint64, uint64, bool) {
-	if r, ok := p.cmd.(sharedRootMismatchReporter); ok {
-		return r.bindingStalls(slot, scope)
-	}
-	return 0, 0, false
+	return sharedBindingRoot{}, false
 }
 
 // sharedLeakReporter is implemented by a publisher whose commander runs the
