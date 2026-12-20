@@ -1788,6 +1788,17 @@ jobs:
         cat gadgets/enforce_exec/test/product-load/kernel-load.md >>"$GITHUB_STEP_SUMMARY" || rc=1
         grep -q '^RESULT PASS ' kernel-load.log || rc=1
         exit "$rc"
+    # The overlay layout the product reads from this kernel's BTF
+    # (gadgets/enforce_exec/fullruntime/overlay_vm_test.go).
+    - name: Overlay layout on ${{ matrix.arch }} ${{ matrix.kernel }}
+      timeout-minutes: 10
+      env:
+        IMAGE: ${{ matrix.image }}
+      run: |
+        set -o pipefail
+        sudo --preserve-env=VIMTO_DISABLE_KVM CGO_ENABLED=0 PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M -- \
+          go test -tags product_load_vm -v -count=1 -timeout 5m -run '^TestSharedImageOverlayLayoutLive$' ./gadgets/enforce_exec/fullruntime/ |& tee overlay.log & wait $!
+        grep -q '^--- PASS: TestSharedImageOverlayLayoutLive ' overlay.log
     - name: Upload the load log
       if: always()
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1796,6 +1807,7 @@ jobs:
         path: |
           boot.log
           kernel-load.log
+          overlay.log
           gadgets/enforce_exec/test/product-load/kernel-load.md
         if-no-files-found: ignore
 

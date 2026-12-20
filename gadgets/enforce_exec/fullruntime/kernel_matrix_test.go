@@ -18,9 +18,8 @@ import (
 // attached tests on a live kernel, where every loaded object's classifier
 // must get that kernel's own layout (a faked OVL_FILE layout on a realfile
 // kernel dereferences the realfile as an ovl_file: every image fact
-// READ_FAULT/UNKNOWN). Live: IG_SHARED_OVL_BTF=1, IG_SHARED_OVL_AUTOLOAD=1,
-// the product attached tests (IG_SHARED_PRODUCT_LAYOUT) or
-// IG_SHARED_LIVE_KERNEL=1 (the qualification attached tests).
+// READ_FAULT/UNKNOWN). Live: the product attached tests
+// (IG_SHARED_PRODUCT_LAYOUT) and the product_load_vm build (sharedVMLive).
 func TestMain(m *testing.M) {
 	if !sharedLiveKernelTest() {
 		overlayLayoutReader = func() (uint32, error) { return sharedImageOverlayLayoutOvlFile, nil }
@@ -30,11 +29,14 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// sharedVMLive is set by the product_load_vm build (overlay_vm_test.go),
+// whose tests run on a real kernel in a VM.
+var sharedVMLive bool
+
 // sharedLiveKernelTest reports whether this test binary runs attached tests
 // on a live kernel (TestMain).
 func sharedLiveKernelTest() bool {
-	return os.Getenv("IG_SHARED_OVL_BTF") == "1" || os.Getenv("IG_SHARED_OVL_AUTOLOAD") == "1" ||
-		os.Getenv("IG_SHARED_PRODUCT_LAYOUT") != "" || os.Getenv("IG_SHARED_LIVE_KERNEL") == "1"
+	return sharedVMLive || os.Getenv("IG_SHARED_PRODUCT_LAYOUT") != ""
 }
 
 // TestSharedImageOverlayLayoutValues: the shape derivation gives each
