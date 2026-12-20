@@ -85,11 +85,11 @@ func (p *sharedFakePublisher) Close() error { p.closes++; return nil }
 
 func sharedStartPublishingNode(t *testing.T, pub *sharedFakePublisher) (*NodeEnforcer, *sharedFakeNativeHost, *BindingSession, *BindingSession) {
 	t.Helper()
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	ctx := WithSharedNodeQualification(t.Context(), host.qualification(
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	ctx := withSharedTestStart(t.Context(), host.seams(
 		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil }))
-	n, err := StartNode(ctx, sharedQualifiedConfig())
+	n, err := startSharedTestNode(ctx, sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,32 +121,6 @@ func sharedRequirePublished(t *testing.T, s *BindingSession, generation uint64) 
 		t.Fatalf("binding %d: %+v, want published generation %d", s.cgroup, st, generation)
 	}
 	return st
-}
-
-func TestSharedPublishUnavailableWithoutPublisher(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
-	installSharedPinTest(n)
-	a, err := n.Bind(t.Context(), SharedBindingConfig{CgroupID: 21, InitHostPID: 1, Acquire: func(context.Context) (BindingLease, error) { return &sharedTestLease{}, nil }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Publish(t.Context(), SharedBindingPolicy{Class: 2, Fallback: 2, Rules: 1}); !errors.Is(err, ErrSharedNativeUnavailable) {
-		t.Fatalf("publish without publisher: %v", err)
-	}
-	if _, err := a.Publish(t.Context(), SharedBindingPolicy{Class: 3, Rules: 1}); err == nil {
-		t.Fatal("invalid class accepted")
-	}
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) {
-		t.Fatalf("Ready: %v", err)
-	}
-	if err := n.StopNode(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestSharedPublishIndependentRevision(t *testing.T) {
@@ -182,7 +156,7 @@ func TestSharedPublishIndependentRevision(t *testing.T) {
 	}
 	sharedRequirePublished(t, a, 4)
 	pub.routes[sb.RouteSlot] = bRoute
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) {
+	if err := n.Ready(host.gc); err != nil {
 		t.Fatalf("Ready: %v", err)
 	}
 	if err := n.StopNode(t.Context()); err != nil {
@@ -277,12 +251,12 @@ func TestSharedPublishIndependentFault(t *testing.T) {
 // as published with a fault (Inspect reports it, Remove withdraws it at its
 // generation); a publication that committed nothing leaves the binding clean.
 func TestSharedPublishFirstFailureReadsKernelBack(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	pub := newSharedFakePublisher()
 	pub.commitThenFail = map[uint32]bool{}
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

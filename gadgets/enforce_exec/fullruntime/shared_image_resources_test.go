@@ -518,19 +518,18 @@ func TestSharedImageCompiledInventory(t *testing.T) {
 
 // TestSharedProductAdmissionRefusesTwinMaps (security review M-2): the
 // publication fault injector and the fail-closed injector maps are refused
-// by name on the product path, before any allowlist; the tagged
-// qualification path still admits the twin.
+// by name before any allowlist, also on the live start path.
 func TestSharedProductAdmissionRefusesTwinMaps(t *testing.T) {
-	twin := sharedProductManifest(sharedCandidateQualificationProfile())
+	twin := sharedProductManifest(sharedProductTestProfile())
 	twin.Maps["opaque_real_publish_fault"] = operators.NativeMapResource{Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 4, MaxEntries: 1, Flags: unix.BPF_F_RDONLY_PROG}
-	n, err := NewNodeEnforcer(sharedQualifiedConfig())
+	n, err := NewNodeEnforcer(sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := n.admitSharedResources(twin); err == nil || !strings.Contains(err.Error(), "opaque_real_publish_fault") {
 		t.Fatalf("product admission of the twin: %v, want a refusal naming the injector", err)
 	}
-	if _, err := validateSharedOpaqueOwnerResources(sharedCandidateQualificationProfile(), twin); err == nil || !strings.Contains(err.Error(), "diagnostic-twin map opaque_real_publish_fault") {
+	if _, err := validateSharedOpaqueOwnerResources(sharedProductTestProfile(), twin); err == nil || !strings.Contains(err.Error(), "diagnostic-twin map opaque_real_publish_fault") {
 		t.Fatalf("owner validator: %v, want the named refusal first", err)
 	}
 	// The twin's fail-closed (and stale-resume) injector maps are refused by name too, each
@@ -554,26 +553,26 @@ func TestSharedProductAdmissionRefusesTwinMaps(t *testing.T) {
 		if !slices.Contains(sharedProductForbiddenMaps, name) {
 			t.Errorf("%s is not in sharedProductForbiddenMaps", name)
 		}
-		r := sharedProductManifest(sharedCandidateQualificationProfile())
+		r := sharedProductManifest(sharedProductTestProfile())
 		r.Maps[name] = m
 		if err := n.admitSharedResources(r); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("product admission with %s: %v, want a refusal naming it", name, err)
 		}
-		if _, err := validateSharedOpaqueOwnerResources(sharedCandidateQualificationProfile(), r); err == nil || !strings.Contains(err.Error(), "diagnostic-twin map "+name) {
+		if _, err := validateSharedOpaqueOwnerResources(sharedProductTestProfile(), r); err == nil || !strings.Contains(err.Error(), "diagnostic-twin map "+name) {
 			t.Errorf("owner validator with %s: %v, want the named refusal first", name, err)
 		}
 	}
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	host := &sharedFakeNativeHost{manifest: twin}
-	qual := host.qualification(nil)
-	qual.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
+	seams := host.seams(nil)
+	seams.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 		return newSharedFakePublisher(), nil // admission is under test, not the borrow
 	}
-	q, err := StartNode(WithSharedNodeQualification(t.Context(), qual), sharedQualifiedConfig())
-	if err != nil {
-		t.Fatalf("qualified path refused the twin: %v", err)
-	}
-	if err := q.StopNode(t.Context()); err != nil {
-		t.Fatal(err)
+	// Every start path refuses the twin.
+	if q, err := startSharedTestNode(withSharedTestStart(t.Context(), seams), sharedTestConfig()); err == nil || !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "diagnostic-twin map") {
+		if q != nil {
+			_ = q.StopNode(t.Context())
+		}
+		t.Fatalf("live start with the twin: %v, want the named refusal", err)
 	}
 }

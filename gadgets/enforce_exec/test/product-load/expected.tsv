@@ -39,7 +39,7 @@ kernel	evidence	restart_child_visible	128
 kernel	evidence	restart_child_killed	128
 kernel	evidence	restart_no_leftover	128
 kernel	evidence	restart_exit_ready	128
-kernel	evidence	neg_qualification_seam_refused	128
+kernel	evidence	neg_unhosted_start_refused	128
 kernel	ftrace	TestSharedProductNodeFtraceNegativeAttached	128
 kernel	ftrace-evidence	ftrace_notready	128
 kernel	ftrace-evidence	ftrace_restore_126	128

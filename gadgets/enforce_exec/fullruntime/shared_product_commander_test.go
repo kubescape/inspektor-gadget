@@ -53,14 +53,14 @@ type sharedCommanderFixture struct {
 
 func newSharedCommanderFixture(t *testing.T) *sharedCommanderFixture {
 	t.Helper()
-	return newSharedCommanderFixtureFor(t, sharedCandidateQualificationProfile())
+	return newSharedCommanderFixtureFor(t, sharedProductTestProfile())
 }
 
-// sharedFloorProfile is the qualification profile at the admission floor,
+// sharedFloorProfile is the product test profile at the admission floor,
 // Bindings + 1 policy objects (the product default is 2 x Bindings): the
 // starvation and exhaustion cases are pinned there.
 func sharedFloorProfile() SharedProfile {
-	p := sharedCandidateQualificationProfile()
+	p := sharedProductTestProfile()
 	p.PolicySlots = [4]uint64{p.Bindings + 1, 0, 0, 0}
 	return p
 }
@@ -559,7 +559,7 @@ func TestProductCommanderStageExhaustion(t *testing.T) {
 	init := SharedInitIdentity{TGID: 1, StartTicks: 1, MountNS: 1}
 	floor := sharedFloorProfile()
 	objects := uint32(floor.PolicySlots[0])
-	if p := sharedCandidateQualificationProfile(); p.PolicySlots != sharedProductPolicySlots || p.PolicySlots[0] != 2*p.Bindings || uint64(objects) != p.Bindings+1 {
+	if p := sharedProductTestProfile(); p.PolicySlots != sharedProductPolicySlots || p.PolicySlots[0] != 2*p.Bindings || uint64(objects) != p.Bindings+1 {
 		t.Fatalf("default profile %v / %d bindings is not 2 x Bindings, or the floor %d is not Bindings+1", p.PolicySlots, p.Bindings, objects)
 	}
 	newFixture := func(t *testing.T, publish uint32) (*sharedCommanderFixture, *sharedHonestKernel) {
@@ -1167,7 +1167,7 @@ func TestProductCommanderNotStarvedAtDefault(t *testing.T) {
 	policy, _ := sharedCompiledTestPolicy(t)
 	init := SharedInitIdentity{TGID: 1, StartTicks: 1, MountNS: 1}
 	f := newSharedCommanderFixture(t)
-	if p := sharedCandidateQualificationProfile(); p.PolicySlots[0] != 2*p.Bindings {
+	if p := sharedProductTestProfile(); p.PolicySlots[0] != 2*p.Bindings {
 		t.Fatalf("default profile %v / %d bindings is not 2 x Bindings", p.PolicySlots, p.Bindings)
 	}
 	k := installSharedHonestKernel(f)

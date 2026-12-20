@@ -20,9 +20,15 @@ import (
 )
 
 // sharedProductFakeManifest is a non-recovery product-publisher object of
-// the qualification profile (its exact product geometry and commands).
+// the product test profile (its exact product geometry and commands).
 func sharedProductFakeManifest() *operators.NativeResources {
-	return sharedProductManifest(sharedCandidateQualificationProfile())
+	return sharedProductExactManifest()
+}
+
+// sharedProductBaseManifest is the product object's commands and geometry
+// without the exact product name sets (sharedProductExactManifest adds them).
+func sharedProductBaseManifest() *operators.NativeResources {
+	return sharedProductManifest(sharedProductTestProfile())
 }
 
 // TestSharedLiveProductSelection (G1): only an object carrying all 8 product
@@ -99,7 +105,7 @@ func TestSharedBorrowProductPublisherMissingHandles(t *testing.T) {
 // returns a working publisher; a control that fails after its thread
 // started is closed.
 func TestSharedBuildProductPublisher(t *testing.T) {
-	p := sharedCandidateQualificationProfile()
+	p := sharedProductTestProfile()
 	n, err := NewNodeEnforcer(SharedNodeConfig{Profile: p, ABI3Development: true, Image: "local/shared-candidate:abi3-development"})
 	if err != nil {
 		t.Fatal(err)
@@ -205,10 +211,10 @@ func (p *sharedClosingPublisher) count() int {
 func TestSharedNodeProductPublisherLifecycle(t *testing.T) {
 	start := func(t *testing.T, host *sharedFakeNativeHost, factory func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error)) (*NodeEnforcer, error) {
 		t.Helper()
-		sharedEnableQualification(t)
-		q := host.qualification(nil)
+		sharedEnableTestStart(t)
+		q := host.seams(nil)
 		q.newProductPublisher = factory
-		return StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+		return startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 	}
 	t.Run("selected and closed once", func(t *testing.T) {
 		pub := &sharedClosingPublisher{sharedFakePublisher: newSharedFakePublisher()}
@@ -339,19 +345,18 @@ func (p *sharedOrderedPublisher) Close() error {
 	return nil
 }
 
-// TestSharedNodePublisherSelectionPaths (chain12 regression): a qualified
-// node with a Publisher override and a product object uses the override and
-// never builds the product publisher; a non-product object builds none; a
-// product factory failing with a typed nil fails startup without a panic;
+// TestSharedNodePublisherSelectionPaths (chain12 regression): a node with
+// a Publisher override and a product object uses the override and never
+// builds the product publisher; a product factory failing with a typed nil fails startup without a panic;
 // a recovery object is refused by name.
 func TestSharedNodePublisherSelectionPaths(t *testing.T) {
 	start := func(t *testing.T, manifest *operators.NativeResources, override func(operators.GadgetContext) (SharedRoutePublisher, error), product func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error)) (*NodeEnforcer, *sharedFakeNativeHost, error) {
 		t.Helper()
-		sharedEnableQualification(t)
+		sharedEnableTestStart(t)
 		host := &sharedFakeNativeHost{manifest: manifest}
-		q := host.qualification(override)
+		q := host.seams(override)
 		q.newProductPublisher = product
-		n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+		n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 		return n, host, err
 	}
 	productCalls := 0
@@ -367,18 +372,6 @@ func TestSharedNodePublisherSelectionPaths(t *testing.T) {
 		}
 		if got, _ := n.livePublisher(false); got != override || productCalls != 0 {
 			t.Fatalf("publisher %T, product factory calls %d", got, productCalls)
-		}
-		if err := n.StopNode(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-	})
-	t.Run("non-product object builds no publisher", func(t *testing.T) {
-		n, _, err := start(t, sharedCandidateFakeManifest(), nil, product)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := n.livePublisher(false); !errors.Is(err, ErrSharedNativeUnavailable) || productCalls != 0 {
-			t.Fatalf("publisher %v, product factory calls %d", err, productCalls)
 		}
 		if err := n.StopNode(t.Context()); err != nil {
 			t.Fatal(err)
@@ -420,14 +413,14 @@ func TestSharedNodePublisherSelectionPaths(t *testing.T) {
 func TestSharedRefusedAdoptionsFreeSlots(t *testing.T) {
 	cmd := &sharedFakeCommander{verifyCode: sharedProductRefused, routeState: SharedRouteState{Scope: 5, Generation: 1, Serial: 1, Incarnation: 1, Class: 2, Phase: 2}, routeAdopting: true}
 	threads := &sharedFakeThreads{gone: true} // the refused containers' cgroups are gone: released at once
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	host := &sharedFakeNativeHost{manifest: sharedProductFakeManifest()}
-	q := host.qualification(nil)
+	q := host.seams(nil)
 	q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 		p, _ := newTestProductPublisher(cmd, threads)
 		return &sharedLiveProductPublisher{productRoutePublisher: p, closeControl: func() error { return nil }}, nil
 	}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,13 +494,13 @@ func TestSharedBorrowNeverReturnsTypedNil(t *testing.T) {
 		t.Fatal("sharedNilPublisher misclassifies")
 	}
 	_, host, err := func() (*NodeEnforcer, *sharedFakeNativeHost, error) {
-		sharedEnableQualification(t)
+		sharedEnableTestStart(t)
 		host := &sharedFakeNativeHost{manifest: sharedProductFakeManifest()}
-		q := host.qualification(nil)
+		q := host.seams(nil)
 		q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 			return typed, nil // a typed nil WITHOUT an error
 		}
-		n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+		n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 		return n, host, err
 	}()
 	if err == nil || !strings.Contains(err.Error(), "route publisher unavailable") || host.stops != 1 {
@@ -520,13 +513,13 @@ func TestSharedBorrowNeverReturnsTypedNil(t *testing.T) {
 // startup passes its own validation; and a product object without them is
 // refused at pre-load admission.
 func TestSharedAdmittedManifestKeepsTailCalls(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	host := &sharedFakeNativeHost{manifest: sharedProductFakeManifest()}
-	q := host.qualification(nil)
+	q := host.seams(nil)
 	q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 		return newSharedFakePublisher(), nil
 	}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,9 +543,9 @@ func TestSharedAdmittedManifestKeepsTailCalls(t *testing.T) {
 	missing := sharedProductFakeManifest()
 	missing.TailCalls = nil
 	host2 := &sharedFakeNativeHost{manifest: missing}
-	q2 := host2.qualification(nil)
+	q2 := host2.seams(nil)
 	q2.newProductPublisher = q.newProductPublisher
-	if n2, err := StartNode(WithSharedNodeQualification(t.Context(), q2), sharedQualifiedConfig()); err == nil || !strings.Contains(err.Error(), "not installed") {
+	if n2, err := startSharedTestNode(withSharedTestStart(t.Context(), q2), sharedTestConfig()); err == nil || !strings.Contains(err.Error(), "not installed") {
 		if n2 != nil {
 			_ = n2.StopNode(t.Context())
 		}
@@ -564,15 +557,15 @@ func TestSharedAdmittedManifestKeepsTailCalls(t *testing.T) {
 // whose exec-capsule store is not per-task storage (the build's one-entry
 // array) is refused at pre-load admission; it would degrade every exec.
 func TestSharedProductCapsuleStoreAdmission(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	small := sharedProductFakeManifest()
 	small.Maps["se_exec_capsules"] = operators.NativeMapResource{Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 104, MaxEntries: 1}
 	host := &sharedFakeNativeHost{manifest: small}
-	q := host.qualification(nil)
+	q := host.seams(nil)
 	q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 		return newSharedFakePublisher(), nil
 	}
-	if n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig()); err == nil || !strings.Contains(err.Error(), "se_exec_capsules") {
+	if n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig()); err == nil || !strings.Contains(err.Error(), "se_exec_capsules") {
 		if n != nil {
 			_ = n.StopNode(t.Context())
 		}
@@ -585,15 +578,15 @@ func TestSharedProductCapsuleStoreAdmission(t *testing.T) {
 // is refused at pre-load admission; its burst capacity would rest on the
 // test-only non-sync branch of ConcurrentBirthCapacity.
 func TestSharedProductWorkSyncAdmission(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	nosync := sharedProductFakeManifest()
 	delete(nosync.Maps, WorkSyncWitnessMap)
 	host := &sharedFakeNativeHost{manifest: nosync}
-	q := host.qualification(nil)
+	q := host.seams(nil)
 	q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 		return newSharedFakePublisher(), nil
 	}
-	if n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig()); err == nil || !strings.Contains(err.Error(), WorkSyncWitnessMap) {
+	if n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig()); err == nil || !strings.Contains(err.Error(), WorkSyncWitnessMap) {
 		if n != nil {
 			_ = n.StopNode(t.Context())
 		}
@@ -609,17 +602,17 @@ func TestSharedProductWorkSyncAdmission(t *testing.T) {
 // refused at pre-load admission, before anything is loaded or attached and
 // before the product control is built.
 func TestSharedProductTestGateAdmission(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	gated := sharedProductFakeManifest()
 	gated.Maps[sharedProductTestGateMaps[0]] = operators.NativeMapResource{Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 4, MaxEntries: 1}
 	host := &sharedFakeNativeHost{manifest: gated}
-	q := host.qualification(nil)
+	q := host.seams(nil)
 	built := false
 	q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 		built = true
 		return newSharedFakePublisher(), nil
 	}
-	if n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig()); err == nil || !strings.Contains(err.Error(), "test gate "+sharedProductTestGateMaps[0]) {
+	if n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig()); err == nil || !strings.Contains(err.Error(), sharedProductTestGateMaps[0]) {
 		if n != nil {
 			_ = n.StopNode(t.Context())
 		}

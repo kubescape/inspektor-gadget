@@ -45,9 +45,7 @@
 # (the final free and the exec-capsule death retire real_owner_capsule_free)
 # are attached first and detached last.
 #
-# Programs that only diagnostic twins contain (live bootstrap) are disabled
-# by opaque_real_owner_child_candidate.programs.diagnostic.yaml, so that
-# every entry here is a program of the product object.
+# Every entry here is a program of the product object.
 programs:
   # Tail-call targets: installed in PROG_ARRAYs, never attached.
   opaque_real_owner_policy_audit:

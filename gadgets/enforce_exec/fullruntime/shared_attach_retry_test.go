@@ -24,7 +24,7 @@ import (
 // any other value. StartNode's own retry is bounded, and StartNode refuses an
 // unbounded one before running anything.
 func TestSharedNodeAttachFailFastInStart(t *testing.T) {
-	n, err := NewNodeEnforcer(sharedQualifiedConfig())
+	n, err := NewNodeEnforcer(sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestSharedNodeAttachFailFastInStart(t *testing.T) {
 		t.Fatalf("fail-fast shared node attach refused: %v", err)
 	}
 
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	for name, r := range map[string]nativeattach.Retry{
 		"default unbounded": nativeattach.DefaultRetry,
 		"no attempt bound":  {Initial: time.Millisecond, Max: time.Millisecond, Budget: time.Second},
@@ -74,7 +74,7 @@ func TestSharedNodeAttachFailFastInStart(t *testing.T) {
 			runs++
 			return nil, nil, errors.New("unexpected run")
 		}
-		_, err := StartNode(WithSharedNodeQualification(t.Context(), SharedNodeQualification{Run: run, attachRetry: &r}), sharedQualifiedConfig())
+		_, err := startSharedTestNode(withSharedTestStart(t.Context(), sharedNodeSeams{Run: run, attachRetry: &r}), sharedTestConfig())
 		if err == nil || !strings.Contains(err.Error(), "bounded native attach retry") || runs != 0 {
 			t.Fatalf("%s: StartNode %v runs %d, want the bounded-retry refusal before any run", name, err, runs)
 		}
@@ -87,7 +87,7 @@ func TestSharedNodeAttachFailFastInStart(t *testing.T) {
 // once started; an exhausted retry ends StartNode (it never hangs), fails
 // closed (no node, every attempt torn down) and is NotReady.
 func TestSharedNodeAttachStateThroughStartNode(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	// The kernel probe of the optional settle program is not under test.
 	sharedStubFsmountSettle(t, nil)
 	refusal := func() error { return &nativeattach.ErrAttachCapacity{Target: "bpf_lsm_task_alloc", Err: unix.E2BIG} }
@@ -98,7 +98,7 @@ func TestSharedNodeAttachStateThroughStartNode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
 			var states []error
-			config := sharedQualifiedConfig()
+			config := sharedTestConfig()
 			config.AttachState = func(err error) { mu.Lock(); states = append(states, err); mu.Unlock() }
 			attempts, stops, live := 0, 0, 0
 			run := func(ctx context.Context, opt gadgetcontext.Option) (func(context.Context) error, <-chan error, error) {
@@ -123,7 +123,7 @@ func TestSharedNodeAttachStateThroughStartNode(t *testing.T) {
 			small := &nativeattach.Retry{Initial: time.Millisecond, Max: 2 * time.Millisecond, MaxAttempts: 3, Budget: time.Minute}
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			n, err := StartNode(WithSharedNodeQualification(ctx, SharedNodeQualification{Run: run, attachRetry: small}), config)
+			n, err := startSharedTestNode(withSharedTestStart(ctx, sharedNodeSeams{Run: run, attachRetry: small}), config)
 			if n != nil {
 				t.Fatal("node returned")
 			}
@@ -152,7 +152,7 @@ func TestSharedNodeAttachStateThroughStartNode(t *testing.T) {
 // A failed teardown of a refused attempt ends StartNode: no further attempt
 // may run beside something possibly still attached.
 func TestSharedNodeAttachRetryStopsOnTeardownFailure(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	// The kernel probe of the optional settle program is not under test.
 	sharedStubFsmountSettle(t, nil)
 	runs := 0
@@ -164,9 +164,9 @@ func TestSharedNodeAttachRetryStopsOnTeardownFailure(t *testing.T) {
 	}
 	small := &nativeattach.Retry{Initial: time.Millisecond, Max: time.Millisecond, MaxAttempts: 5, Budget: time.Second}
 	var states []error
-	config := sharedQualifiedConfig()
+	config := sharedTestConfig()
 	config.AttachState = func(err error) { states = append(states, err) }
-	_, err := StartNode(WithSharedNodeQualification(t.Context(), SharedNodeQualification{Run: run, attachRetry: small}), config)
+	_, err := startSharedTestNode(withSharedTestStart(t.Context(), sharedNodeSeams{Run: run, attachRetry: small}), config)
 	var capErr *nativeattach.ErrAttachCapacity
 	if runs != 1 || !errors.Is(err, teardown) || !errors.Is(err, ErrSharedNodeNotReady) || !errors.As(err, &capErr) {
 		t.Fatalf("runs %d err %v, want one run and the typed refusal joined with the teardown failure", runs, err)
@@ -191,7 +191,7 @@ func sharedStubFsmountSettle(t *testing.T, err error) {
 // start. A probe that already refused the program omits it from the first
 // attempt.
 func TestSharedNodeStartRetriesWithoutFsmountSettle(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	settleErr := errors.New("program " + sharedFsmountSettleProgram + ": load program: invalid argument")
 	for _, tc := range []struct {
 		name    string
@@ -206,7 +206,7 @@ func TestSharedNodeStartRetriesWithoutFsmountSettle(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sharedStubFsmountSettle(t, tc.probe)
-			config := sharedQualifiedConfig()
+			config := sharedTestConfig()
 			var omitted []bool
 			run := func(ctx context.Context, opt gadgetcontext.Option) (func(context.Context) error, <-chan error, error) {
 				gc := gadgetcontext.New(ctx, config.Image, opt)
@@ -222,7 +222,7 @@ func TestSharedNodeStartRetriesWithoutFsmountSettle(t *testing.T) {
 				return stop, done, nil
 			}
 			small := &nativeattach.Retry{Initial: time.Millisecond, Max: time.Millisecond, MaxAttempts: 3, Budget: time.Minute}
-			_, err := StartNode(WithSharedNodeQualification(t.Context(), SharedNodeQualification{Run: run, attachRetry: small}), config)
+			_, err := startSharedTestNode(withSharedTestStart(t.Context(), sharedNodeSeams{Run: run, attachRetry: small}), config)
 			if err == nil {
 				t.Fatal("StartNode started a gadget that ended")
 			}
@@ -241,12 +241,12 @@ func TestSharedNodeStartRetriesWithoutFsmountSettle(t *testing.T) {
 // StartNode probes the optional settle program once and gives that result to
 // every attempt: three refused attempts, one probe.
 func TestSharedNodeStartProbesSettleOncePerStart(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	probes := 0
 	old := sharedFsmountSettleAvailable
 	sharedFsmountSettleAvailable = func() error { probes++; return nil }
 	t.Cleanup(func() { sharedFsmountSettleAvailable = old })
-	config := sharedQualifiedConfig()
+	config := sharedTestConfig()
 	attempts := 0
 	run := func(ctx context.Context, opt gadgetcontext.Option) (func(context.Context) error, <-chan error, error) {
 		_ = gadgetcontext.New(ctx, config.Image, opt)
@@ -255,7 +255,7 @@ func TestSharedNodeStartProbesSettleOncePerStart(t *testing.T) {
 			&nativeattach.ErrAttachCapacity{Target: "bpf_lsm_task_alloc", Err: unix.E2BIG}
 	}
 	small := &nativeattach.Retry{Initial: time.Millisecond, Max: time.Millisecond, MaxAttempts: 3, Budget: time.Minute}
-	if _, err := StartNode(WithSharedNodeQualification(t.Context(), SharedNodeQualification{Run: run, attachRetry: small}), config); err == nil {
+	if _, err := startSharedTestNode(withSharedTestStart(t.Context(), sharedNodeSeams{Run: run, attachRetry: small}), config); err == nil {
 		t.Fatal("StartNode started after three refusals")
 	}
 	if attempts != 3 || probes != 1 {

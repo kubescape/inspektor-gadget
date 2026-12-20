@@ -1,7 +1,7 @@
 // Copyright 2026 The Inspektor Gadget authors
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build enforce_exec_shared_qualification && enforce_exec_product_layout
+//go:build enforce_exec_product_layout
 
 package fullruntime
 
@@ -108,7 +108,7 @@ func buildSharedProductLayout(t *testing.T, dir string, objects map[string]strin
 		if want := sharedProductObjects[arch]["g19pkg"+profile]; digest != want {
 			t.Fatalf("%s: sha256 %s is not the %s product object of profile %s (%s)", path, digest, arch, profile, want)
 		}
-		ref, err := buildSharedCandidateImageRef(t.Context(), store, elf, KernelMatrixEntry{Profile: p}, sharedProductLayoutRef(profile), arch)
+		ref, err := buildSharedLayoutImage(t.Context(), store, elf, p, sharedProductLayoutRef(profile), arch)
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
@@ -131,7 +131,7 @@ func buildSharedProductLayout(t *testing.T, dir string, objects map[string]strin
 		}
 		p, _, _ := sharedProductProfileNamed("128")
 		name := strings.TrimSuffix(filepath.Base(path), ".bpf.o")
-		ref, err := buildSharedCandidateImageRef(t.Context(), store, elf, KernelMatrixEntry{Profile: p}, "local/shared-product-neg:"+name, arch)
+		ref, err := buildSharedLayoutImage(t.Context(), store, elf, p, "local/shared-product-neg:"+name, arch)
 		if err != nil {
 			t.Fatalf("negative %s: %v", path, err)
 		}

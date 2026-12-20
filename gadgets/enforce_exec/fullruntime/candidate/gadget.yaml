@@ -1,7 +1,4 @@
-# Shared-node candidate image metadata (G019 M2). The image builder
-# (BuildSharedCandidateImage) is qualification-tag only. A qualification
-# binary (enforce_exec_shared_qualification tag, WithSharedNodeQualification)
-# admits it and that node never reports Ready. A product binary
+# Shared-node image metadata (G019 M2). A product binary
 # (WithSharedNodeHost) admits the product image built from this metadata on
 # every kernel the product kernel gate admits (SharedProductKernel), with no
 # attach_to override and a product object sha256 of this release; see
@@ -11,7 +8,7 @@
 # gadget.yaml is this file merged with
 # ../bpf/opaque_real_owner_child_candidate.programs.yaml (the trampoline attach
 # declaration). The product object has no TC program, so nothing here
-# disables one; the merged metadata leaves exactly the qualified loader's
+# disables one; the merged metadata leaves exactly the live loader's
 # steady state enabled: the pinned 16 trampoline links (task_free 2, the 7
 # root barrier programs, the 2 executable-mapping gate programs and the
 # proc_ns_file fexit of the K3 setns target), the optional
@@ -21,17 +18,13 @@
 # opaque_real_reap (the product reaper's TEST_RUN; it has no entry here, it
 # is never attached and must never be disabled). The protocol command
 # se_command is disabled (TestSharedCandidateMergedMetadata*).
-#
-# Diagnostic twins (recovery, live bootstrap: the M3 object) merge in
-# addition gadget.diagnostic.yaml and
-# ../bpf/opaque_real_owner_child_candidate.programs.diagnostic.yaml.
 name: enforce-exec-shared-candidate
 description: shared-node exec enforcement candidate (qualification only)
 annotations:
   enforce-exec-owner-abi: "3"
   enforce-exec-owner-development: "true"
   enforce-exec-shared-profile: "1"
-  # Geometry of sharedCandidateQualificationProfile: the product objects'
+  # Geometry of sharedProductTestProfile: the product objects'
   # q(128,32) build, 2 bindings x 128 TASK / 32 WORK = 256 TASK / 64 WORK
   # node-wide (checked against the loaded map sizes at admission). 32 WORK
   # per binding: burst capacity (W-1)/2 = 15 >= the 8 zero-gated streams

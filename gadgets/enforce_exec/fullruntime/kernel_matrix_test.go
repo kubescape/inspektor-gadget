@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cilium/ebpf/btf"
+	"golang.org/x/sys/unix"
 )
 
 // TestMain makes the node-level unit tests host-independent: the overlay
@@ -18,10 +19,13 @@ import (
 // attached tests on a live kernel, where every loaded object's classifier
 // must get that kernel's own layout (a faked OVL_FILE layout on a realfile
 // kernel dereferences the realfile as an ovl_file: every image fact
-// READ_FAULT/UNKNOWN). Live: IG_SHARED_OVL_BTF=1, IG_SHARED_OVL_AUTOLOAD=1,
-// the product attached tests (IG_SHARED_PRODUCT_LAYOUT) or
-// IG_SHARED_LIVE_KERNEL=1 (the qualification attached tests).
+// READ_FAULT/UNKNOWN). Live: the product attached tests
+// (IG_SHARED_PRODUCT_LAYOUT) and the product_load_vm build (sharedVMLive).
 func TestMain(m *testing.M) {
+	// Contract binaries that a mutation test expects to abort inherit this:
+	// no core file lands where core_pattern points (vimto: the working
+	// directory, here the package directory).
+	_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
 	if !sharedLiveKernelTest() {
 		overlayLayoutReader = func() (uint32, error) { return sharedImageOverlayLayoutOvlFile, nil }
 		overlayModuleLoader = func() error { return nil }
@@ -30,11 +34,14 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// sharedVMLive is set by the product_load_vm build (overlay_vm_test.go),
+// whose tests run on a real kernel in a VM.
+var sharedVMLive bool
+
 // sharedLiveKernelTest reports whether this test binary runs attached tests
 // on a live kernel (TestMain).
 func sharedLiveKernelTest() bool {
-	return os.Getenv("IG_SHARED_OVL_BTF") == "1" || os.Getenv("IG_SHARED_OVL_AUTOLOAD") == "1" ||
-		os.Getenv("IG_SHARED_PRODUCT_LAYOUT") != "" || os.Getenv("IG_SHARED_LIVE_KERNEL") == "1"
+	return sharedVMLive || os.Getenv("IG_SHARED_PRODUCT_LAYOUT") != ""
 }
 
 // TestSharedImageOverlayLayoutValues: the shape derivation gives each
@@ -158,11 +165,13 @@ func TestSharedImageOverlayLayoutShape(t *testing.T) {
 // triggers one autoload then a re-read; a failed autoload or a non-ENOENT
 // error does not; failures are recorded as the node's unavailable reason.
 func TestResolveSharedImageOverlayLayoutAutoload(t *testing.T) {
-	oldRead, oldLoad := overlayLayoutReader, overlayModuleLoader
+	oldRead, oldLoad, oldBacking := overlayLayoutReader, overlayModuleLoader, fmodeBackingReader
 	t.Cleanup(func() {
-		overlayLayoutReader, overlayModuleLoader = oldRead, oldLoad
+		overlayLayoutReader, overlayModuleLoader, fmodeBackingReader = oldRead, oldLoad, oldBacking
 		sharedOverlayLayoutFailure.Store(nil)
 	})
+	// Faked also in the product_load_vm build, whose TestMain keeps the live probe.
+	fmodeBackingReader = func(uint32) (uint32, error) { return sharedFmodeBacking24, nil }
 	loaded, loads := false, 0
 	overlayLayoutReader = func() (uint32, error) {
 		if !loaded {
@@ -205,8 +214,8 @@ func TestResolveSharedImageOverlayLayoutAutoload(t *testing.T) {
 // Ready reports it (FromImage refused), and the image build refuses.
 func TestSharedLiveHealthOverlayUnavailable(t *testing.T) {
 	boom := fmt.Errorf("overlay layout unavailable: boom")
-	if e := (sharedLiveHealth{image: healthyImage{}}).check(); e != nil {
-		t.Fatalf("startup health %v", e)
+	if notReady, degraded := (sharedLiveHealth{image: healthyImage{}}).checks(); len(notReady)+len(degraded) != 0 {
+		t.Fatalf("startup health %v %v", notReady, degraded)
 	}
 	n := &NodeEnforcer{host: &sharedHostState{}}
 	if e := n.overlayDegraded(); e != nil {

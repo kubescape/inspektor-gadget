@@ -53,14 +53,14 @@ func TestSharedFactStatsCells(t *testing.T) {
 // a backwards or unreadable witness is a sticky fault of Ready and StopNode;
 // a malformed witness refuses startup; an object without it has none.
 func TestSharedFactNodeHealth(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	start := func(t *testing.T, manifest *operators.NativeResources) (*NodeEnforcer, *sharedFakeNativeHost, error) {
 		host := &sharedFakeNativeHost{manifest: manifest}
-		q := host.qualification(nil)
+		q := host.seams(nil)
 		q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 			return newSharedFakePublisher(), nil
 		}
-		n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+		n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 		return n, host, err
 	}
 
@@ -81,7 +81,7 @@ func TestSharedFactNodeHealth(t *testing.T) {
 			t.Fatalf("FactHealth %+v, %v", got, err)
 		}
 		// Policy-UNKNOWN counts are reported, never a node fault.
-		if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || strings.Contains(err.Error(), "fact witness") {
+		if err := sharedReadyAll(n, host.gc); err != nil {
 			t.Fatalf("Ready with unknown facts: %v", err)
 		}
 		host.setFacts(func(c *[FactStats]uint64, _ *error) { c[FactPasses] = 3 })
@@ -117,17 +117,6 @@ func TestSharedFactNodeHealth(t *testing.T) {
 		n, _, err := start(t, m)
 		if n != nil || err == nil || !strings.Contains(err.Error(), FactStatsMap) {
 			t.Fatalf("malformed fact witness: node=%v err=%v", n, err)
-		}
-	})
-
-	t.Run("object without facts", func(t *testing.T) {
-		n, _, err := start(t, sharedCandidateFakeManifest())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = n.StopNode(t.Context()) }()
-		if _, err := n.FactHealth(); !errors.Is(err, ErrSharedNativeUnavailable) {
-			t.Fatalf("FactHealth without the facts: %v", err)
 		}
 	})
 }

@@ -46,7 +46,7 @@ func TestSharedRootBarrierPrograms(t *testing.T) {
 // only the order up to the canary is exercised.
 func sharedRootBarrierStart(t *testing.T, programs []string, verifyErr error) ([]string, map[string]*operators.NativeAttachment, error) {
 	t.Helper()
-	n, err := NewNodeEnforcer(sharedQualifiedConfig())
+	n, err := NewNodeEnforcer(sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

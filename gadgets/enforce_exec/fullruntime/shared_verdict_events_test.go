@@ -124,15 +124,15 @@ func (f *sharedFakeVerdict) set(update func(*sharedFakeVerdict)) {
 // (never NotReady) for FailClosedRateDegradedWindow; unreadable counters are
 // Degraded too, never a teardown fault; an object without the map has none.
 func TestSharedVerdictNodeHealth(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	start := func(t *testing.T, manifest *operators.NativeResources, fake *sharedFakeVerdict) (*NodeEnforcer, *sharedFakeNativeHost, error) {
 		host := &sharedFakeNativeHost{manifest: manifest}
-		q := host.qualification(nil)
+		q := host.seams(nil)
 		q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 			return newSharedFakePublisher(), nil
 		}
 		q.verdictCounters, q.verdictClock = fake.borrow, fake.clock
-		n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+		n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 		return n, host, err
 	}
 	withCounters := func() *operators.NativeResources {
@@ -142,11 +142,10 @@ func TestSharedVerdictNodeHealth(t *testing.T) {
 	}
 	lossLabel := func(t *testing.T, n *NodeEnforcer, host *sharedFakeNativeHost) bool {
 		t.Helper()
-		err := n.Ready(host.gc)
-		if !errors.Is(err, ErrSharedNativeUnavailable) || strings.Contains(err.Error(), "NotReady") || errors.Is(err, ErrSharedFailClosedNotReady) {
+		if err := n.Ready(host.gc); err != nil {
 			t.Fatalf("Ready: %v", err)
 		}
-		return errors.Is(err, ErrSharedVerdictEventLoss)
+		return errors.Is(n.Degraded(host.gc), ErrSharedVerdictEventLoss)
 	}
 
 	t.Run("loss is Degraded only", func(t *testing.T) {
@@ -216,12 +215,12 @@ func TestSharedVerdictNodeHealth(t *testing.T) {
 	t.Run("refused startup releases the clone", func(t *testing.T) {
 		fake := &sharedFakeVerdict{}
 		host := &sharedFakeNativeHost{manifest: withCounters()}
-		q := host.qualification(nil)
+		q := host.seams(nil)
 		q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 			return nil, errors.New("no publisher")
 		}
 		q.verdictCounters = fake.borrow
-		if _, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig()); err == nil {
+		if _, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig()); err == nil {
 			t.Fatal("started without a publisher")
 		}
 		if fake.releases != 1 {
@@ -233,7 +232,7 @@ func TestSharedVerdictNodeHealth(t *testing.T) {
 		m := sharedProductFakeManifest()
 		delete(m.Maps, SharedVerdictCountersMap)
 		n, _, err := start(t, m, &sharedFakeVerdict{})
-		if n != nil || err == nil || !strings.Contains(err.Error(), "lacks the verdict counters map") {
+		if n != nil || err == nil || !strings.Contains(err.Error(), SharedVerdictCountersMap) {
 			t.Fatalf("product object without the emitter: node=%v err=%v", n, err)
 		}
 	})
@@ -244,7 +243,7 @@ func TestSharedVerdictNodeHealth(t *testing.T) {
 	// are TestSharedVerdictCountersShape's landed=false cases.
 
 	t.Run("no live node", func(t *testing.T) {
-		n, err := NewNodeEnforcer(sharedQualifiedConfig())
+		n, err := NewNodeEnforcer(sharedTestConfig())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,9 +265,9 @@ func TestSharedVerdictRingGeometry(t *testing.T) {
 			t.Fatalf("%d bindings: default ring %d, want %d", bindings, got, want)
 		}
 	}
-	base := sharedCandidateQualificationProfile()
+	base := sharedProductTestProfile()
 	if _, err := base.Validate(); err != nil || base.verdictRing() != 1<<20 {
-		t.Fatalf("qualification profile ring %d: %v", base.verdictRing(), err)
+		t.Fatalf("product test profile ring %d: %v", base.verdictRing(), err)
 	}
 	if got := sharedGeometryAnnotations(base)["annotations.enforce-exec-shared-verdict-ring"]; got != "1048576" {
 		t.Fatalf("verdict-ring annotation %q", got)

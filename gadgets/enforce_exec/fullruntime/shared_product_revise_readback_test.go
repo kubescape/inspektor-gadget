@@ -279,12 +279,12 @@ func TestProductCommanderRevisionPendingResolved(t *testing.T) {
 // binding terminal, as an unconfirmed first publication does: the next
 // Publish is refused (ErrSharedBindingWithdrawn) without a revise.
 func TestSharedUndecidableRevisionLatches(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	cmd := &sharedFakeCommander{routeState: SharedRouteState{Cgroup: 61, Scope: 7, Generation: 1, Class: 2, Phase: sharedRouteActive}}
 	p, _ := newTestProductPublisher(cmd, &sharedFakeThreads{})
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return p, nil })), sharedQualifiedConfig())
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return p, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

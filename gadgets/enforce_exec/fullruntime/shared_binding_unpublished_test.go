@@ -30,11 +30,11 @@ func (p *sharedRouteReadErrorPublisher) Route(slot uint32) (SharedRouteState, er
 // outcome frees its route slot, physical pins and scope entry immediately
 // without marking the cgroup withdrawn.
 func TestSharedRemoveUnpublishedFreesSlot(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	pub := newSharedFakePublisher()
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,12 +176,12 @@ func TestSharedRemoveUnpublishedFreesSlot(t *testing.T) {
 
 func TestSharedRemoveUnpublishedKeepsFaultedAndLatchedSlots(t *testing.T) {
 	t.Run("unconfirmed route read error", func(t *testing.T) {
-		sharedEnableQualification(t)
+		sharedEnableTestStart(t)
 		basePub := newSharedFakePublisher()
 		pub := &sharedRouteReadErrorPublisher{sharedFakePublisher: basePub}
-		host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-		n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-			func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+		host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+		n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+			func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +225,7 @@ func TestSharedRemoveUnpublishedKeepsFaultedAndLatchedSlots(t *testing.T) {
 	})
 
 	t.Run("publish unknown latches slot", func(t *testing.T) {
-		sharedEnableQualification(t)
+		sharedEnableTestStart(t)
 		cmd := &sharedFakeCommander{
 			publishErr: &ErrSharedPublishUnknown{
 				Slot:   0,
@@ -235,9 +235,9 @@ func TestSharedRemoveUnpublishedKeepsFaultedAndLatchedSlots(t *testing.T) {
 			},
 		}
 		p, _ := newTestProductPublisher(cmd, &sharedFakeThreads{})
-		host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-		n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-			func(operators.GadgetContext) (SharedRoutePublisher, error) { return p, nil })), sharedQualifiedConfig())
+		host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+		n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+			func(operators.GadgetContext) (SharedRoutePublisher, error) { return p, nil })), sharedTestConfig())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,11 +277,11 @@ func TestSharedRemoveUnpublishedKeepsFaultedAndLatchedSlots(t *testing.T) {
 	})
 
 	t.Run("pin close error retains scope until teardown", func(t *testing.T) {
-		sharedEnableQualification(t)
+		sharedEnableTestStart(t)
 		pub := newSharedFakePublisher()
-		host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-		n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-			func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+		host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+		n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+			func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -320,11 +320,11 @@ func TestSharedRemoveUnpublishedKeepsFaultedAndLatchedSlots(t *testing.T) {
 }
 
 func TestSharedBindCanceledAfterReserveFreesSlot(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	pub := newSharedFakePublisher()
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,11 +387,11 @@ func TestSharedBindCanceledAfterReserveFreesSlot(t *testing.T) {
 }
 
 func TestSharedBindCleanupPinCloseErrorReturnsNilSession(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	pub := newSharedFakePublisher()
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

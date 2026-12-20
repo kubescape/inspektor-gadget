@@ -310,10 +310,10 @@ for p in $PRODUCT_LOAD_PROFILES; do
 	s=$(stream restart-exit "$p")
 	check "$E" restart_exit_ready "exit child printed PRODUCT-CHILD READY, no REFUSED" -- bash -c 'grep -q "PRODUCT-CHILD READY" "$1" && ! grep -q "PRODUCT-CHILD REFUSED" "$1"' _ "$s"
 
-	# Step 4: the product StartNode refuses the qualification seam before
-	# any host run (the per-object refusals are unit tests).
+	# Step 4: StartNode without the product host refuses before any host
+	# run (the per-object refusals are unit tests).
 	gotest negatives "$p" TestSharedProductNodeNegativesAttached "${common[@]}" IG_SHARED_PRODUCT_NEG_IMAGES=
-	check "$E" neg_qualification_seam_refused "the qualification seam refused by the product StartNode" -- grep -q "product-neg-qualification: refused before any host run" "$(stream negatives "$p")"
+	check "$E" neg_unhosted_start_refused "StartNode without the product host refused" -- grep -q "product-neg-unhosted: refused before any host run" "$(stream negatives "$p")"
 	end "$E"
 	wait_no_progs 10 || echo "guest.sh: enforce programs still loaded after profile $p"
 done

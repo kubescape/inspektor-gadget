@@ -290,7 +290,7 @@ type sharedImageIndexFixture struct {
 func newSharedImageIndexFixture(t *testing.T, keys int) *sharedImageIndexFixture {
 	t.Helper()
 	f := newSharedCommanderFixture(t)
-	p := sharedCandidateQualificationProfile()
+	p := sharedProductTestProfile()
 	kernel := &sharedImageFakeKernel{keys: map[[2]uint64]SharedImageLayerKey{}, quota: uint32(p.PerBinding.Images)}
 	resolver := &sharedFakeImageResolver{keys: sharedTestImageKeys(keys), dev: 0x2a}
 	index, err := newProductImageIndex(f.cmd.control.run, kernel, resolver, p)

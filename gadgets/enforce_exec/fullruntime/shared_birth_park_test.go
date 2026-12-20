@@ -84,14 +84,14 @@ func TestSharedLiveBirthParkHealth(t *testing.T) {
 // refuses startup, and an object without it (not a product object) has
 // none.
 func TestSharedBirthParkNodeHealth(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	start := func(t *testing.T, manifest *operators.NativeResources) (*NodeEnforcer, *sharedFakeNativeHost, error) {
 		host := &sharedFakeNativeHost{manifest: manifest}
-		q := host.qualification(nil)
+		q := host.seams(nil)
 		q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 			return newSharedFakePublisher(), nil
 		}
-		n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+		n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 		return n, host, err
 	}
 
@@ -106,7 +106,7 @@ func TestSharedBirthParkNodeHealth(t *testing.T) {
 		if got, err := n.BirthParkHealth(); err != nil || got.Parked != 4 || got.Taken != 4 {
 			t.Fatalf("healthy BirthParkHealth %+v, %v", got, err)
 		}
-		if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || strings.Contains(err.Error(), "birth-park") {
+		if err := sharedReadyAll(n, host.gc); err != nil {
 			t.Fatalf("healthy Ready: %v", err)
 		}
 		host.setBirthPark(func(c *[BirthParkStats]uint64, _ *error) { c[BirthParkLatched] = 1 })
@@ -129,17 +129,6 @@ func TestSharedBirthParkNodeHealth(t *testing.T) {
 		n, _, err := start(t, m)
 		if n != nil || err == nil || !strings.Contains(err.Error(), BirthParkStatsMap) {
 			t.Fatalf("malformed birth-park witness: node=%v err=%v", n, err)
-		}
-	})
-
-	t.Run("not a product object", func(t *testing.T) {
-		n, _, err := start(t, sharedCandidateFakeManifest())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = n.StopNode(t.Context()) }()
-		if _, err := n.BirthParkHealth(); !errors.Is(err, ErrSharedNativeUnavailable) {
-			t.Fatalf("BirthParkHealth without the birth park: %v", err)
 		}
 	})
 }

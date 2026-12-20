@@ -62,7 +62,7 @@ const SharedVerdictPassUnknown = ^uint32(0)
 // SharedVerdictCountersMap or SharedEventABIAnnotation is admitted (one that
 // carries either must match); true once the BPF emitter lands, so both are
 // required. Admission (validateSharedVerdictCounters, admitSharedEventABI)
-// and BuildSharedCandidateImage read only this. Landed (G020): every
+// and the image metadata read only this. Landed (G020): every
 // product-publisher object carries se_verdict_emit, its ring
 // (SharedVerdictRingMap, pinned by sharedProductMapGeometry) and counters.
 // A constant: tests exercise the pre-landing rules through the *Landed

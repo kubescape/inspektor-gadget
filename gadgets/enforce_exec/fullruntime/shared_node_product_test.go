@@ -8,20 +8,10 @@ import (
 	"errors"
 	"os"
 	"reflect"
-	"strings"
 	"testing"
 
 	gadgetcontext "github.com/inspektor-gadget/inspektor-gadget/pkg/gadget-context"
 )
-
-// sharedProductBuild makes the test binary a product build (no
-// qualification tag in effect) for the test.
-func sharedProductBuild(t *testing.T) {
-	t.Helper()
-	old := sharedQualificationBuild
-	sharedQualificationBuild = false
-	t.Cleanup(func() { sharedQualificationBuild = old })
-}
 
 // countingProductHost is a SharedNodeHost whose Run counts and refuses, so
 // StartNode returns right after the host was reached.
@@ -40,12 +30,11 @@ func (h *countingProductHost) host() SharedNodeHost {
 // gate admits the host's Run is reached exactly once; on every refused
 // kernel it is never reached and the error is ErrSharedNativeUnavailable.
 func TestSharedProductStartNodeKernelGate(t *testing.T) {
-	sharedProductBuild(t)
 	kernels := productGateKernels()
 	for name, k := range kernels {
 		useProductKernel(t, k)
 		h := &countingProductHost{}
-		n, err := StartNode(WithSharedNodeHost(t.Context(), h.host()), sharedQualifiedConfig())
+		n, err := StartNode(WithSharedNodeHost(t.Context(), h.host()), sharedTestConfig())
 		if n != nil || !errors.Is(err, errCountingHostRefused) || h.runs != 1 {
 			t.Fatalf("%s: node=%v err=%v runs=%d, want the host reached once", name, n, err, h.runs)
 		}
@@ -64,32 +53,11 @@ func TestSharedProductStartNodeKernelGate(t *testing.T) {
 			mutate(&k)
 			useProductKernel(t, &k)
 			h := &countingProductHost{}
-			n, err := StartNode(WithSharedNodeHost(t.Context(), h.host()), sharedQualifiedConfig())
+			n, err := StartNode(WithSharedNodeHost(t.Context(), h.host()), sharedTestConfig())
 			if n != nil || !errors.Is(err, ErrSharedNativeUnavailable) || h.runs != 0 {
 				t.Errorf("%s, %s: node=%v err=%v runs=%d, want refusal before Run", kname, name, n, err, h.runs)
 			}
 		}
-	}
-}
-
-// TestSharedProductHostExclusiveWithQualification (plan 3.2): a
-// qualification build refuses the product host on any kernel; a
-// product build ignores the qualification seam.
-func TestSharedProductHostExclusiveWithQualification(t *testing.T) {
-	useProductKernel(t, arbitraryProductKernel())
-	old := sharedQualificationBuild
-	t.Cleanup(func() { sharedQualificationBuild = old })
-	sharedQualificationBuild = true
-	h := &countingProductHost{}
-	n, err := StartNode(WithSharedNodeHost(t.Context(), h.host()), sharedQualifiedConfig())
-	if n != nil || !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "qualification build") || h.runs != 0 {
-		t.Fatalf("qualification build with the product host: node=%v err=%v runs=%d", n, err, h.runs)
-	}
-	sharedQualificationBuild = false
-	q := &countingProductHost{}
-	ctx := WithSharedNodeQualification(WithSharedNodeHost(t.Context(), h.host()), SharedNodeQualification{Run: q.host().Run})
-	if _, err := StartNode(ctx, sharedQualifiedConfig()); !errors.Is(err, errCountingHostRefused) || q.runs != 0 || h.runs != 1 {
-		t.Fatalf("product build with both: err=%v qualification runs=%d product runs=%d", err, q.runs, h.runs)
 	}
 }
 
