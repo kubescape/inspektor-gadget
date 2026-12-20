@@ -757,12 +757,13 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 			else {
 				/* A fault freeze on the route whose adoption
-				 * was refused as AdoptionIdentity keeps that
+				 * was refused for the container's own
+				 * condition (SE_ROUTE_ADOPTION_OWN) keeps that
 				 * cause for the later admissions of the exec,
 				 * as the first admission reported it. */
 				claim->reserved =
 					ia->adopting ==
-						SE_ROUTE_ADOPTION_IDENTITY &&
+						SE_ROUTE_ADOPTION_OWN &&
 					c->owner.token.incarnation &&
 					c->owner.token.incarnation ==
 						ia->incarnation &&

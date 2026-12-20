@@ -31,7 +31,9 @@ type sharedFakeCommander struct {
 	reviseCode, withdrawCode uint32
 	routeState               SharedRouteState
 	routeAdopting            bool
+	routeOwn                 bool // with routeAdopting: the kernel's SE_ROUTE_ADOPTION_OWN marker
 	verifyExited             bool
+	verifyErr                error
 	publishErr               error
 	reviseErr                error
 }
@@ -60,7 +62,7 @@ func (f *sharedFakeCommander) revise(context.Context, uint32, uint64, SharedBind
 
 func (f *sharedFakeCommander) verify(context.Context, uint32, uint64, SharedInitIdentity) (uint32, bool, error) {
 	f.record("verify")
-	return f.verifyCode, f.verifyExited, nil
+	return f.verifyCode, f.verifyExited, f.verifyErr
 }
 
 func (f *sharedFakeCommander) adoptTask(_ context.Context, _ uint32, _ uint64, tid uint32, _ SharedInitIdentity) (uint32, error) {
@@ -131,10 +133,16 @@ func (f *sharedFakeCommander) route(uint32) (SharedRouteState, error) {
 	return f.routeState, nil
 }
 
-func (f *sharedFakeCommander) adopting(uint32) (bool, uint32, error) {
+func (f *sharedFakeCommander) adopting(uint32) (uint32, uint32, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.routeAdopting, f.routeState.Class, nil
+	switch {
+	case f.routeAdopting && f.routeOwn:
+		return sharedRouteAdoptionOwn, f.routeState.Class, nil
+	case f.routeAdopting:
+		return sharedRouteAdopting, f.routeState.Class, nil
+	}
+	return 0, f.routeState.Class, nil
 }
 
 // sharedFakeThreads is a controllable cgroup.threads listing.
@@ -209,6 +217,70 @@ func TestProductPublisherAdoptsLeaderFirst(t *testing.T) {
 	}
 	if _, reported := p.adoptionStatus(0); reported {
 		t.Fatal("successful adoption reported a failure")
+	}
+}
+
+// TestProductPublisherUnverifiedLabels: a pass 1 that could not run or be
+// read (a command error, the thread list, a tid 0) is AdoptionUnverified,
+// never AdoptionIdentity, the container's own reason; a pass 1 refusal is
+// AdoptionIdentity.
+func TestProductPublisherUnverifiedLabels(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cmd     *sharedFakeCommander
+		threads *sharedFakeThreads
+		reason  string
+	}{
+		{"verify refused", &sharedFakeCommander{verifyCode: sharedProductRefused}, &sharedFakeThreads{tids: []uint32{7}}, AdoptionRefusedIdentity},
+		{"verify command error", &sharedFakeCommander{verifyErr: errors.New("run")}, &sharedFakeThreads{tids: []uint32{7}}, AdoptionRefusedUnverified},
+		{"verify other code", &sharedFakeCommander{verifyCode: sharedProductInvariant}, &sharedFakeThreads{tids: []uint32{7}}, AdoptionRefusedUnverified},
+		{"threads unreadable", &sharedFakeCommander{}, &sharedFakeThreads{gone: true}, AdoptionRefusedUnverified},
+		{"tid 0", &sharedFakeCommander{}, &sharedFakeThreads{tids: []uint32{0}}, AdoptionRefusedUnverified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, _ := newTestProductPublisher(tc.cmd, tc.threads)
+			_, err := p.Publish(t.Context(), 1, 12, SharedBindingPolicy{Class: 2, Fallback: 2, Rules: 1}, true, sharedTestInit)
+			tc.threads.set(nil, true)
+			var refused *ErrSharedAdoptionRefused
+			if !errors.As(err, &refused) || refused.Reason != tc.reason {
+				t.Fatalf("refusal %v, want reason %s", err, tc.reason)
+			}
+			if err := p.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// TestProductPublisherAdoptionOwnFollowsKernel: Own comes from the kernel
+// route marker (SE_ROUTE_ADOPTION_OWN), whatever the reason label, in the
+// refusal and in the reported status.
+func TestProductPublisherAdoptionOwnFollowsKernel(t *testing.T) {
+	for _, own := range []bool{true, false} {
+		for _, cmd := range []*sharedFakeCommander{
+			{verifyCode: sharedProductRefused},
+			{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 2, Adopted: 2, AdoptingFaults: 1}},
+			{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 2, Adopted: 2, Unrooted: 2}},
+		} {
+			cmd.routeAdopting, cmd.routeOwn = true, own
+			threads := &sharedFakeThreads{tids: []uint32{7, 9}}
+			p, _ := newTestProductPublisher(cmd, threads)
+			_, err := p.Publish(t.Context(), 1, 12, SharedBindingPolicy{Class: 2, Fallback: 2, Rules: 1}, true, sharedTestInit)
+			var refused *ErrSharedAdoptionRefused
+			if !errors.As(err, &refused) || refused.Own != own {
+				t.Fatalf("kernel own %v: refusal %+v", own, err)
+			}
+			if st, ok := p.adoptionStatus(1); !ok || st.Own != own {
+				t.Fatalf("kernel own %v: status %+v", own, st)
+			}
+			cmd.mu.Lock()
+			cmd.routeAdopting = false
+			cmd.mu.Unlock()
+			threads.set(nil, true)
+			if err := p.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 

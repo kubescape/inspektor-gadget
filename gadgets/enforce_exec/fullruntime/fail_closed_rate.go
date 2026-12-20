@@ -84,11 +84,16 @@ const (
 // ADMISSION are reported apart and never added to a verdict's Total;
 // ADMISSION degrades the node by its own rate.
 // ADOPTION counts an exec or a fork refused only because its route's adoption
-// was refused as AdoptionIdentity: a container that outlived its agent and
-// whose tasks are no longer only its init's. The verdict is the ADMISSION
-// fault's, but nothing in the engine failed: it is no attempt (so it dilutes
-// no rate), is part of no rate and never makes the node NotReady. It keeps the
-// node Degraded while it happens.
+// was refused for the container's own condition (the kernel's
+// SE_ROUTE_ADOPTION_OWN, ErrSharedAdoptionRefused.Own): AdoptionIdentity (a
+// container that outlived its agent and whose tasks are no longer only its
+// init's), AdoptionThreadExited, AdoptionCloneRefused, or a root or user
+// namespace proven not the host's (AdoptionRootNotNamespaceRoot,
+// AdoptionUserNamespaceNotHost, not when unprovable). The verdict is the
+// ADMISSION fault's, but nothing in the engine failed: it is no attempt (so it
+// dilutes no rate), is part of no rate and never makes the node NotReady. It
+// keeps the node Degraded while it happens. Every other refused adoption
+// stays an ADMISSION fault, in the rate.
 const (
 	FailClosedRateWorkRetry = FailClosedRateClasses
 	FailClosedRateEntry     = FailClosedRateClasses + 1

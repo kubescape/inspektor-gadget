@@ -76,7 +76,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		{"route marker fields", route, "finish requires to be 0. Both under the route lock. */\n" +
 			"\t__u32 adopting, adopting_faults;\n" +
 			"#define SE_ROUTE_ADOPTING 1 /* the adoption runs, or was refused otherwise */\n" +
-			"#define SE_ROUTE_ADOPTION_IDENTITY 2 /* refused: the tasks are not the init's */\n\t/* G019 gap 3: holders per snapshot record (se_route_rec). */\n" +
+			"#define SE_ROUTE_ADOPTION_OWN 2 /* refused for the container's own condition */\n\t/* G019 gap 3: holders per snapshot record (se_route_rec). */\n" +
 			"\tstruct se_route_rec rec[2];\n#endif\n};"},
 		{
 			"marker only on the source-pinned route", route,
@@ -91,7 +91,7 @@ func TestProductPublisherSourcePins(t *testing.T) {
 				"\t/* Adoption in progress: no fork or exec of this cgroup is admitted, and\n" +
 				"\t * each attempt fails the adoption (saturating: it never wraps to 0). */\n" +
 				"\tif (a->adopting) {\n\t\tif (a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
-				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;\n" +
+				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_OWN;\n" +
 				"\t\treturn a->execution_class == 1 ? SE_ROUTE_AUDIT_FAULT :\n\t\t\t\t\t\t SE_ROUTE_STRICT_FAULT;\n\t}\n#endif\n" +
 				"\tif (c->owned || a->reserved",
 		},
@@ -99,20 +99,34 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"source claim faults while adopting", route,
 			"\t * pins); a pinned claim during adoption is a fault all the same. */\n" +
 				"\tif (a->adopting) {\n\t\tif (a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
-				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;\n" +
+				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_OWN;\n" +
 				"\t\treturn frozen_class == 1 ? SE_ROUTE_AUDIT_FAULT :\n\t\t\t\t\t   SE_ROUTE_STRICT_FAULT;\n\t}\n#endif\n" +
 				"\tconst struct se_source_mode_token *t = &owner->token;",
 		},
-		// Only a verify that saw the tasks (not the iterator's
-		// failure, not exiting tasks alone within the TASK quota) marks
-		// the refusal AdoptionIdentity, only on the route it verified,
-		// and exactly when productCommander.verify reports it.
-		{"identity refusal marks the route", product, "real_owner_adopt_fail(state);\n" +
-			"/* Not the iterator's own failure, nor only exiting tasks\n * within the TASK quota (AdoptionThreadExited), as the agent\n * reports it. */\n" +
-			"if (started && state->iterated &&\n (state->iterated > SE_PROFILE_TASK_QUOTA ||\n !(state->bad && state->bad == state->exiting)))\n" +
-			"real_owner_adopt_mark_identity(slot, r->cgroup);\n return OPAQUE_REAL_CMD_REFUSED;"},
+		// A verify that saw the tasks (not the iterator's failure)
+		// marks the refusal the container's own (AdoptionIdentity or
+		// AdoptionThreadExited, as productCommander.verify tells them
+		// apart), only on the route it verified.
+		{"own pass 1 refusal marks the route", product, "real_owner_adopt_fail(state);\n" +
+			"/* The container's own condition (AdoptionIdentity, or\n * AdoptionThreadExited: only exiting init threads within the\n * TASK quota), not the iterator's own failure. */\n" +
+			"if (started && state->iterated)\n" +
+			"real_owner_adopt_mark_own(slot, r->cgroup);\n return OPAQUE_REAL_CMD_REFUSED;"},
+		// finish marks the container's own refusals in the agent's
+		// reporting order (productRoutePublisher.adopt): a proven root,
+		// else a proven user namespace, else a refused fork or exec, else
+		// exiting threads only; unprovable (2) and others stay engine
+		// faults.
+		{"own finish refusal order", product, "bpf_spin_lock(&route->lock);\n int own;\n" +
+			"if (unrooted)\n own = unrooted == 1;\n else if (userns)\n own = userns == 1;\n" +
+			"else if (route->adopting_faults)\n own = 1;\n else\n own = started && bad == exiting &&\n (exiting || iterated < adopted);\n" +
+			"if (own && route->phase == SE_ROUTE_ACTIVE &&\n route->adopting == SE_ROUTE_ADOPTING &&\n" +
+			"route->cgroup_identity == cgroup && route->payload_slot == slot)\n route->adopting = SE_ROUTE_ADOPTION_OWN;"},
+		{"walk refusal classified", product, "state->iterated != state->adopted || !state->scope) {\n real_owner_adopt_fail(state);\n" +
+			"real_owner_adopt_finish_own(slot, cgroup, state, started);\n return OPAQUE_REAL_CMD_REFUSED;"},
+		{"last refusal classified", product, "if (!cleared)\n real_owner_adopt_finish_own(slot, cgroup, state, started);\n" +
+			"return cleared ? OPAQUE_REAL_CMD_OK : OPAQUE_REAL_CMD_REFUSED;"},
 		{"identity mark", product, "if (route->phase == SE_ROUTE_ACTIVE &&\n route->adopting == SE_ROUTE_ADOPTING &&\n" +
-			"route->cgroup_identity == cgroup && route->payload_slot == slot)\n route->adopting = SE_ROUTE_ADOPTION_IDENTITY;"},
+			"route->cgroup_identity == cgroup && route->payload_slot == slot)\n route->adopting = SE_ROUTE_ADOPTION_OWN;"},
 		{
 			"product composition", verdict,
 			"#if defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE) && \\\n" +

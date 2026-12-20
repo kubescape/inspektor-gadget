@@ -726,7 +726,7 @@ static void later_bit(void)
  * republished route, gives a plain fault. The verdict is the class fault. */
 static void adoption_identity_frozen(void)
 {
-	routes[0].adopting = SE_ROUTE_ADOPTION_IDENTITY;
+	routes[0].adopting = SE_ROUTE_ADOPTION_OWN;
 	entry(&A, CG_AUDIT);
 	assert(begin(&A, CG_AUDIT) == SE_CAP_OK);
 	for (int pass = 0; pass < 3; pass++) {

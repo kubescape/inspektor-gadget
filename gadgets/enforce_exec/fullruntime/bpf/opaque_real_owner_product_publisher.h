@@ -1368,11 +1368,13 @@ real_owner_adopt_identity(struct task_struct *task,
 	return 0;
 }
 
-/* Pass 1 refused: the cgroup's tasks are not (only) the published init's,
- * as after an agent restart. The route stays refused; its claims are told
- * apart from an engine fault (REAL_OWNER_RATE_ADOPTION). */
+/* An adoption refused for the container's own condition (pass 1: the
+ * cgroup's tasks are not only the published init's live threads, as after an
+ * agent restart, or one of them is exiting; finish: real_owner_adopt_finish_own).
+ * The route stays refused (every claim faults); its claims are told apart
+ * from an engine fault (REAL_OWNER_RATE_ADOPTION, outside the node rate). */
 static __attribute__((noinline)) int
-real_owner_adopt_mark_identity(__u32 slot, __u64 cgroup)
+real_owner_adopt_mark_own(__u32 slot, __u64 cgroup)
 {
 	struct se_route_anchor *route = SE_ROUTE_LOOKUP(&slot);
 	if (!route)
@@ -1381,7 +1383,7 @@ real_owner_adopt_mark_identity(__u32 slot, __u64 cgroup)
 	if (route->phase == SE_ROUTE_ACTIVE &&
 	    route->adopting == SE_ROUTE_ADOPTING &&
 	    route->cgroup_identity == cgroup && route->payload_slot == slot)
-		route->adopting = SE_ROUTE_ADOPTION_IDENTITY;
+		route->adopting = SE_ROUTE_ADOPTION_OWN;
 	bpf_spin_unlock(&route->lock);
 	return 0;
 }
@@ -1445,13 +1447,11 @@ int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 	if (!started || state->bad || !state->iterated ||
 	    state->iterated > SE_PROFILE_TASK_QUOTA || state->leaders != 1) {
 		real_owner_adopt_fail(state);
-		/* Not the iterator's own failure, nor only exiting tasks
-		 * within the TASK quota (AdoptionThreadExited), as the agent
-		 * reports it. */
-		if (started && state->iterated &&
-		    (state->iterated > SE_PROFILE_TASK_QUOTA ||
-		     !(state->bad && state->bad == state->exiting)))
-			real_owner_adopt_mark_identity(slot, r->cgroup);
+		/* The container's own condition (AdoptionIdentity, or
+		 * AdoptionThreadExited: only exiting init threads within the
+		 * TASK quota), not the iterator's own failure. */
+		if (started && state->iterated)
+			real_owner_adopt_mark_own(slot, r->cgroup);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}
 	return OPAQUE_REAL_CMD_OK;
@@ -1762,6 +1762,44 @@ static __always_inline int real_owner_task_host_userns(struct task_struct *task)
 	return result;
 }
 
+/* A refused finish run, classified as the agent reports it
+ * (productRoutePublisher.adopt), in the same order: a root refusal
+ * (AdoptionRootNotNamespaceRoot) or else a user namespace refusal
+ * (AdoptionUserNamespaceNotHost) is the container's own only when proven
+ * (1), not unprovable (2); else a fork or exec refused while adopting
+ * (AdoptionCloneRefused); else only exiting init threads, or an adopted task
+ * gone, in a walk that started (AdoptionThreadExited). Those mark the route
+ * SE_ROUTE_ADOPTION_OWN; any other refusal keeps SE_ROUTE_ADOPTING, an
+ * engine fault in the node rate. */
+static __attribute__((noinline)) int
+real_owner_adopt_finish_own(__u32 slot, __u64 cgroup,
+			    struct opaque_real_adopt_state *state, int started)
+{
+	struct se_route_anchor *route = SE_ROUTE_LOOKUP(&slot);
+	if (!route)
+		return 0;
+	__u32 unrooted = state->unrooted, userns = state->userns;
+	__u32 bad = state->bad, exiting = state->exiting;
+	__u32 iterated = state->iterated, adopted = state->adopted;
+	bpf_spin_lock(&route->lock);
+	int own;
+	if (unrooted)
+		own = unrooted == 1;
+	else if (userns)
+		own = userns == 1;
+	else if (route->adopting_faults)
+		own = 1;
+	else
+		own = started && bad == exiting &&
+		      (exiting || iterated < adopted);
+	if (own && route->phase == SE_ROUTE_ACTIVE &&
+	    route->adopting == SE_ROUTE_ADOPTING &&
+	    route->cgroup_identity == cgroup && route->payload_slot == slot)
+		route->adopting = SE_ROUTE_ADOPTION_OWN;
+	bpf_spin_unlock(&route->lock);
+	return 0;
+}
+
 SEC("syscall.s")
 int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 {
@@ -1825,6 +1863,7 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 	if (!started || state->bad || !state->iterated ||
 	    state->iterated != state->adopted || !state->scope) {
 		real_owner_adopt_fail(state);
+		real_owner_adopt_finish_own(slot, cgroup, state, started);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}
 	/* H1: the binding's root anchor, read from the init leader (looked
@@ -1859,6 +1898,7 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 		else if (identity && hostns)
 			state->userns = hostns > 0 ? 1 : 2;
 		real_owner_adopt_fail(state);
+		real_owner_adopt_finish_own(slot, cgroup, state, started);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}
 	/* H1: record the anchor before the adopting word clears (no claim
@@ -1918,6 +1958,8 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 	else
 		state->adopt_failed = 1;
 	bpf_spin_unlock(&state->lock);
+	if (!cleared)
+		real_owner_adopt_finish_own(slot, cgroup, state, started);
 	return cleared ? OPAQUE_REAL_CMD_OK : OPAQUE_REAL_CMD_REFUSED;
 }
 

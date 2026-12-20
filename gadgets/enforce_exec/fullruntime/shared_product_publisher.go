@@ -33,6 +33,15 @@ const (
 	sharedProductUnarmed = 7
 )
 
+// The route anchor's adopting marker (full/shared_route.h): sharedRouteAdopting
+// while the adoption runs or after a refusal the kernel counts as an engine
+// fault (ADMISSION), sharedRouteAdoptionOwn after one it classified as the
+// container's own condition (ADOPTION, outside the node rate).
+const (
+	sharedRouteAdopting    = 1 // SE_ROUTE_ADOPTING
+	sharedRouteAdoptionOwn = 2 // SE_ROUTE_ADOPTION_OWN
+)
+
 // sharedProductStuckAfter is how long a quarantined Strict slot may wait for
 // its cgroup to empty before the node reports AdoptionStuck (user decision).
 const sharedProductStuckAfter = 30 * time.Second
@@ -41,6 +50,7 @@ const sharedProductStuckAfter = 30 * time.Second
 // reported fail-closed container start refusal.
 const (
 	AdoptionRefusedIdentity      = "AdoptionIdentity"             // pass 1: tgid/leader/mntns/cgroup/quota
+	AdoptionRefusedUnverified    = "AdoptionUnverified"           // pass 1 could not run or be read (a command error, the thread list, a tid 0): not the container's own condition
 	AdoptionRefusedTask          = "AdoptionTaskRefused"          // adopt_task refused a present task
 	AdoptionThreadExited         = "AdoptionThreadExited"         // finish: iterated != adopted or exiting
 	AdoptionCloneRefused         = "AdoptionCloneRefused"         // finish: a fork/clone was refused while adopting
@@ -110,7 +120,12 @@ type ErrSharedAdoptionRefused struct {
 	Slot   uint32
 	Cgroup uint64
 	Audit  bool
-	Err    error
+	// Own: the kernel marked the route refused for the container's own
+	// condition (SE_ROUTE_ADOPTION_OWN): its claims count in the ADOPTION
+	// cell, outside the node's fail-closed rate. Otherwise they count as
+	// ADMISSION faults, in the rate. The kernel's marker decides, not Reason.
+	Own bool
+	Err error
 }
 
 func (e *ErrSharedAdoptionRefused) Error() string {
@@ -157,8 +172,9 @@ type sharedProductCommander interface {
 	withdraw(ctx context.Context, slot uint32, cgroup uint64) (uint32, error)
 	recycle(ctx context.Context, slot uint32) (uint32, error)
 	route(slot uint32) (SharedRouteState, error)
-	// adopting reads the kernel route anchor's adopting marker and class.
-	adopting(slot uint32) (adopting bool, class uint32, err error)
+	// adopting reads the kernel route anchor's adopting marker (0 not
+	// adopting, sharedRouteAdopting, sharedRouteAdoptionOwn) and class.
+	adopting(slot uint32) (marker uint32, class uint32, err error)
 }
 
 // SharedAdoptionStatus is the reported (Degraded) state of one slot's
@@ -169,6 +185,7 @@ type SharedAdoptionStatus struct {
 	Cgroup      uint64
 	InitTGID    uint32
 	Audit       bool
+	Own         bool // ErrSharedAdoptionRefused.Own
 	Stuck       bool // AdoptionStuck: cgroup not empty sharedProductStuckAfter after the refusal
 	Quarantined bool
 	// Failed: the quarantine stayed incomplete (AdoptionQuarantineIncomplete).
@@ -327,22 +344,25 @@ func (p *productRoutePublisher) Publish(ctx context.Context, slot uint32, cgroup
 // adopt runs passes 1-3; "" means adopted.
 func (p *productRoutePublisher) adopt(ctx context.Context, slot uint32, cgroup uint64, policy SharedBindingPolicy, init SharedInitIdentity) (string, error) {
 	code, exited, err := p.cmd.verify(ctx, slot, cgroup, init)
-	if err == nil && code == sharedProductRefused && exited {
-		return AdoptionThreadExited, fmt.Errorf("pass 1 found only exiting tasks of the init")
+	if err == nil && code == sharedProductRefused {
+		if exited {
+			return AdoptionThreadExited, fmt.Errorf("pass 1 found only exiting tasks of the init")
+		}
+		return AdoptionRefusedIdentity, fmt.Errorf("pass 1 found tasks that are not the init's")
 	}
-	if reason, cause := sharedAdoptionStep(code, err, AdoptionRefusedIdentity); reason != "" {
+	if reason, cause := sharedAdoptionStep(code, err, AdoptionRefusedUnverified); reason != "" {
 		return reason, cause
 	}
 	tids, err := p.threads(slot)
 	if err != nil {
-		return AdoptionRefusedIdentity, err
+		return AdoptionRefusedUnverified, err
 	}
 	for _, tid := range sharedLeaderFirst(tids, init.TGID) {
 		if err := ctx.Err(); err != nil {
 			return AdoptionRefusedDeadline, err
 		}
 		if tid == 0 {
-			return AdoptionRefusedIdentity, fmt.Errorf("tid 0")
+			return AdoptionRefusedUnverified, fmt.Errorf("tid 0")
 		}
 		code, err := p.cmd.adoptTask(ctx, slot, cgroup, tid, init)
 		if code == sharedProductRetry && err == nil {
@@ -417,8 +437,15 @@ func (p *productRoutePublisher) fail(slot uint32, cgroup uint64, policy SharedBi
 		}
 	}
 	audit := policy.Class == 1
+	// The kernel classified the refusal (SE_ROUTE_ADOPTION_OWN); quarantine
+	// does not change the marker. Unreadable: not own (the rate's side).
+	marker, _, merr := p.cmd.adopting(slot)
+	own := merr == nil && marker == sharedRouteAdoptionOwn
+	if merr != nil {
+		cause = errors.Join(cause, fmt.Errorf("adoption marker unreadable: %w", merr))
+	}
 	st := &SharedAdoptionStatus{
-		Reason: reason, Slot: slot, Cgroup: cgroup, InitTGID: init.TGID, Audit: audit,
+		Reason: reason, Slot: slot, Cgroup: cgroup, InitTGID: init.TGID, Audit: audit, Own: own,
 		Quarantined: last.Complete, Marked: last.Quarantined, Missed: last.Missed, Gone: last.Gone,
 	}
 	if !last.Complete {
@@ -445,7 +472,7 @@ func (p *productRoutePublisher) fail(slot uint32, cgroup uint64, policy SharedBi
 			}
 		}()
 	}
-	return &ErrSharedAdoptionRefused{Reason: st.Reason, Slot: slot, Cgroup: cgroup, Audit: audit, Err: cause}
+	return &ErrSharedAdoptionRefused{Reason: st.Reason, Slot: slot, Cgroup: cgroup, Audit: audit, Own: own, Err: cause}
 }
 
 // pollEmpty waits, keeping a quarantined Strict route latched, until the
@@ -647,11 +674,11 @@ func (p *productRoutePublisher) Withdraw(ctx context.Context, slot uint32, cgrou
 	if st != nil && st.Cgroup == cgroup { // a report of this cgroup's refused adoption
 		return fmt.Errorf("withdraw slot %d: adoption refused (%s), released only by its poller: %w", slot, st.Reason, ErrSharedNativeUnavailable)
 	}
-	adopting, class, err := p.cmd.adopting(slot)
+	marker, class, err := p.cmd.adopting(slot)
 	if err != nil {
 		return fmt.Errorf("withdraw slot %d: route unreadable: %w: %w", slot, err, ErrSharedNativeUnavailable)
 	}
-	if adopting && class == 2 {
+	if marker != 0 && class == 2 {
 		return fmt.Errorf("withdraw slot %d: Strict route still adopting: %w", slot, ErrSharedNativeUnavailable)
 	}
 	code, err := p.cmd.withdraw(ctx, slot, cgroup)

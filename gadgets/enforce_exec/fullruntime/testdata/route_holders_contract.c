@@ -501,7 +501,7 @@ static void adoption_identity(void)
 		__u32 was = a.execution_class, faults = a.adopting_faults;
 		a.execution_class = cls;
 		for (__u32 how = SE_ROUTE_ADOPTING;
-		     how <= SE_ROUTE_ADOPTION_IDENTITY; how++) {
+		     how <= SE_ROUTE_ADOPTION_OWN; how++) {
 			struct se_route_claim c = {}, source = {}, ident = {};
 			a.adopting = how;
 			assert(claim(&c) == fault);
@@ -512,7 +512,7 @@ static void adoption_identity(void)
 			assert(se_route_claim_ident_locked(&a, &token, cls,
 							   &ident) == fault);
 			bpf_spin_unlock(&a.lock);
-			int refused = how == SE_ROUTE_ADOPTION_IDENTITY;
+			int refused = how == SE_ROUTE_ADOPTION_OWN;
 			assert(!c.owned && !source.owned && !ident.owned);
 			assert(se_route_claim_refused_adoption(&c) == refused);
 			assert(se_route_claim_refused_adoption(&source) ==

@@ -60,7 +60,7 @@ struct se_route_anchor {
 	 * finish requires to be 0. Both under the route lock. */
 	__u32 adopting, adopting_faults;
 #define SE_ROUTE_ADOPTING 1 /* the adoption runs, or was refused otherwise */
-#define SE_ROUTE_ADOPTION_IDENTITY 2 /* refused: the tasks are not the init's */
+#define SE_ROUTE_ADOPTION_OWN 2 /* refused for the container's own condition */
 	/* G019 gap 3: holders per snapshot record (se_route_rec). */
 	struct se_route_rec rec[2];
 #endif
@@ -284,7 +284,7 @@ se_route_claim_locked(struct se_route_anchor *a, __u64 locator, __u64 cgroup,
 	if (a->adopting) {
 		if (a->adopting_faults != (__u32)~0U)
 			a->adopting_faults++;
-		c->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;
+		c->reserved = a->adopting == SE_ROUTE_ADOPTION_OWN;
 		return a->execution_class == 1 ? SE_ROUTE_AUDIT_FAULT :
 						 SE_ROUTE_STRICT_FAULT;
 	}
@@ -309,7 +309,9 @@ se_route_claim_locked(struct se_route_anchor *a, __u64 locator, __u64 cgroup,
 }
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 /* A faulted claim: 1 when its only cause is a route whose adoption was refused
- * as AdoptionIdentity (claim->reserved, written under the route lock with that
+ * for the container's own condition (SE_ROUTE_ADOPTION_OWN: AdoptionIdentity,
+ * AdoptionThreadExited, AdoptionCloneRefused, or a root or user namespace
+ * proven not the host's; claim->reserved, written under the route lock with that
  * fault only: the caller must pass a zeroed claim to the admission). The
  * verdict is the same fault; only its counter differs. */
 static __attribute__((always_inline)) inline int
@@ -464,7 +466,7 @@ se_route_claim_source_locked(struct se_route_anchor *a,
 	if (a->adopting) {
 		if (a->adopting_faults != (__u32)~0U)
 			a->adopting_faults++;
-		c->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;
+		c->reserved = a->adopting == SE_ROUTE_ADOPTION_OWN;
 		return frozen_class == 1 ? SE_ROUTE_AUDIT_FAULT :
 					   SE_ROUTE_STRICT_FAULT;
 	}
@@ -540,7 +542,7 @@ se_route_claim_ident_locked(struct se_route_anchor *a,
 	if (a->adopting) {
 		if (a->adopting_faults != (__u32)~0U)
 			a->adopting_faults++;
-		c->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;
+		c->reserved = a->adopting == SE_ROUTE_ADOPTION_OWN;
 		return frozen_class == 1 ? SE_ROUTE_AUDIT_FAULT :
 					   SE_ROUTE_STRICT_FAULT;
 	}

@@ -419,8 +419,8 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:ece5e835a93ca31924e1bbaeaa4f49cdf3d2fc58476b6ed907b523bd4a85e1db` | `sha256:b850cc9f95c9fe3d3d006bc14b848065dd8349afaed9b21c9ae58f674361921b` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:9fcdb506f1db228bf18af0e6b90f323202bed6f893106cce668d0fb4ce961f3d` | `sha256:b850cc9f95c9fe3d3d006bc14b848065dd8349afaed9b21c9ae58f674361921b` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:083de4492a88fba84e8369c83f2e77c82cd13382b4f6a8abe3457261dcb11947` | `sha256:2dbc97d1ea00a8f1a39c3302b033abe3a42952368e031e4a97ac674428269c0a` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:aa5dc985fdd791371b9707a359c000d913c312cce42abbcd570fcab10e917a0d` | `sha256:2dbc97d1ea00a8f1a39c3302b033abe3a42952368e031e4a97ac674428269c0a` |
 
 The reference (tag) is not part of any digest.
 
@@ -1933,16 +1933,27 @@ thresholds in `fail_closed_rate.go`):
     re-admission (ADMISSION against the birth attempt the source counted;
     a non-fault target re-admission stays CONSTRUCT). One class per attempt.
   - cell 13 is **ADOPTION**: an exec or a fork refused only because the
-    adoption of its route was refused as `AdoptionIdentity`: a container that
-    outlived its agent and whose tasks are no longer only its init's
-    (`opaque_real_adopt_verify` sets the route's `adopting` to
-    `SE_ROUTE_ADOPTION_IDENTITY`). The verdict is the ADMISSION fault's: Strict
-    denies, Audit allows. It is not an engine fault, so it is no attempt and
-    in no rate: one busy container that waits for its restart neither makes
-    the node NotReady nor dilutes a real fault of its neighbours. The node is
-    Degraded while it happens. A capsule or frozen-class fault on such a route
-    stays ADMISSION, and so does every other adoption refusal, and one that
-    only the agent found (the kernel's verify did not see it).
+    adoption of its route was refused for the container's own condition. The
+    kernel decides it where it refuses and sets the route's `adopting` to
+    `SE_ROUTE_ADOPTION_OWN`: `opaque_real_adopt_verify` for a walk that saw
+    the cgroup's tasks (`AdoptionIdentity`: a container that outlived its
+    agent and whose tasks are no longer only its init's; `AdoptionThreadExited`:
+    only exiting init threads), and `opaque_real_adopt_finish`
+    (`real_owner_adopt_finish_own`, in the agent's reporting order) for a
+    proven root (`AdoptionRootNotNamespaceRoot`, code 1), else a proven user
+    namespace (`AdoptionUserNamespaceNotHost`, code 1), else a fork or exec
+    refused while adopting (`AdoptionCloneRefused`), else only exiting init
+    threads or an adopted task gone in a walk that started
+    (`AdoptionThreadExited`). `ErrSharedAdoptionRefused.Own` and
+    `SharedAdoptionStatus.Own` report the marker. The verdict is the ADMISSION
+    fault's: Strict denies, Audit allows. It is not an engine fault, so it is
+    no attempt and in no rate: one container's own adoption refusal neither
+    makes the node NotReady nor dilutes a real fault of its neighbours. The
+    node is Degraded while it happens. A capsule or frozen-class fault on such
+    a route stays ADMISSION, and so does every other adoption refusal (an
+    unprovable root or user namespace, `AdoptionTaskRefused`,
+    `AdoptionFinishRefused`, `AdoptionAuthentication`, `AdoptionDeadline`,
+    `AdoptionUnverified`, `AdoptionQuarantineIncomplete`).
     A frozen exec admitted a second time whose route was not recorded with an
     identity token also stays ADMISSION.
   - cell 14 is **QUOTA**: a fork or exec refused only because the container's
@@ -1971,6 +1982,8 @@ is counted and reported with the container identity:
 
 - `AdoptionIdentity`: the init identity, its tasks or the cgroup do not
   match.
+- `AdoptionUnverified`: pass 1 could not run or be read (a command error,
+  the cgroup's thread list, a tid 0). Not the container's own condition.
 - `AdoptionTaskRefused`: a present task was refused.
 - `AdoptionThreadExited`: an adopted thread exited mid-adoption.
 - `AdoptionCloneRefused`: a fork or clone was refused while adopting, for
