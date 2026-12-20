@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cilium/ebpf/btf"
+	"golang.org/x/sys/unix"
 )
 
 // TestMain makes the node-level unit tests host-independent: the overlay
@@ -21,6 +22,10 @@ import (
 // READ_FAULT/UNKNOWN). Live: the product attached tests
 // (IG_SHARED_PRODUCT_LAYOUT) and the product_load_vm build (sharedVMLive).
 func TestMain(m *testing.M) {
+	// Contract binaries that a mutation test expects to abort inherit this:
+	// no core file lands where core_pattern points (vimto: the working
+	// directory, here the package directory).
+	_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
 	if !sharedLiveKernelTest() {
 		overlayLayoutReader = func() (uint32, error) { return sharedImageOverlayLayoutOvlFile, nil }
 		overlayModuleLoader = func() error { return nil }
