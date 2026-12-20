@@ -171,9 +171,9 @@ type SharedBindingStatus struct {
 	// that BPF counted while the node reaper was stalled: it had not beaten
 	// for 200 ms (ReaperHeartbeatMap), so credits only it returns were held.
 	// Judged by BPF at each refusal, so a stall of the whole node agent is
-	// still attributed when it resumes. A node fault, not the container's
-	// own limit. Known with RefusalsKnown; zero on objects without the
-	// heartbeat (every refusal there is the container's own).
+	// still attributed when it resumes. The stall may be the cause, or the
+	// share may be full of live tasks: such a refusal is never proof of the
+	// container's own limit, nor of a node fault. Known with RefusalsKnown.
 	StalledTask, StalledWork uint64
 	// RefusedTaskActive and RefusedWorkActive are true when RefusedTask /
 	// RefusedWork moved within the refusal window (sharedRefusalWindow, 60s):
@@ -185,10 +185,10 @@ type SharedBindingStatus struct {
 	// cleared is asserted. A report only, never a Fault.
 	RefusedTaskActive, RefusedWorkActive bool
 	// StalledActive is true when StalledTask + StalledWork moved within the
-	// same refusal window: refusals of this container are caused by a stalled
-	// node reaper now (a node fault). It is set with RefusedTaskActive or
-	// RefusedWorkActive, which then do not mean the container's own limit
-	// alone. Set only when RefusalsKnown.
+	// same refusal window: this container was refused while the node reaper
+	// was stalled, so the stall may be the cause. It is set with
+	// RefusedTaskActive or RefusedWorkActive, which then do not prove the
+	// container's own limit. Set only when RefusalsKnown.
 	StalledActive bool
 	// TaskUsed/WorkUsed and TaskLimit/WorkLimit back the limit text ("128 of
 	// 128"); TaskLimit/WorkLimit are the profile's PerBinding.Tasks/.Scratch.
@@ -783,7 +783,11 @@ func (s *BindingSession) Inspect() SharedBindingStatus {
 		if r, ok := publisher.(sharedRootMismatchReporter); ok && route.published {
 			status.RootMismatches, status.RootAnchored = r.rootMismatches(status.RouteSlot, route.state.Scope)
 			status.RefusedTask, status.RefusedWork, status.RefusalsKnown = r.bindingRefusals(status.RouteSlot, route.state.Scope)
-			status.StalledTask, status.StalledWork, _ = r.bindingStalls(status.RouteSlot, route.state.Scope)
+			// Stall counts that cannot be read make the refusal counts unknown
+			// too, never "no stall".
+			var stallsKnown bool
+			status.StalledTask, status.StalledWork, stallsKnown = r.bindingStalls(status.RouteSlot, route.state.Scope)
+			status.RefusalsKnown = status.RefusalsKnown && stallsKnown
 		}
 		if r, ok := publisher.(sharedLeakReporter); ok && route.published {
 			if rep, reported := r.leakReport(status.RouteSlot, route.state.Scope); reported {

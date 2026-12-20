@@ -124,7 +124,7 @@ const ReaperDefaultSweep = 50 * time.Millisecond
 // CLOCK_MONOTONIC time there at most every reaperBeatEvery and at least
 // every sweep while it runs. BPF judges an own-limit refusal made more than
 // REAL_OWNER_REAPER_STALL_NS (200 ms) after the last beat as one made while
-// the reaper was stalled (a node fault: SharedBindingStatus.StalledTask).
+// the reaper was stalled (SharedBindingStatus.StalledTask).
 const ReaperHeartbeatMap = "opaque_real_reaper_beat"
 
 const reaperBeatEvery = 10 * time.Millisecond

@@ -213,9 +213,9 @@ type sharedProductImagePin struct {
 // the objects and the images and requires these digests. The image
 // reference (its tag) is not part of any digest.
 var sharedProductImagePins = []sharedProductImagePin{
-	{Profile: "g19pkg128", Index: "sha256:ff4f42baeb71306087193f3360d4eab5ac7df9c836fe5a8a761dab0c6eb2200b", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "f88aed58730079b8f086483ba8bb981d1800c9a2d4a9d6e2b579db237d0ddc05", ManifestDigest: "sha256:003b5f3e8c4fbbad864918cf48db26dbfa4f6644b0ff573de5e8736c07490b25"},
-		{Arch: "arm64", ObjectSHA256: "5aaebc6e3577b03fe62699908a2eb103ebfe9069f2ebff1aaca0cb70accd8cff", ManifestDigest: "sha256:63d4d0f04ec1bbdb5fe16f49cdda8f19e6c804c9838e0243660d68fd478b1a74"},
+	{Profile: "g19pkg128", Index: "sha256:595023f3884ebf37c7dbf1498ed195054c63eeac617ba58d5fb25c58b13b2a9c", Platforms: []SharedProductImagePlatform{
+		{Arch: "amd64", ObjectSHA256: "ac56c3081565008e17f8552c5bcfd6e95272119b3650e37ebecdb487a6d5f5d1", ManifestDigest: "sha256:e4fed299fd8c694d7fe9e5f4e4370b8b51c0a0f80401d2c010a8232f8966a59e"},
+		{Arch: "arm64", ObjectSHA256: "bd3ed25471ed39ecba20130cdc15aa3af6683460754955f0a0f576ca0c44d7a8", ManifestDigest: "sha256:0a0a2d054cccff5dc173d87bd4f2d53f7bd79c0ad5327e1652ee27c54126ded6"},
 	}},
 }
 

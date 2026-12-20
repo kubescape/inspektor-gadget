@@ -316,7 +316,7 @@ func TestExitCreditBPFSource(t *testing.T) {
 		fmt.Sprintf("#define REAL_OWNER_EXIT_HIGH_MARK \\\n\t((SE_EXIT_TOMBSTONE_ENTRIES * %dULL + 99) / 100)", ExitCreditHighWaterPercent),
 		"if (n == REAL_OWNER_EXIT_HIGH_MARK)\n\t\treal_owner_exit_count(REAL_OWNER_EXIT_HIGH_CROSSED);",
 		// A lease the free cannot rebuild or release is counted apart.
-		"if (!exact || se_of_release(&lease, physical) != SE_OL_OK)\n\t\treal_owner_exit_count(REAL_OWNER_EXIT_LEASE_FAULT);",
+		"*released = exact && se_of_release(&lease, physical) == SE_OL_OK;\n\tif (!*released)\n\t\treal_owner_exit_count(REAL_OWNER_EXIT_LEASE_FAULT);",
 		// N2: -EEXIST, -EBUSY and a full map are counted apart.
 		"real_owner_exit_count(err == -17 ? REAL_OWNER_EXIT_BLOCKED :\n\t\t\t\t      err == -16 ? REAL_OWNER_EXIT_BUSY :\n\t\t\t\t\t\t   REAL_OWNER_EXIT_OVERFLOW);",
 		// S2: UNSETTLED split by se_of_record_death's code.

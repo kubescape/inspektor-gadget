@@ -2293,8 +2293,10 @@ static long real_owner_task_sync_step(__u64 index, void *raw)
 static __attribute__((noinline)) void real_owner_task_sync_return(__u32 slot,
 								  __u64 cookie)
 {
-	if (slot >= SE_OL_TASKS || !cookie)
+	if (slot >= SE_OL_TASKS || !cookie) {
+		real_owner_exit_count(REAL_OWNER_EXIT_TASK_SYNC_FAULT);
 		return;
+	}
 	struct se_oc_charge *charge = charge_lookup(slot);
 	struct se_owk_visit_claim *claim =
 		bpf_map_lookup_elem(&se_ol_visit_claims, &slot);
@@ -5682,11 +5684,13 @@ real_owner_exit_withdraw_resume(struct se_of_lease *lease,
  * (identity, DEAD, active_leases == 1) or released is a LEASE_FAULT: it
  * stays held, so the reaper never retires the tombstone nor withdraws the
  * key and the slot stays charged (fail-closed). Returns 1 when the
- * tombstone stays (FREE_PENDING), 0 when the withdrawal completed. */
+ * tombstone stays (FREE_PENDING), 0 when the withdrawal completed;
+ * *released is 1 only when the lease was released. */
 static __attribute__((noinline)) int
 real_owner_exit_finish_pending(__u64 key,
 			       struct real_owner_exit_tombstone *tomb,
-			       struct task_struct *physical, int resume)
+			       struct task_struct *physical, int resume,
+			       int *released)
 {
 	__u64 cookie = tomb->cookie, locator = tomb->locator;
 	__u32 slot = tomb->slot;
@@ -5724,7 +5728,8 @@ real_owner_exit_finish_pending(__u64 key,
 		tomb->stage = REAL_OWNER_EXIT_FREE_PENDING;
 	real_owner_exit_count(result == SE_OL_OK ? REAL_OWNER_EXIT_DIR_RESUMED :
 						   REAL_OWNER_EXIT_DIR_FAULTED);
-	if (!exact || se_of_release(&lease, physical) != SE_OL_OK)
+	*released = exact && se_of_release(&lease, physical) == SE_OL_OK;
+	if (!*released)
 		real_owner_exit_count(REAL_OWNER_EXIT_LEASE_FAULT);
 	else
 		SE_REAP_EVENT(TASK_DEAD, slot, cookie);
@@ -5752,8 +5757,9 @@ real_owner_exit_tomb_stale(__u64 key, struct real_owner_exit_tombstone *tomb,
 		 * is the reaper's, which may retire (delete) it at any time. */
 		__u64 cookie = tomb->cookie;
 		__u32 slot = tomb->slot, account = tomb->account;
-		int stays =
-			real_owner_exit_finish_pending(key, tomb, physical, 0);
+		int released = 0;
+		int stays = real_owner_exit_finish_pending(key, tomb, physical,
+							   0, &released);
 		real_owner_exit_count(REAL_OWNER_EXIT_FREED);
 		SE_REAP_EVENT(TASK_FREED, slot, cookie);
 		if (stays)
@@ -5838,8 +5844,10 @@ real_owner_exit_free(struct task_struct *physical)
 	/* Normally retired at exit; retire a receipt whose exit-time delete
 	 * failed. Exact match only. */
 	real_owner_exit_retire_receipt(key, cookie, locator);
+	int released = 0;
 	int stays = stage == REAL_OWNER_EXIT_DIR_PENDING &&
-		    real_owner_exit_finish_pending(key, tomb, physical, 1);
+		    real_owner_exit_finish_pending(key, tomb, physical, 1,
+						   &released);
 	/* Emit before the delete: a drained LIVE implies every wakeup. */
 	real_owner_exit_count(REAL_OWNER_EXIT_FREED);
 	SE_REAP_EVENT(TASK_FREED, slot, cookie);
@@ -5853,7 +5861,7 @@ real_owner_exit_free(struct task_struct *physical)
 	(void)real_owner_exit_tomb_delete(key, tomb->account);
 	/* A DIR_PENDING exit whose withdrawal this free just completed and
 	 * released (a SETTLED exit already ran its own synchronous return). */
-	if (stage == REAL_OWNER_EXIT_DIR_PENDING)
+	if (stage == REAL_OWNER_EXIT_DIR_PENDING && released)
 		SE_TASK_SYNC_RETURN(slot, cookie);
 	return 1;
 }
@@ -7140,8 +7148,8 @@ struct se_binding_root {
 	 * userspace compares only samples with the same scope and incarnation. */
 	__u64 refused_task, refused_work;
 	/* The part of refused_task/refused_work counted while the node's reaper
-	 * was stalled (real_owner_reaper_stalled): a node fault, not the
-	 * container's own limit. Zeroed with them. */
+	 * was stalled (real_owner_reaper_stalled): the stall may be the cause,
+	 * so they do not prove the container's own limit. Zeroed with them. */
 	__u64 stalled_task, stalled_work;
 };
 _Static_assert(sizeof(struct se_binding_root) == 80, "binding root anchor");

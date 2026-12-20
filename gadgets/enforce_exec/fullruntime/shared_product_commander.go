@@ -1707,7 +1707,8 @@ func (c *productCommander) bindingRefusals(slot uint32, scope uint64) (uint64, u
 
 // bindingStalls reads the part of the slot's own-limit refusal counts that
 // BPF counted while the node reaper was stalled (no heartbeat for 200 ms):
-// a node fault, not the container's own limit. Same scope rule as
+// the stall may be the cause, so they do not prove the container's own
+// limit. Same scope rule as
 // bindingRefusals.
 func (c *productCommander) bindingStalls(slot uint32, scope uint64) (uint64, uint64, bool) {
 	root, ok := c.bindingRoot(slot, scope)

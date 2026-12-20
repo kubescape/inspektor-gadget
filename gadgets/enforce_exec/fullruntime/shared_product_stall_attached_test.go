@@ -242,8 +242,9 @@ func sharedProductStallChild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exit credit: %v", err)
 	}
+	degraded := node.Degraded(gcOf())
 	fmt.Printf("STALL-CHILD EXIT %s\n", v)
-	fmt.Printf("STALL-CHILD DEGRADED %v\n", node.Degraded(gcOf()))
+	fmt.Printf("STALL-CHILD DEGRADED %v\n", degraded)
 	s := a.Inspect()
 	fmt.Printf("STALL-CHILD RESULT %s refused-task=%d stalled-task=%d refused-work=%d stalled-work=%d\n",
 		strings.TrimSpace(out), s.RefusedTask, s.StalledTask, s.RefusedWork, s.StalledWork)
@@ -265,4 +266,10 @@ func sharedProductStallChild(t *testing.T) {
 	after := a.Inspect()
 	fmt.Printf("STALL-CHILD HOLD-RESULT %s refused-task=%d stalled-task=%d\n", strings.TrimSpace(out),
 		after.RefusedTask-before.RefusedTask, after.StalledTask-before.StalledTask)
+	// Checked after both results are out, so the parent still reports the
+	// refusals: the load returned credits in BPF with no slow path or
+	// fault, and left the node healthy (the hold part refuses on purpose).
+	if degraded != nil || v.SlowPath != 0 || v.Faults != 0 || v.TaskSyncReturned() == 0 {
+		t.Fatalf("fork load: exit credit %s, node degraded %v; want credits returned in BPF, no slow path or fault, not Degraded", v, degraded)
+	}
 }

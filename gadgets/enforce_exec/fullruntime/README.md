@@ -413,8 +413,8 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:003b5f3e8c4fbbad864918cf48db26dbfa4f6644b0ff573de5e8736c07490b25` | `sha256:ff4f42baeb71306087193f3360d4eab5ac7df9c836fe5a8a761dab0c6eb2200b` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:63d4d0f04ec1bbdb5fe16f49cdda8f19e6c804c9838e0243660d68fd478b1a74` | `sha256:ff4f42baeb71306087193f3360d4eab5ac7df9c836fe5a8a761dab0c6eb2200b` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:e4fed299fd8c694d7fe9e5f4e4370b8b51c0a0f80401d2c010a8232f8966a59e` | `sha256:595023f3884ebf37c7dbf1498ed195054c63eeac617ba58d5fb25c58b13b2a9c` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:0a0a2d054cccff5dc173d87bd4f2d53f7bd79c0ad5327e1652ee27c54126ded6` | `sha256:595023f3884ebf37c7dbf1498ed195054c63eeac617ba58d5fb25c58b13b2a9c` |
 
 The reference (tag) is not part of any digest.
 
@@ -1139,8 +1139,8 @@ User-approved G025 capacity thresholds:
     slot stays charged). Pending, fault and stuck make the exit-credit
     window Degraded, a sticky node fault.
   - Cost (`verified_insns`, product object): the exit program 29,512 ->
-    43,952 on 6.18 (43,785 on 6.12), the `task_free` program 33,019 ->
-    76,876 (76,029), the reap command +91. The largest program,
+    43,953 on 6.18 (43,809 on 6.12), the `task_free` program 33,019 ->
+    76,845 (76,384), the reap command +91. The largest program,
     `se_publication_arm`, is unchanged (589,767 on 6.18, 570,950 on 6.12).
 - **Refusals while the reaper is stalled.** The node reaper writes its
   `CLOCK_MONOTONIC` time into `opaque_real_reaper_beat` (`ReaperHeartbeatMap`)
@@ -1149,10 +1149,14 @@ User-approved G025 capacity thresholds:
   in the binding's `se_binding_roots` record when the last beat is more than
   200 ms old, or there was none. The judgement is made by BPF at the refusal,
   so refusals made while the whole node agent was stopped are still
-  attributed when it resumes. `SharedBindingStatus.StalledTask` and
-  `StalledWork` report them: a node fault, not the container's own limit.
-  During a stall every own-limit refusal is counted stalled, also one whose
-  share was full of live tasks: the louder report is kept.
+  attributed when it resumes. `SharedBindingStatus.StalledTask`,
+  `StalledWork` and `StalledActive` (moved within the 60 s refusal window)
+  report them apart from the container's own limit: the stall may be the
+  cause. They are not proof of a node fault either: during a stall every
+  own-limit refusal is counted stalled, also one whose share was full of
+  live tasks. With the synchronous TASK return a dead task's credit rarely
+  waits for the reaper, so a stalled refusal now most often means a pending
+  return (counted `task-sync-pending`) or a really full share.
   - Stack: the deepest chain of every root is unchanged (the `task_alloc`
     target stays 512 at 256/32); the synchronous path is root frame +
     `real_owner_work_sync_return` + its callback (`build-g19pkg.sh`

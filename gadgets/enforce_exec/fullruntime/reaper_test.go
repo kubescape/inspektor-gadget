@@ -352,6 +352,38 @@ func TestReaperWorkFinalCodes(t *testing.T) {
 	}
 }
 
+// TestReaperTaskClaimHeld: a TASK reap answered with the visit claim held
+// (the synchronous TASK return owns the charge) ends that cookie's visit:
+// counted ClaimHeld, no fault, no quarantine, no retry. The return's recovery
+// wakeup visits it again and returns it.
+func TestReaperTaskClaimHeld(t *testing.T) {
+	f := newFakeReapBackend()
+	r := newReaper(f, ReaperConfig{Sweep: time.Hour})
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := r.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitReaper(t, "first sweep", func() bool { s, _ := r.Stats(); return s.Sweeps == 1 })
+	f.set(ReapTask, 1, fakeReapCharge{cookie: 31, metaCookie: 31, phase: ReapTaskPhaseDead, code: reapTaskClaimHeld})
+	f.events <- reapEvent{cookie: 31, slot: 1, kind: ReapEventTaskDead}
+	waitReaper(t, "claim held", func() bool { s, _ := r.Stats(); return s.ClaimHeld == 1 })
+	f.mu.Lock()
+	f.charges[reapKey{ReapTask, 1}].code = 0
+	f.mu.Unlock()
+	f.events <- reapEvent{cookie: 31, slot: 1, kind: ReapEventTaskDead}
+	waitReaper(t, "recovery reap", func() bool { s, _ := r.Stats(); return s.Tasks == 1 })
+	cancel()
+	if err := r.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if s, degraded := r.Stats(); s.Faulted != 0 || s.Quarantined != 0 || s.Retries != 0 || degraded != nil {
+		t.Fatalf("stats %s degraded %v, want no fault, quarantine or retry", s, degraded)
+	}
+	if n := f.reapCalls(ReapTask, 1); n != 2 {
+		t.Fatalf("TASK slot 1 reaped %d times, want 2 (held, then recovered)", n)
+	}
+}
+
 // TestReaperQuarantinesFault: a reap fault (a fault code, or progress
 // beyond reapMaxSteps) quarantines that exact charge only. The reaper keeps
 // running and keeps reaping every other charge; the faulted one is never
@@ -566,6 +598,10 @@ func TestReaperBPFConstants(t *testing.T) {
 	}
 	// The visit-claim code of the synchronous WORK return.
 	if define := fmt.Sprintf("#define SE_OWK_CLAIM_HELD %d\n", reapWorkClaimHeld); !strings.Contains(string(raw), define) {
+		t.Errorf("candidate source lacks %q", strings.TrimSpace(define))
+	}
+	// The visit-claim code of the synchronous TASK return.
+	if define := fmt.Sprintf("#define SE_OR_CLAIM_HELD %d\n", reapTaskClaimHeld); !strings.Contains(string(raw), define) {
 		t.Errorf("candidate source lacks %q", strings.TrimSpace(define))
 	}
 	for name, kind := range map[string]int{
