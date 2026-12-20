@@ -224,20 +224,6 @@ func liveSharedImageOverlayLayout() (uint32, error) {
 	return sharedImageOverlayLayout(overlay)
 }
 
-// verifySharedCandidateKernel admits the qualified candidate's kernel
-// (qualification builds only) on the product gate's checks
-// (admitExecKernel). The canary negative test may skip the LSM-list
-// check (sharedSkipLSMListGate) to show that the startup canary alone
-// refuses a kernel whose BPF LSM programs never run.
-func verifySharedCandidateKernel() error {
-	p := sharedProductKernelProbes
-	if sharedSkipLSMListGate() {
-		p.lsm = func() (string, error) { return "bpf", nil }
-	}
-	_, err := admitExecKernel(p)
-	return err
-}
-
 // sharedProductKernelProbe reads the running kernel's identity and controls
 // for verifySharedProductKernel. Tests replace sharedProductKernelProbes.
 type sharedProductKernelProbe struct {

@@ -26,7 +26,7 @@ func TestSharedBindCapacityIsTyped(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			n, err := NewNodeEnforcer(sharedQualifiedConfig())
+			n, err := NewNodeEnforcer(sharedTestConfig())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -49,7 +49,7 @@ func TestSharedBindCapacityIsTyped(t *testing.T) {
 // Defence in depth: a full route slot table is the same typed
 // capacity refusal.
 func TestSharedRouteSlotsExhaustedIsTyped(t *testing.T) {
-	n, err := NewNodeEnforcer(sharedQualifiedConfig())
+	n, err := NewNodeEnforcer(sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

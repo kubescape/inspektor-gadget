@@ -205,8 +205,8 @@ func TestResolveSharedImageOverlayLayoutAutoload(t *testing.T) {
 // Ready reports it (FromImage refused), and the image build refuses.
 func TestSharedLiveHealthOverlayUnavailable(t *testing.T) {
 	boom := fmt.Errorf("overlay layout unavailable: boom")
-	if e := (sharedLiveHealth{image: healthyImage{}}).check(); e != nil {
-		t.Fatalf("startup health %v", e)
+	if notReady, degraded := (sharedLiveHealth{image: healthyImage{}}).checks(); len(notReady)+len(degraded) != 0 {
+		t.Fatalf("startup health %v %v", notReady, degraded)
 	}
 	n := &NodeEnforcer{host: &sharedHostState{}}
 	if e := n.overlayDegraded(); e != nil {

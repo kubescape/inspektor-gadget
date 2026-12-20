@@ -145,7 +145,7 @@ func sharedProductPrograms() (map[string]sharedCommandProgram, map[string]*share
 }
 
 func TestSharedProductControlAdmission(t *testing.T) {
-	p := sharedCandidateQualificationProfile()
+	p := sharedProductTestProfile()
 	if err := validateSharedProductControl(p, sharedProductManifest(p)); err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestSharedProductControlRevisionHeadroom(t *testing.T) {
 // its own se_admin entry and the configuration, freezes both, and runs every
 // command on that thread; an initialized configuration is refused.
 func TestSharedProductControlInstallsAdminOnItsThread(t *testing.T) {
-	p := sharedCandidateQualificationProfile()
+	p := sharedProductTestProfile()
 	admin, configuration := &sharedFakeAdminMap{}, &sharedFakeAdminMap{}
 	programs, fakes := sharedProductPrograms()
 	c, err := newSharedProductControl(t.Context(), p, sharedProductManifest(p), admin, configuration, programs)
@@ -385,7 +385,7 @@ func TestSharedProductControlInstallsAdminOnItsThread(t *testing.T) {
 }
 
 func TestSharedProductControlAdminFailureFailsClosed(t *testing.T) {
-	p := sharedCandidateQualificationProfile()
+	p := sharedProductTestProfile()
 	programs, _ := sharedProductPrograms()
 	c, err := newSharedProductControl(t.Context(), p, sharedProductManifest(p), &sharedFakeAdminMap{putErr: errors.New("EPERM")}, &sharedFakeAdminMap{}, programs)
 	if err == nil {

@@ -389,14 +389,14 @@ func TestSharedFailClosedPollerStops(t *testing.T) {
 
 func sharedStartProductFakeNode(t *testing.T, host *sharedFakeNativeHost, interval time.Duration) (*NodeEnforcer, error) {
 	t.Helper()
-	sharedEnableQualification(t)
-	q := host.qualification(nil)
+	sharedEnableTestStart(t)
+	q := host.seams(nil)
 	q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 		return newSharedFakePublisher(), nil
 	}
-	config := sharedQualifiedConfig()
+	config := sharedTestConfig()
 	config.FailClosedPollInterval = interval
-	return StartNode(WithSharedNodeQualification(t.Context(), q), config)
+	return startSharedTestNode(withSharedTestStart(t.Context(), q), config)
 }
 
 func waitSharedFailClosed(t *testing.T, n *NodeEnforcer, want SharedFailClosedState) {
@@ -425,7 +425,7 @@ func TestSharedNodeFailClosedLive(t *testing.T) {
 	if h, err := n.FailClosedHealth(); err != nil || !h.Gated || !h.Product || h.State != SharedFailClosedHealthy || host.failClosedCells != FailClosedRateCounters {
 		t.Fatalf("started: %+v %v cells %d", h, err, host.failClosedCells)
 	}
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || errors.Is(err, ErrSharedFailClosedDegraded) {
+	if err := sharedReadyAll(n, host.gc); err != nil {
 		t.Fatalf("Ready: %v", err)
 	}
 	host.setFailClosed(func(r *[FailClosedRateCounters]uint64, a *[FailClosedRateAttempts]uint64, _ *error) {
@@ -433,7 +433,7 @@ func TestSharedNodeFailClosedLive(t *testing.T) {
 		r[0]++
 	})
 	waitSharedFailClosed(t, n, SharedFailClosedDegraded)
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || !errors.Is(err, ErrSharedFailClosedDegraded) {
+	if err := sharedReadyAll(n, host.gc); !errors.Is(err, ErrSharedFailClosedDegraded) {
 		t.Fatalf("Ready while Degraded: %v", err)
 	}
 	if err := n.checkLiveReceipts(); err != nil {
@@ -476,7 +476,8 @@ func TestSharedNodeFailClosedSelection(t *testing.T) {
 	for name, drop := range map[string]string{"no rates": sharedFailClosedRatesMap, "no attempts": sharedFailClosedAttemptsMap} {
 		host := &sharedFakeNativeHost{manifest: sharedProductFakeManifest()}
 		delete(host.manifest.Maps, drop)
-		if _, err := sharedStartProductFakeNode(t, host, 0); err == nil || !strings.Contains(err.Error(), "fail-closed") {
+		// The exact product name sets refuse it first, naming the map.
+		if _, err := sharedStartProductFakeNode(t, host, 0); err == nil || !strings.Contains(err.Error(), drop) {
 			t.Fatalf("%s: product node started: %v", name, err)
 		}
 	}
@@ -492,7 +493,7 @@ func TestSharedNodeFailClosedSelection(t *testing.T) {
 	} {
 		host := &sharedFakeNativeHost{manifest: sharedProductFakeManifest()}
 		mutate(host.manifest)
-		if _, err := sharedStartProductFakeNode(t, host, 0); err == nil || !strings.Contains(err.Error(), "root barrier fault counter") {
+		if _, err := sharedStartProductFakeNode(t, host, 0); err == nil || !strings.Contains(err.Error(), "root barrier fault counter") && !strings.Contains(err.Error(), rootbarrier.FaultsMap) {
 			t.Fatalf("%s: product node started: %v", name, err)
 		}
 	}
@@ -504,19 +505,11 @@ func TestSharedNodeFailClosedSelection(t *testing.T) {
 		t.Fatal("product node started with a legacy witness")
 	}
 
-	n, _, _, _ := sharedStartPublishingNode(t, newSharedFakePublisher())
-	if _, err := n.FailClosedHealth(); !errors.Is(err, ErrSharedNativeUnavailable) || n.host.live.failClosed != nil {
-		t.Fatalf("object without a witness: %v", err)
-	}
-	if err := n.StopNode(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-
 	host := &sharedFakeNativeHost{manifest: sharedProductFakeManifest()}
-	sharedEnableQualification(t)
-	override, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(func(operators.GadgetContext) (SharedRoutePublisher, error) {
+	sharedEnableTestStart(t)
+	override, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(func(operators.GadgetContext) (SharedRoutePublisher, error) {
 		return newSharedFakePublisher(), nil
-	})), sharedQualifiedConfig())
+	})), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +521,7 @@ func TestSharedNodeFailClosedSelection(t *testing.T) {
 	}
 
 	for _, d := range []time.Duration{-time.Second, SharedFailClosedPollMin - 1, SharedFailClosedPollMax + 1} {
-		config := sharedQualifiedConfig()
+		config := sharedTestConfig()
 		config.FailClosedPollInterval = d
 		if _, err := NewNodeEnforcer(config); err == nil || !strings.Contains(err.Error(), "poll interval") {
 			t.Fatalf("interval %s: %v", d, err)

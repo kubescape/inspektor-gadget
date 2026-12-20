@@ -22,11 +22,11 @@ import (
 // of no checked geometry, a disabled program), so the exact-manifest check
 // and every live validator pass.
 func sharedProductExactManifest() *operators.NativeResources {
-	r := sharedProductFakeManifest()
+	r := sharedProductBaseManifest()
 	// The pinned objects carry the live class change: the K3 cell has its
 	// exact geometry (validateSharedCandidateGeometry) and the census is a
 	// syscall command.
-	r.Maps[sharedClassChangeTaintMap] = sharedClassChangeGeometry(sharedCandidateQualificationProfile())
+	r.Maps[sharedClassChangeTaintMap] = sharedClassChangeGeometry(sharedProductTestProfile())
 	r.Programs[sharedClassChangeCensusCommand] = operators.NativeProgramResource{Type: uint32(ebpf.Syscall)}
 	for _, name := range sharedProductManifestMaps {
 		if _, ok := r.Maps[name]; !ok {
@@ -52,8 +52,7 @@ func sharedProductExactManifest() *operators.NativeResources {
 // sets it up) in a product build.
 func newSharedProductNode(t *testing.T) *NodeEnforcer {
 	t.Helper()
-	sharedProductBuild(t)
-	n, err := NewNodeEnforcer(sharedQualifiedConfig())
+	n, err := NewNodeEnforcer(sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,13 +110,6 @@ func TestSharedProductAdmissionExactManifest(t *testing.T) {
 		if err := newSharedProductNode(t).admitSharedResources(r); (err == nil) != ok {
 			t.Errorf("settle program target %q: %v, want admitted %v", target, err, ok)
 		}
-	}
-	// The same exact manifest is refused by a product node in a
-	// qualification build (mutual exclusion).
-	n := newSharedProductNode(t)
-	sharedQualificationBuild = true
-	if err := n.admitSharedResources(sharedProductExactManifest()); !errors.Is(err, ErrSharedNativeUnavailable) {
-		t.Fatalf("product node admitted in a qualification build: %v", err)
 	}
 }
 

@@ -124,13 +124,13 @@ type SharedBindingStatus struct {
 	Ready                             bool
 	RootAuthorized                    bool
 	Removed                           bool
-	// Attached and RouteSlot are reported only by a live qualification node:
-	// every candidate receipt is present and this binding owns that route slot
+	// Attached and RouteSlot are reported only by a live node: every
+	// candidate receipt is present and this binding owns that route slot
 	// of the one node collection. Neither implies Ready or a published policy.
 	Attached      bool
 	RouteReserved bool
 	RouteSlot     uint32
-	// RoutePublished: a qualification publisher committed a policy into this
+	// RoutePublished: the route publisher committed a policy into this
 	// route slot (Generation is that route's generation). Component-level
 	// only; it never implies Ready. WithdrawPending: Remove retired the
 	// session but the kernel route keeps its last-good policy until a real
@@ -525,27 +525,20 @@ type BindingSession struct {
 	prepareDone      chan struct{}
 }
 
-// sharedQualificationBuild is true only in binaries built with the
-// enforce_exec_shared_qualification tag. Product builds never set it, so the
-// candidate StartNode path below is unreachable there.
-var sharedQualificationBuild bool
-
-type sharedQualificationKey struct{}
-
-// SharedNodeQualification is a TEST/QUALIFICATION-ONLY seam. It does nothing
-// unless the binary carries the enforce_exec_shared_qualification build tag.
-// Run must start the shared candidate image once through the host's existing
-// manager with opt applied (one StartGadget call) and return without
-// waiting for the gadget to finish. stop must tear that gadget down and join
-// the manager's detach; done yields the gadget run's result when it ends. It is
-// never a product admission path. After a capacity refusal StartNode calls
-// Run again (a fresh opt) once stop has returned, as SharedNodeHost.Run; the
-// same rules apply: no two concurrent StartNode calls for one gadget ID, and
-// stop should be a no-op when its own StartGadget failed.
-type SharedNodeQualification struct {
+// sharedNodeSeams replaces parts of a live node's start: the host run and
+// the borrowed witnesses. Unexported and never filled by package code
+// outside tests: StartNode passes the zero value (startProductSharedNode),
+// so a product binary always borrows from the real host gadget context.
+// Package tests start a node with their fakes through startLiveSharedNode.
+// Run must start the shared image once through the host's existing manager
+// with opt applied (one StartGadget call) and return without waiting for the
+// gadget to finish, as SharedNodeHost.Run.
+type sharedNodeSeams struct {
 	Run func(ctx context.Context, opt gadgetcontext.Option) (stop func(context.Context) error, done <-chan error, err error)
 	// Publisher optionally builds the route publisher over the started host
-	// gadget context. Without it BindingSession.Publish stays unavailable.
+	// gadget context. Without it an object with the product commands gets
+	// the product publisher, and any other object leaves
+	// BindingSession.Publish unavailable.
 	Publisher func(gc operators.GadgetContext) (SharedRoutePublisher, error)
 	// newReaper replaces the product reaper borrowed from the host gadget
 	// context (borrowSharedCandidateReaper). Package tests only.
@@ -594,18 +587,6 @@ type SharedNodeQualification struct {
 	attachRetry *nativeattach.Retry
 }
 
-// WithSharedNodeQualification selects the qualification-only candidate
-// StartNode path; product builds ignore it (only WithSharedNodeHost starts
-// a product node there).
-func WithSharedNodeQualification(ctx context.Context, q SharedNodeQualification) context.Context {
-	return context.WithValue(ctx, sharedQualificationKey{}, q)
-}
-
-func sharedQualificationFrom(ctx context.Context) (SharedNodeQualification, bool) {
-	q, ok := ctx.Value(sharedQualificationKey{}).(SharedNodeQualification)
-	return q, ok && sharedQualificationBuild && q.Run != nil
-}
-
 type sharedNodeHostKey struct{}
 
 // SharedNodeHost is the product StartNode host: Run must start the shared
@@ -634,7 +615,7 @@ type SharedNodeHost struct {
 // WithSharedNodeHost selects the product StartNode path. StartNode then
 // admits a kernel that passes the product kernel gate (SharedProductKernel)
 // and a product image of this release; anything else is refused with
-// ErrSharedNativeUnavailable. A qualification build refuses it.
+// ErrSharedNativeUnavailable.
 func WithSharedNodeHost(ctx context.Context, h SharedNodeHost) context.Context {
 	return context.WithValue(ctx, sharedNodeHostKey{}, h)
 }
@@ -644,28 +625,17 @@ func sharedNodeHostFrom(ctx context.Context) (SharedNodeHost, bool) {
 	return h, ok && h.Run != nil
 }
 
-// StartNode starts the node-wide shared collection. A qualification build
-// with WithSharedNodeQualification loads the shared candidate collection;
-// that node never reports Ready. Otherwise WithSharedNodeHost loads the
-// product image, only in a product build and only on a kernel the product
-// kernel gate admits (SharedProductKernel, checked before the host runs
-// anything).
-// Without either StartNode refuses with ErrSharedNativeUnavailable.
+// StartNode starts the node-wide shared collection. WithSharedNodeHost loads
+// the product image, only on a kernel the product kernel gate admits
+// (SharedProductKernel, checked before the host runs anything). Without it
+// StartNode refuses with ErrSharedNativeUnavailable.
 //
 // When config.CanaryCommand is empty, the startup attach canary execs
 // /proc/self/exe with IG_ENFORCE_EXEC_CANARY=1, which fullruntime's init()
 // handles by exiting 0; importers that do not set CanaryCommand must treat
 // IG_ENFORCE_EXEC_CANARY as reserved.
 func StartNode(ctx context.Context, config SharedNodeConfig) (*NodeEnforcer, error) {
-	if q, ok := sharedQualificationFrom(ctx); ok {
-		return startQualifiedSharedNode(ctx, config, q)
-	}
 	if h, ok := sharedNodeHostFrom(ctx); ok {
-		// Mutual exclusion: a qualification binary never reaches the
-		// product path.
-		if sharedQualificationBuild {
-			return nil, fmt.Errorf("shared product node refused: qualification build: %w", ErrSharedNativeUnavailable)
-		}
 		if _, err := sharedProductKernelCheck(); err != nil {
 			return nil, err
 		}
@@ -732,7 +702,7 @@ func (s *BindingSession) ScopeCookie() uint64 {
 }
 
 // Inspect reports ErrSharedNativeUnavailable unless the node holds a live
-// qualification candidate collection. Then it reports the binding's route slot
+// candidate collection. Then it reports the binding's route slot
 // and the live receipt state; Ready stays false because no policy is published.
 func (s *BindingSession) Inspect() SharedBindingStatus {
 	s.mu.Lock()
@@ -807,7 +777,7 @@ func (s *BindingSession) Inspect() SharedBindingStatus {
 }
 
 // Publish commits policy into this binding's route slot through the
-// qualification publisher. The first publication opens the route; later ones
+// route publisher. The first publication opens the route; later ones
 // advance its generation under the same class (a class change needs a new
 // route, G019 gap 6). A refused or faulted publication keeps last-good and
 // changes no other binding. It never reports Ready. It is Compile and

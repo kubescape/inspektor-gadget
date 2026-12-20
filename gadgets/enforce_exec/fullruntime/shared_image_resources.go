@@ -537,8 +537,7 @@ func validateSharedImageResources(p SharedProfile, r *operators.NativeResources)
 // opaque_ prefix rule below is the general one, and it will narrow once
 // product admission is enabled). opaque_real_publish_fault is the
 // publication fault injector of the non-recovery publisher twin
-// (SE_PRODUCT_DIAGNOSTIC_TWIN), which only the tagged qualification path
-// admits; the opaque_real_fc_* maps are the twin's test-only fail-closed
+// (SE_PRODUCT_DIAGNOSTIC_TWIN), which no start path admits; the opaque_real_fc_* maps are the twin's test-only fail-closed
 // injectors (ENFORCE_EXEC_POOL_OPAQUE_FAIL_CLOSED_INJECTOR_DIAGNOSTIC and
 // its _EXT_ extension: selector, counts and pending marker, extended
 // periods and counts); opaque_real_interp_stale_resume is the twin's

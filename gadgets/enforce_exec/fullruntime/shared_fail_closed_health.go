@@ -83,11 +83,10 @@ type SharedFailClosedHealth struct {
 	// publisher object). A legacy 11-cell witness has no denominator: its
 	// counts are reported and its State is Unknown.
 	Product bool
-	// Gated: State is a node health input (Ready, Inspect, the qualified
+	// Gated: State is a node health input (Ready, Inspect, the live
 	// operator readiness): a product object served by its own product
-	// publisher. A qualification publisher override (the bootstrap
-	// publisher, whose untracked tasks are refused by design) or a legacy
-	// object is reported only.
+	// publisher. A test publisher override or a legacy object is reported
+	// only.
 	Gated    bool
 	Interval time.Duration
 	// Samples is the number of retained samples (bounded: the
@@ -599,7 +598,7 @@ func (n *NodeEnforcer) newLiveFailClosed(gc operators.GadgetContext, admitted *o
 // windows hold them, Unknown (sticky, wrapping ErrSharedFailClosedUnknown)
 // for an unreadable, backwards or inconsistent witness. When Gated, NotReady
 // and Unknown are also carried by Ready and Inspect; Degraded by
-// NodeEnforcer.Degraded (by Ready on a qualification node), never by Inspect. ErrSharedNativeUnavailable without
+// NodeEnforcer.Degraded, never by Inspect. ErrSharedNativeUnavailable without
 // a live node or without a witness.
 func (n *NodeEnforcer) FailClosedHealth() (SharedFailClosedHealth, error) {
 	n.mu.Lock()

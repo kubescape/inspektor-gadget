@@ -1,8 +1,6 @@
 // Copyright 2026 The Inspektor Gadget authors
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build !enforce_exec_shared_qualification
-
 package fullruntime
 
 import (
@@ -36,9 +34,9 @@ import (
 	ocihandler "github.com/inspektor-gadget/inspektor-gadget/pkg/operators/oci-handler"
 )
 
-// Product attached tests (G011 pass 2, plan section 5). Product build only
-// (no qualification tag): the node starts through WithSharedNodeHost, never
-// the qualification seam. Root on a kernel the product gate admits.
+// Product attached tests (G011 pass 2, plan section 5):
+// the node starts through WithSharedNodeHost. Root on a kernel the product
+// gate admits.
 //
 //   IG_SHARED_PRODUCT_LAYOUT   OCI image layout directory holding the product
 //                              images (built by the tag-only builder)
@@ -120,9 +118,6 @@ func sharedProductAttachedEnv(t *testing.T) (string, string, SharedProfile) {
 	layout, image := os.Getenv("IG_SHARED_PRODUCT_LAYOUT"), os.Getenv("IG_SHARED_PRODUCT_IMAGE")
 	if layout == "" || image == "" {
 		t.Skip("set IG_SHARED_PRODUCT_LAYOUT and IG_SHARED_PRODUCT_IMAGE on a kernel the product gate admits")
-	}
-	if sharedQualificationBuild {
-		t.Fatal("product attached test in a qualification build")
 	}
 	if os.Geteuid() != 0 {
 		t.Fatal("root required")
@@ -799,19 +794,15 @@ func sharedProductChild(t *testing.T) {
 // TestSharedProductNodeNegativesAttached (plan section 5, negatives):
 // every image of IG_SHARED_PRODUCT_NEG_IMAGES (comma separated references
 // in IG_SHARED_PRODUCT_LAYOUT, for example the diagnostic twin) is refused
-// with ErrSharedNativeUnavailable, and the qualification seam is ignored.
+// with ErrSharedNativeUnavailable, and StartNode without the product host
+// refuses before any host run.
 func TestSharedProductNodeNegativesAttached(t *testing.T) {
 	layout, image, profile := sharedProductAttachedEnv(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	config := SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image}
-	qruns := 0
-	qrun := func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error) {
-		qruns++
-		return func(context.Context) error { return nil }, make(chan error), nil
-	}
-	if _, err := StartNode(WithSharedNodeQualification(ctx, SharedNodeQualification{Run: qrun}), config); !errors.Is(err, ErrSharedNativeUnavailable) || qruns != 0 {
-		t.Fatalf("product-neg-qualification: err=%v runs=%d", err, qruns)
+	if _, err := StartNode(ctx, config); !errors.Is(err, ErrSharedNativeUnavailable) {
+		t.Fatalf("product-neg-qualification: err=%v", err)
 	} else {
 		t.Logf("product-neg-qualification: refused before any host run: %v", err)
 	}

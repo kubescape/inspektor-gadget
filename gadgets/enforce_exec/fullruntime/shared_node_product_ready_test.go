@@ -50,12 +50,11 @@ func (p *sharedReportingPublisher) revisionReports() []SharedRevisionStatus { re
 
 func (p *sharedReportingPublisher) imageHealth() error { return p.image }
 
-// startSharedProductTestNode starts a live product node (product flag, no
-// qualification build) over the fake native host, with the reporting
+// startSharedProductTestNode starts a live product node over the fake
+// native host, with the reporting
 // publisher; the kernel probe is a healthy fake of the first pin.
 func startSharedProductTestNode(t *testing.T) (*NodeEnforcer, *sharedFakeNativeHost, *sharedReportingPublisher, *fakeProductKernel) {
 	t.Helper()
-	sharedProductBuild(t)
 	oldNS := sharedNamespaceCheck
 	sharedNamespaceCheck = func() error { return nil }
 	t.Cleanup(func() { sharedNamespaceCheck = oldNS })
@@ -63,14 +62,14 @@ func startSharedProductTestNode(t *testing.T) (*NodeEnforcer, *sharedFakeNativeH
 	useProductKernel(t, k)
 	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
 	pub := &sharedReportingPublisher{sharedFakePublisher: newSharedFakePublisher()}
-	seams := host.qualification(func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })
-	n, err := startLiveSharedNode(t.Context(), sharedQualifiedConfig(), host.run, seams, true)
+	seams := host.seams(func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })
+	n, err := startLiveSharedNode(t.Context(), sharedTestConfig(), host.run, seams)
 	if err != nil {
 		t.Fatalf("product node: %v", err)
 	}
 	t.Cleanup(func() { _ = n.StopNode(context.WithoutCancel(t.Context())) })
-	if !n.host.product || n.host.qualified || !n.host.liveHost() {
-		t.Fatalf("product=%v qualified=%v live=%v", n.host.product, n.host.qualified, n.host.liveHost())
+	if !n.host.product || !n.host.liveHost() {
+		t.Fatalf("product=%v live=%v", n.host.product, n.host.liveHost())
 	}
 	return n, host, pub, k
 }
@@ -109,7 +108,7 @@ func TestSharedProductReadySplit(t *testing.T) {
 			t.Fatalf("bindings %d", len(n.bindings))
 		}
 		requireProductReady(t, n, host.gc, "")
-		if err := (sharedQualifiedOperator{n}).Ready(host.gc); err != nil {
+		if err := (sharedLiveOperator{n}).Ready(host.gc); err != nil {
 			t.Fatalf("startup readiness: %v", err)
 		}
 	})
@@ -205,8 +204,7 @@ func TestSharedProductReadySplit(t *testing.T) {
 }
 
 // TestSharedProductHealthRouting: the fail-closed witness routes by state
-// (Degraded to Degraded, NotReady and Unknown to NotReady), and the
-// qualified join keeps every input.
+// (Degraded to Degraded, NotReady and Unknown to NotReady).
 func TestSharedProductHealthRouting(t *testing.T) {
 	witness := func(state SharedFailClosedState, fault error) *sharedLiveFailClosed {
 		return &sharedLiveFailClosed{gated: true, closed: true, last: SharedFailClosedHealth{State: state}, fault: fault}
@@ -229,15 +227,9 @@ func TestSharedProductHealthRouting(t *testing.T) {
 		if err := sharedProductReady(h, nil); (err != nil) != tc.notReady || err != nil && !errors.Is(err, ErrSharedNodeNotReady) {
 			t.Errorf("%s: product Ready %v", name, err)
 		}
-		if err := h.check(); (err != nil) != (tc.notReady || tc.degrade) {
-			t.Errorf("%s: qualified check %v", name, err)
-		}
 	}
 	if notReady, _ := (sharedLiveHealth{unavailable: true}).checks(); len(notReady) != 1 || !errors.Is(notReady[0], ErrSharedNativeUnavailable) {
 		t.Fatalf("unavailable: %v", notReady)
-	}
-	if err := (sharedLiveHealth{unavailable: true}).check(); err != ErrSharedNativeUnavailable { //nolint:errorlint // Assert the qualification check still returns the exact sentinel (unchanged behaviour).
-		t.Fatalf("unavailable check: %v", err)
 	}
 }
 
@@ -567,27 +559,18 @@ func TestSharedBindingProtected(t *testing.T) {
 // TestSharedProductStartupGate (review L2): product startup readiness
 // fails only on NotReady inputs, the Strict namespace and the kernel
 // controls; a Degraded input (here the image ledger) never fails product
-// startup, while the qualification startup still joins it.
+// startup.
 func TestSharedProductStartupGate(t *testing.T) {
-	start := func(t *testing.T, image error, namespace error, product bool) (*NodeEnforcer, *sharedFakeNativeHost, error) {
+	start := func(t *testing.T, image error, namespace error) (*NodeEnforcer, *sharedFakeNativeHost, error) {
 		t.Helper()
-		if product {
-			sharedProductBuild(t)
-		} else {
-			sharedEnableQualification(t)
-		}
 		oldNS := sharedNamespaceCheck
 		sharedNamespaceCheck = func() error { return namespace }
 		t.Cleanup(func() { sharedNamespaceCheck = oldNS })
 		useProductKernel(t, arbitraryProductKernel())
-		manifest := sharedProductExactManifest()
-		if !product {
-			manifest = sharedProductFakeManifest()
-		}
-		host := &sharedFakeNativeHost{manifest: manifest}
+		host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
 		pub := &sharedReportingPublisher{sharedFakePublisher: newSharedFakePublisher(), image: image}
-		seams := host.qualification(func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })
-		n, err := startLiveSharedNode(t.Context(), sharedQualifiedConfig(), host.run, seams, product)
+		seams := host.seams(func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })
+		n, err := startLiveSharedNode(t.Context(), sharedTestConfig(), host.run, seams)
 		if n != nil {
 			t.Cleanup(func() { _ = n.StopNode(context.WithoutCancel(t.Context())) })
 		}
@@ -595,22 +578,16 @@ func TestSharedProductStartupGate(t *testing.T) {
 	}
 	ledger := errors.New("image ledger count mismatch")
 	t.Run("product, Degraded at startup", func(t *testing.T) {
-		n, host, err := start(t, ledger, nil, true)
+		n, host, err := start(t, ledger, nil)
 		if err != nil {
 			t.Fatalf("product startup failed on a Degraded input: %v", err)
 		}
 		requireProductReady(t, n, host.gc, "image ledger count mismatch")
 	})
 	t.Run("product, Strict namespace refused", func(t *testing.T) {
-		_, host, err := start(t, nil, errors.New("agent pid namespace is not the initial one"), true)
+		_, host, err := start(t, nil, errors.New("agent pid namespace is not the initial one"))
 		if !errors.Is(err, ErrSharedNodeNotReady) || !strings.Contains(err.Error(), "strict publication refused") || host.stops != 1 {
 			t.Fatalf("product startup: %v stops %d, want a typed refusal and teardown", err, host.stops)
-		}
-	})
-	t.Run("qualification, Degraded at startup", func(t *testing.T) {
-		_, _, err := start(t, ledger, nil, false)
-		if err == nil || !strings.Contains(err.Error(), "image ledger count mismatch") {
-			t.Fatalf("qualification startup: %v, want the joined Degraded input", err)
 		}
 	})
 }

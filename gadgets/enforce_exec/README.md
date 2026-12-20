@@ -9,7 +9,7 @@ support: the shared engine admits a kernel on its own probes (see
 [Shared engine: supported kernels](fullruntime/README.md#shared-engine-supported-kernels)).
 The shared node's product node (`WithSharedNodeHost`) reports
 `NodeEnforcer.Ready` when healthy (`sharedProductReady`,
-`fullruntime/shared_host.go`); the qualification node never reports Ready.
+`fullruntime/shared_host.go`).
 
 The shared-node Go compiler/worker accounting and source-checking tools are
 implemented only within the [conditional worker qualification scope](fullruntime/README.md#conditional-shared-worker-qualification).

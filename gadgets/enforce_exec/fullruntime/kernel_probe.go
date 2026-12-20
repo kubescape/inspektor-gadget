@@ -21,8 +21,7 @@ import (
 
 // Runtime feature probing for the single CO-RE product object. The product
 // gate (verifySharedProductKernel) admits every amd64 and arm64 kernel the
-// same way, on its probes; the shared candidate path of a qualification build
-// runs the same checks (verifySharedCandidateKernel).
+// same way, on its probes.
 //
 // What the probes cover, and what they cannot:
 //   - every kernel type, field, kfunc and BTF attach target the object needs
@@ -390,13 +389,6 @@ func readFileMode(f *os.File, pidOff, modeOff, privOff, realOff, layout uint32, 
 	}
 	return uint32(value), nil
 }
-
-// sharedSkipLSMListGate makes the qualified candidate's kernel admission
-// (verifySharedCandidateKernel) skip its LSM-list check, so a test can show
-// that the startup canary alone refuses a kernel whose BPF LSM programs
-// never run. TEST ONLY: set only in qualification builds
-// (kernel_probe_override_tag.go); the product gate never consults it.
-var sharedSkipLSMListGate = func() bool { return false }
 
 // SharedKernelProbeReport is the read-only result of every runtime probe on
 // the running kernel (diagnostics and the D3 evidence tables). It admits

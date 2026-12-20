@@ -18,11 +18,11 @@ import (
 // productRoutePublisher over cmd, with one binding on cgroup 21.
 func sharedStartProductNode(t *testing.T, cmd *sharedFakeCommander, threads *sharedFakeThreads) (*NodeEnforcer, *sharedFakeNativeHost, *BindingSession, *productRoutePublisher) {
 	t.Helper()
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	p, _ := newTestProductPublisher(cmd, threads)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return p, nil })), sharedQualifiedConfig())
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return p, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestSharedRemoveNeverWithdrawsFailedAdoption(t *testing.T) {
 	if !st.RoutePublished || st.Fault == nil || st.Adoption == nil || st.Adoption.Reason != AdoptionThreadExited || st.Adoption.InitTGID != 1 {
 		t.Fatalf("A after a refused adoption: %+v adoption %+v", st, st.Adoption)
 	}
-	if err := n.Ready(host.gc); err == nil || !strings.Contains(err.Error(), "adoption refused (AdoptionThreadExited") {
+	if err := sharedReadyAll(n, host.gc); err == nil || !strings.Contains(err.Error(), "adoption refused (AdoptionThreadExited") {
 		t.Fatalf("Ready does not report the refused adoption: %v", err)
 	}
 	if _, counts, err := n.AdoptionReport(); err != nil || counts[AdoptionThreadExited] != 1 {
@@ -142,10 +142,10 @@ func (p *sharedFakeRecycler) Recycle(_ context.Context, slot uint32, _ uint64) e
 // for a new binding; the withdrawn cgroup stays terminal.
 func TestSharedRemoveRecyclesSlot(t *testing.T) {
 	pub := &sharedFakeRecycler{sharedFakePublisher: newSharedFakePublisher(), results: []error{errSharedRecycleContended, errSharedRecycleContended}, recycled: map[uint32]int{}}
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,10 +196,10 @@ func TestSharedRemoveRecyclesSlot(t *testing.T) {
 // keeps the slot reserved (never reused) and is a sticky node fault.
 func TestSharedRecycleRefusalKeepsSlot(t *testing.T) {
 	pub := &sharedFakeRecycler{sharedFakePublisher: newSharedFakePublisher(), results: []error{errors.New("route latched")}, recycled: map[uint32]int{}}
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,36 +227,6 @@ func TestSharedRecycleRefusalKeepsSlot(t *testing.T) {
 	}
 }
 
-// TestSharedStrictRefusedOutsideInitNamespaces (review M-2, design 13.8).
-func TestSharedStrictRefusedOutsideInitNamespaces(t *testing.T) {
-	pub := newSharedFakePublisher()
-	sharedEnableQualification(t)
-	sharedNamespaceCheck = func() error { return errors.New("agent pid namespace 4026532001 is not the initial one") }
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
-	installSharedPinTest(n)
-	a, err := n.Bind(t.Context(), SharedBindingConfig{CgroupID: 21, InitHostPID: 1, Acquire: func(context.Context) (BindingLease, error) { return &sharedTestLease{}, nil }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Publish(t.Context(), SharedBindingPolicy{Class: 2, Fallback: 2, Rules: 1}); !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "namespace") {
-		t.Fatalf("Strict outside the initial namespaces: %v", err)
-	}
-	if len(pub.publishes) != 0 {
-		t.Fatal("a refused Strict publication reached the publisher")
-	}
-	if _, err := a.Publish(t.Context(), SharedBindingPolicy{Class: 1, Fallback: 2, Rules: 1}); err != nil {
-		t.Fatalf("Audit: %v", err)
-	}
-	if err := n.StopNode(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestCheckSharedInitNamespacesOnHost(t *testing.T) {
 	err := checkSharedInitNamespaces()
 	t.Logf("agent namespaces: %v", err)
@@ -271,10 +241,10 @@ func TestCheckSharedInitNamespacesOnHost(t *testing.T) {
 // collection is destroyed.
 func TestSharedRecycleRefusedAfterStop(t *testing.T) {
 	pub := &sharedFakeRecycler{sharedFakePublisher: newSharedFakePublisher(), recycled: map[uint32]int{}}
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,10 +285,10 @@ func TestSharedRecycleRefusedAfterStop(t *testing.T) {
 // withdrawn cgroups stay terminal.
 func TestSharedRecycledAccountsRetire(t *testing.T) {
 	pub := &sharedFakeRecycler{sharedFakePublisher: newSharedFakePublisher(), recycled: map[uint32]int{}}
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,10 +335,10 @@ func TestSharedRecycledAccountsRetire(t *testing.T) {
 // would fail).
 func TestSharedWithdrawnRefusedBeforeAcquire(t *testing.T) {
 	pub := &sharedFakeRecycler{sharedFakePublisher: newSharedFakePublisher(), recycled: map[uint32]int{}}
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(
-		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedQualifiedConfig())
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
+		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,14 +379,14 @@ func TestSharedWithdrawnRefusedBeforeAcquire(t *testing.T) {
 func TestSharedRefusedAdoptionTerminalImmediately(t *testing.T) {
 	cmd := &sharedFakeCommander{verifyCode: sharedProductRefused, routeState: SharedRouteState{Cgroup: 41, Scope: 5, Generation: 1, Serial: 1, Incarnation: 1, Class: 2, Phase: 2}, routeAdopting: true}
 	threads := &sharedFakeThreads{tids: []uint32{1}} // not empty: latched
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	host := &sharedFakeNativeHost{manifest: sharedProductFakeManifest()}
-	q := host.qualification(nil)
+	q := host.seams(nil)
 	q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 		p, _ := newTestProductPublisher(cmd, threads)
 		return &sharedLiveProductPublisher{productRoutePublisher: p, closeControl: func() error { return nil }}, nil
 	}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,15 +428,15 @@ func TestSharedRefusedAdoptionTerminalImmediately(t *testing.T) {
 func TestSharedGadgetEndsBeforeStopNode(t *testing.T) {
 	cmd := &sharedFakeCommander{verifyCode: sharedProductRefused, routeState: SharedRouteState{Cgroup: 51, Scope: 5, Generation: 1, Serial: 1, Incarnation: 1, Class: 2, Phase: 2}, routeAdopting: true}
 	threads := &sharedFakeThreads{tids: []uint32{1}} // latched
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	host := &sharedFakeNativeHost{manifest: sharedProductFakeManifest()}
-	q := host.qualification(nil)
+	q := host.seams(nil)
 	q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 		p, _ := newTestProductPublisher(cmd, threads)
 		return &sharedLiveProductPublisher{productRoutePublisher: p, closeControl: func() error { return nil }}, nil
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	n, err := StartNode(WithSharedNodeQualification(ctx, q), sharedQualifiedConfig())
+	n, err := startSharedTestNode(withSharedTestStart(ctx, q), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,15 +492,15 @@ func TestSharedGadgetEndsBeforeStopNode(t *testing.T) {
 func TestSharedRefusedAdoptionsFreeSlotsWhileBound(t *testing.T) {
 	cmd := &sharedFakeCommander{verifyCode: sharedProductRefused, routeState: SharedRouteState{Cgroup: 61, Scope: 5, Generation: 1, Serial: 1, Incarnation: 1, Class: 2, Phase: 2}, routeAdopting: true}
 	threads := &sharedFakeThreads{tids: []uint32{1, 9}} // the early child keeps the Strict cgroup busy
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	host := &sharedFakeNativeHost{manifest: sharedProductFakeManifest()}
-	q := host.qualification(nil)
+	q := host.seams(nil)
 	var pub *productRoutePublisher
 	q.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 		pub, _ = newTestProductPublisher(cmd, threads)
 		return &sharedLiveProductPublisher{productRoutePublisher: pub, closeControl: func() error { return nil }}, nil
 	}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

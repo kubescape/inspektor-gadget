@@ -1,7 +1,7 @@
 // Copyright 2026 The Inspektor Gadget authors
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build linux && !withoutebpf && !enforce_exec_shared_qualification
+//go:build linux && !withoutebpf
 
 package fullruntime
 

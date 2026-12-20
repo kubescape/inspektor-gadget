@@ -88,26 +88,25 @@ type sharedHostState struct {
 	// (SharedClassChangeAnnotation, with the K3 map and census command).
 	classChange    bool
 	startAttempted bool
-	// qualified is set only by startQualifiedSharedNode (qualification build
-	// plus explicit opt-in). It admits the candidate attach set, nothing else.
-	qualified bool
-	// product is set only by startProductSharedNode (product build, pinned
-	// kernel, WithSharedNodeHost): the live path with the exact product
-	// manifest and the product Ready semantics.
+	// product is set only by startLiveSharedNodeAttempt (StartNode with
+	// WithSharedNodeHost after the kernel gate, or a package test's start):
+	// the live path with the exact product manifest and the product Ready
+	// semantics.
 	product bool
 	live    *sharedLiveCandidate
-	// started receives the qualified startup result once: Start's error, or
-	// the operator Readiness result (sharedQualifiedOperator.Ready), which
+	// started receives the live startup result once: Start's error, or
+	// the operator Readiness result (sharedLiveOperator.Ready), which
 	// the gadget context evaluates right before it publishes the gadget as
 	// running.
 	started chan error
 	// stopGadget tears down the host gadget (the manager detach), set as
-	// soon as SharedNodeQualification.Run returns it. It lives outside the
+	// soon as the host run returns it. It lives outside the
 	// live candidate, which startLiveCandidate installs concurrently.
 	stopGadget    func(context.Context) error
 	gadgetStopped bool
-	// newPublisher is the qualification route publisher factory
-	// (SharedNodeQualification.Publisher); nil keeps Publish unavailable.
+	// newPublisher is a package test's route publisher factory
+	// (sharedNodeSeams.Publisher); nil selects the product publisher for an
+	// object with the product commands.
 	newPublisher func(operators.GadgetContext) (SharedRoutePublisher, error)
 	// newReaper builds the product reaper over the started host gadget
 	// context; nil selects borrowSharedCandidateReaper. Tests only override it.
@@ -160,11 +159,9 @@ type sharedHostState struct {
 	strictRefused error
 }
 
-// liveHost reports whether the node runs the live collection path: a
-// qualified node in a qualification build, or a product node in a product
-// build (mutual exclusion: never both).
+// liveHost reports whether the node runs the live (product) collection path.
 func (h *sharedHostState) liveHost() bool {
-	return h != nil && ((h.qualified && sharedQualificationBuild) || (h.product && !sharedQualificationBuild))
+	return h != nil && h.product
 }
 
 // sharedLiveCandidate is the one node-wide candidate collection, owned by the
@@ -392,9 +389,9 @@ func sharedCandidateAttached(name string) bool {
 
 const sharedProgramDisabled = "gadget_program_disabled"
 
-// validateSharedCandidateAttachSet is qualification-only admission: exactly the
-// pinned attach set plus the pinned syscall commands is enabled. It is not the
-// product resource validator.
+// validateSharedCandidateAttachSet is the live attach-set admission: exactly
+// the pinned attach set plus the pinned syscall commands is enabled. The
+// product name sets are validateSharedProductManifest.
 func validateSharedCandidateAttachSet(resources *operators.NativeResources) error {
 	if resources == nil {
 		return fmt.Errorf("missing shared candidate manifest")
@@ -529,12 +526,10 @@ func (n *NodeEnforcer) admitSharedResources(resources *operators.NativeResources
 			}
 		}()
 	}
-	// Product admission (every path but the tagged qualification one)
-	// refuses diagnostic-twin maps by name before any allowlist.
-	if n.host == nil || !n.host.qualified || !sharedQualificationBuild {
-		if err := refuseSharedProductForbiddenMaps(resources); err != nil {
-			return err
-		}
+	// Product admission refuses diagnostic-twin maps by name before any
+	// allowlist.
+	if err := refuseSharedProductForbiddenMaps(resources); err != nil {
+		return err
 	}
 	if n.config.RecoveryDevelopment {
 		if err := validateSharedRecoveryImageGeometry(n.config.Profile, resources); err != nil {
@@ -542,8 +537,6 @@ func (n *NodeEnforcer) admitSharedResources(resources *operators.NativeResources
 		}
 		return fmt.Errorf("recovered native supervisor and link retention are not implemented: %w", ErrSharedNativeUnavailable)
 	}
-	// Set only by startQualifiedSharedNode in a qualification build, or by
-	// startProductSharedNode in a product build.
 	live := n.host.liveHost()
 	if hasSharedOpaqueTaskMaps(resources) && !live {
 		var err error
@@ -785,16 +778,9 @@ func instantiateSharedNode(gc operators.GadgetContext, metadata *viper.Viper, no
 	if err = node.admitSharedResources(resources); err != nil {
 		return nil, err
 	}
-	// The qualified candidate (qualification builds only) is admitted on the
-	// product gate's checks (the product node was checked above); no other
-	// shared node runs a collection.
+	// No other shared node runs a collection.
 	if !node.host.product {
-		if !node.host.qualified || !sharedQualificationBuild {
-			return nil, fmt.Errorf("shared image requires a product or qualification node")
-		}
-		if err = verifySharedCandidateKernel(); err != nil {
-			return nil, err
-		}
+		return nil, fmt.Errorf("shared image requires a product node")
 	}
 	node.mu.Lock()
 	defer node.mu.Unlock()
@@ -808,49 +794,42 @@ func instantiateSharedNode(gc operators.GadgetContext, metadata *viper.Viper, no
 }
 
 // sharedOperatorInstance is the operator instance of a claimed shared node:
-// sharedQualifiedOperator only for a live node (a qualified node in a
-// qualification build, or a product node).
+// sharedLiveOperator only for a live (product) node.
 func sharedOperatorInstance(node *NodeEnforcer) operators.DataOperatorInstance {
 	if node.host.liveHost() {
-		return sharedQualifiedOperator{node}
+		return sharedLiveOperator{node}
 	}
 	return node
 }
 
-// sharedQualifiedOperator is the live node's operator instance (qualified
-// or product; the name predates the product node). The gadget context stops
-// a gadget whose operator Readiness fails right after Start, while
-// NodeEnforcer.Ready fails until the node is enforcing (a qualified node
-// never is; a product node may be Ready with zero bindings but still fails
-// on, e.g., a refused Strict namespace), so the host gadget, and with it the
+// sharedLiveOperator is the live node's operator instance. The gadget
+// context stops a gadget whose operator Readiness fails right after Start,
+// while NodeEnforcer.Ready fails until the node is enforcing (a product node
+// may be Ready with zero bindings but still fails on, e.g., a refused Strict
+// namespace), so the host gadget, and with it the
 // live collection, would be torn down before any Bind. Its operator
 // readiness is therefore startup readiness only: the live candidate exists
 // and every receipt, the product reaper and credit at exit are healthy.
 // Enforcement readiness stays NodeEnforcer.Ready.
-type sharedQualifiedOperator struct{ *NodeEnforcer }
+type sharedLiveOperator struct{ *NodeEnforcer }
 
-func (o sharedQualifiedOperator) Ready(gc operators.GadgetContext) error {
+func (o sharedLiveOperator) Ready(gc operators.GadgetContext) error {
 	n := o.NodeEnforcer
 	n.mu.Lock()
 	var err error
 	var health sharedLiveHealth
-	var product bool
 	var strictRefused error
 	if n.host == nil || n.host.context != gc || n.host.live == nil || n.closing || n.closed {
 		err = fmt.Errorf("shared candidate startup incomplete")
 	} else {
 		health = n.liveHealthLocked()
-		product, strictRefused = n.host.product, n.host.strictRefused
+		strictRefused = n.host.strictRefused
 	}
 	n.mu.Unlock()
-	switch {
-	case err != nil:
-	case product:
+	if err == nil {
 		// Product startup: the NotReady inputs, the Strict namespace and
 		// the kernel controls only; Degraded never fails startup.
 		err = sharedProductReady(health, strictRefused)
-	default:
-		err = health.check()
 	}
 	// StartNode reports success only after this gate, right before the gadget
 	// context publishes the gadget as running; a failure ends the gadget.
@@ -858,7 +837,7 @@ func (o sharedQualifiedOperator) Ready(gc operators.GadgetContext) error {
 	return err
 }
 
-// signalStarted delivers the qualified startup result to StartNode once.
+// signalStarted delivers the live startup result to StartNode once.
 func (n *NodeEnforcer) signalStarted(err error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -897,7 +876,7 @@ func (n *NodeEnforcer) Start(gc operators.GadgetContext) error {
 	admitted := n.host.admitted
 	n.mu.Unlock()
 	defer func() { cancel(); n.mu.Lock(); n.host.startup = sharedStartupOperation{}; close(done); n.mu.Unlock() }()
-	if n.host.qualified || n.host.product {
+	if n.host.product {
 		err := n.startLiveCandidate(gc, admitted)
 		if err != nil {
 			// Success is signalled by the operator Readiness, not here.
@@ -956,13 +935,9 @@ func (n *NodeEnforcer) Ready(gc operators.GadgetContext) error {
 	if n.host.live != nil {
 		// Receipt and witness reads run outside n.mu.
 		health := n.liveHealthLocked()
-		product, strictRefused := n.host.product, n.host.strictRefused
+		strictRefused := n.host.strictRefused
 		n.mu.Unlock()
-		if product {
-			return sharedProductReady(health, strictRefused)
-		}
-		// A live qualification collection still has no published policy.
-		return errors.Join(ErrSharedNativeUnavailable, health.check(), n.adoptionDegraded(), n.revisionDegraded(), n.verdictLossDegraded(), n.overlayDegraded())
+		return sharedProductReady(health, strictRefused)
 	}
 	n.mu.Unlock()
 	// Routing, union evaluator adaptation, qualified history publication and
@@ -1349,7 +1324,7 @@ func (n *NodeEnforcer) startLiveCandidate(gc operators.GadgetContext, admitted *
 	newPublisher := n.host.newPublisher
 	if newPublisher == nil && sharedHasProductCommands(admitted) {
 		// G1: an object with the product publisher gets the adopting product
-		// publisher; a qualification override (SharedNodeQualification.Publisher)
+		// publisher; a package test's override (sharedNodeSeams.Publisher)
 		// still wins.
 		newPublisher = func(gc operators.GadgetContext) (SharedRoutePublisher, error) {
 			if n.host.newProductPublisher != nil {
@@ -1759,7 +1734,7 @@ func (n *NodeEnforcer) liveHealthFault() error {
 	return errors.Join(result, n.host.live.recycleFault)
 }
 
-// livePublisher returns the live qualification route publisher. Withdrawal
+// livePublisher returns the live route publisher. Withdrawal
 // (publish=false) stays reachable while the node stops, until teardown.
 func (n *NodeEnforcer) livePublisher(publish bool) (SharedRoutePublisher, error) {
 	n.mu.Lock()
@@ -1787,8 +1762,8 @@ func (n *NodeEnforcer) checkLiveRoute(slot uint32, want SharedRouteState) error 
 }
 
 // checkLiveReceipts is the node health every binding depends on: the NotReady
-// inputs only. A Degraded input is a warning, reported by NodeEnforcer.Degraded
-// (or a qualification node's Ready). As a binding Fault it would make every
+// inputs only. A Degraded input is a warning, reported by
+// NodeEnforcer.Degraded. As a binding Fault it would make every
 // container on the node unprotected for what one container did.
 func (n *NodeEnforcer) checkLiveReceipts() error {
 	n.mu.Lock()
@@ -1828,15 +1803,6 @@ func (n *NodeEnforcer) liveHealthLocked() sharedLiveHealth {
 		h.image = image
 	}
 	return h
-}
-
-// check joins every health input (qualified Ready and startup readiness).
-func (h sharedLiveHealth) check() error {
-	if h.unavailable {
-		return ErrSharedNativeUnavailable
-	}
-	notReady, degraded := h.checks()
-	return errors.Join(append(notReady, degraded...)...)
 }
 
 // checks reads every health input once and routes each failure (unwrapped)
@@ -1918,29 +1884,22 @@ func (n *NodeEnforcer) reserveLiveRoute(a *sharedPhysicalScope) error {
 	return fmt.Errorf("shared route slots exhausted: %w", ErrSharedBindingCapacity)
 }
 
-// startQualifiedSharedNode loads the shared candidate collection once per node
-// through the host's gadget context. Reached only from a qualification build
-// with an explicit WithSharedNodeQualification opt-in.
-func startQualifiedSharedNode(ctx context.Context, config SharedNodeConfig, q SharedNodeQualification) (*NodeEnforcer, error) {
-	return startLiveSharedNode(ctx, config, q.Run, q, false)
-}
-
 // startProductSharedNode loads the shared product collection once per node
-// through the host's gadget context, with no seam. Reached only from a
-// product build with WithSharedNodeHost, after the kernel gate.
+// through the host's gadget context, with no seam (the zero sharedNodeSeams).
+// Reached only from StartNode with WithSharedNodeHost, after the kernel gate.
 func startProductSharedNode(ctx context.Context, config SharedNodeConfig, h SharedNodeHost) (*NodeEnforcer, error) {
-	return startLiveSharedNode(ctx, config, h.Run, SharedNodeQualification{}, true)
+	return startLiveSharedNode(ctx, config, h.Run, sharedNodeSeams{})
 }
 
-// startLiveSharedNode is the shared body of the qualified and the product
-// start: seams is the qualification seam set (empty for product). It retries
+// startLiveSharedNode is the body of the product start: seams is empty for
+// StartNode and holds a package test's fakes otherwise. It retries
 // the whole host start (startLiveSharedNodeOnce) on a capacity refusal with
 // the bounded sharedNodeAttachRetry, outside the host manager's lifecycle
 // lock: each refused attempt has returned from run's StartGadget and been
 // torn down (StopNode joined) before the wait, and every attempt uses a fresh
 // NodeEnforcer. ctx cancels a wait at once. A failed teardown ends the retry
 // (no further attempt may run beside something possibly still attached).
-func startLiveSharedNode(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams SharedNodeQualification, product bool) (*NodeEnforcer, error) {
+func startLiveSharedNode(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams sharedNodeSeams) (*NodeEnforcer, error) {
 	// Validate the config once before any run; the handle is discarded
 	// (every attempt builds its own in startLiveSharedNodeOnce).
 	if _, err := NewNodeEnforcer(config); err != nil {
@@ -1970,7 +1929,7 @@ func startLiveSharedNode(ctx context.Context, config SharedNodeConfig, run func(
 	var node *NodeEnforcer
 	var final error
 	err := retry.Run(ctx, func() error {
-		n, startErr, stopErr := startLiveSharedNodeOnce(ctx, config, run, seams, product, settleRefused)
+		n, startErr, stopErr := startLiveSharedNodeOnce(ctx, config, run, seams, settleRefused)
 		if startErr == nil {
 			node = n
 			return nil
@@ -2010,20 +1969,20 @@ func startLiveSharedNode(ctx context.Context, config SharedNodeConfig, run func(
 // startLiveSharedNodeOnce runs one host start (run: the host's one
 // StartGadget call) of a fresh NodeEnforcer. On failure it returns the start
 // error and the result of the joined teardown (StopNode).
-func startLiveSharedNodeOnce(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams SharedNodeQualification, product bool, settleRefused error) (*NodeEnforcer, error, error) {
-	n, err, stopErr := startLiveSharedNodeAttempt(ctx, config, run, seams, product, settleRefused)
+func startLiveSharedNodeOnce(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams sharedNodeSeams, settleRefused error) (*NodeEnforcer, error, error) {
+	n, err, stopErr := startLiveSharedNodeAttempt(ctx, config, run, seams, settleRefused)
 	// The settle program is optional: a load or attach error that names it is
 	// retried once without it, after a clean teardown. A text match: the
 	// loader gives no typed error, only the program name in its message.
 	if settleRefused == nil && err != nil && stopErr == nil && strings.Contains(err.Error(), sharedFsmountSettleProgram) {
-		n, err, stopErr = startLiveSharedNodeAttempt(ctx, config, run, seams, product, err)
+		n, err, stopErr = startLiveSharedNodeAttempt(ctx, config, run, seams, err)
 	}
 	return n, err, stopErr
 }
 
 // startLiveSharedNodeAttempt is one host start. settleRefused, when not nil,
 // omits the settle program and is logged as the reason.
-func startLiveSharedNodeAttempt(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams SharedNodeQualification, product bool, settleRefused error) (*NodeEnforcer, error, error) {
+func startLiveSharedNodeAttempt(ctx context.Context, config SharedNodeConfig, run func(context.Context, gadgetcontext.Option) (func(context.Context) error, <-chan error, error), seams sharedNodeSeams, settleRefused error) (*NodeEnforcer, error, error) {
 	n, err := NewNodeEnforcer(config)
 	if err != nil {
 		return nil, err, nil
@@ -2031,7 +1990,7 @@ func startLiveSharedNodeAttempt(ctx context.Context, config SharedNodeConfig, ru
 	n.host.fsmountSettleChecked, n.host.fsmountSettleRefused = true, settleRefused
 	q := seams
 	started := make(chan error, 1)
-	n.host.qualified, n.host.product = !product, product
+	n.host.product = true
 	n.host.started, n.host.newPublisher, n.host.newReaper, n.host.exitCredit = started, q.Publisher, q.newReaper, q.exitCredit
 	n.host.capsuleStats = q.capsuleStats
 	n.host.birthParkStats = q.birthParkStats
@@ -2144,7 +2103,7 @@ func sharedAdmittedCopy(r *operators.NativeResources) *operators.NativeResources
 
 // overlayDegraded is the node's overlay-layout-unavailable reason as a
 // Degraded condition (G020 ruling): reported by Ready only, never part of
-// sharedLiveHealth.check, so it never fails qualified startup. Without a
+// sharedLiveHealth.check, so it never fails startup. Without a
 // layout every image fact is UNKNOWN and a FromImage policy is refused at
 // publish (productImageIndex.build); every other policy publishes.
 func (n *NodeEnforcer) overlayDegraded() error {

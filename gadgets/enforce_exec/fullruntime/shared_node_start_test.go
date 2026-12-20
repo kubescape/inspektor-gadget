@@ -27,11 +27,10 @@ import (
 )
 
 const (
-	sharedCandidateGadgetYAML           = "candidate/gadget.yaml"
-	sharedCandidateDiagnosticGadgetYAML = "candidate/gadget.diagnostic.yaml"
+	sharedCandidateGadgetYAML = "candidate/gadget.yaml"
 )
 
-// sharedCandidateQualificationProfile is the geometry candidate/gadget.yaml
+// sharedProductTestProfile is the geometry candidate/gadget.yaml
 // declares: the product q(128,32) object (g19pkg128), 2 bindings x 128 TASK /
 // 32 WORK, with the product revision headroom (sharedProductPolicySlots) and
 // burst-sized tombstone table (which equals the legacy 32 x TASKS default at
@@ -40,7 +39,7 @@ const (
 // the WORK quota must be a power of two (the verdict source refuses any
 // other: se_owk_begin's frame), so W = 32 (capacity 15) is the smallest
 // product WORK quota; 16 gave 7.
-func sharedCandidateQualificationProfile() SharedProfile {
+func sharedProductTestProfile() SharedProfile {
 	p := sharedProductProfileFor(128, 32)
 	p.ExitTombstones = sharedProductExitTombstones
 	return p
@@ -155,13 +154,9 @@ func sharedCandidateObjectProfiles() []SharedProfile {
 // mergedSharedCandidateMetadataFor is the candidate image's gadget.yaml: the
 // product metadata merged with the packaged attach declaration and, for a
 // diagnostic twin (live bootstrap, TC programs), both diagnostic overlays.
-func mergedSharedCandidateMetadataFor(t *testing.T, diagnostic bool) *viper.Viper {
+func mergedSharedCandidateMetadataFor(t *testing.T) *viper.Viper {
 	t.Helper()
-	paths := []string{sharedCandidateGadgetYAML, candidatePackaging}
-	if diagnostic {
-		paths = append(paths, sharedCandidateDiagnosticGadgetYAML, candidateDiagnosticPackaging)
-	}
-	return loadCandidateMetadata(t, paths...)
+	return loadCandidateMetadata(t, sharedCandidateGadgetYAML, candidatePackaging)
 }
 
 // packagingForObject applies sharedPackagingForObject to merged metadata
@@ -175,7 +170,7 @@ func packagingForObject(t *testing.T, merged *viper.Viper, spec *ebpf.Collection
 	return out
 }
 
-// candidateProbeLinks pins the non-trampoline links the qualified loader
+// candidateProbeLinks pins the non-trampoline links the live loader
 // attaches besides the trampoline attach set: TestOpaqueRealPolicyVerdictAttached
 // (4 failure-frame kprobes, the reader success tp_btf, the credit-at-exit
 // sched_process_exit tp_btf) and attachChildSource (raw_tp
@@ -201,11 +196,9 @@ func sharedMergedTailCalls(t *testing.T, merged *viper.Viper) []operators.Native
 }
 
 func TestSharedCandidateMergedMetadataDeclaration(t *testing.T) {
-	merged := mergedSharedCandidateMetadataFor(t, false)
-	for _, diagnostic := range []bool{false, true} {
-		if got := sharedMergedTailCalls(t, mergedSharedCandidateMetadataFor(t, diagnostic)); !reflect.DeepEqual(got, sharedProductTailCalls) {
-			t.Fatalf("merged tail_calls (diagnostic %v) %+v, pinned %+v", diagnostic, got, sharedProductTailCalls)
-		}
+	merged := mergedSharedCandidateMetadataFor(t)
+	if got := sharedMergedTailCalls(t, merged); !reflect.DeepEqual(got, sharedProductTailCalls) {
+		t.Fatalf("merged tail_calls %+v, pinned %+v", got, sharedProductTailCalls)
 	}
 	if fmt.Sprint(sharedCandidateProbeSet) != fmt.Sprint(candidateProbeLinks) {
 		t.Fatalf("product probe set %v, pinned %v", sharedCandidateProbeSet, candidateProbeLinks)
@@ -233,29 +226,18 @@ func TestSharedCandidateMergedMetadataDeclaration(t *testing.T) {
 	}
 	for name := range sharedCandidateProbeSet {
 		if disabled[name] {
-			t.Errorf("merged metadata disables qualified probe %s", name)
+			t.Errorf("merged metadata disables pinned probe %s", name)
 		}
 	}
 	if !disabled["se_command"] {
 		t.Error("product metadata leaves the protocol command se_command enabled")
 	}
-	diagnostic := candidateDisabled(mergedSharedCandidateMetadataFor(t, true))
 	for name := range sharedCandidateCommandSet {
-		if merged.IsSet("programs."+name) || disabled[name] || diagnostic[name] {
+		if merged.IsSet("programs."+name) || disabled[name] {
 			t.Errorf("metadata declares or disables the pinned command %s", name)
 		}
 	}
-	for name := range disabled {
-		if !diagnostic[name] {
-			t.Errorf("diagnostic metadata lost the product disable of %s", name)
-		}
-	}
-	for name := range diagnostic {
-		if sharedCandidateAttached(name) {
-			t.Errorf("diagnostic metadata disables attach-set program %s", name)
-		}
-	}
-	for key, want := range sharedGeometryAnnotations(sharedCandidateQualificationProfile()) {
+	for key, want := range sharedGeometryAnnotations(sharedProductTestProfile()) {
 		if got := merged.GetString(key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
@@ -287,34 +269,30 @@ func sharedCandidateManifest(spec *ebpf.CollectionSpec, disabled map[string]bool
 }
 
 // TestSharedCandidateMergedMetadataObjects pins that the merged metadata leaves
-// exactly the qualified loader's steady state enabled in each real candidate
+// exactly the live loader's steady state enabled in each real candidate
 // object: the 8 trampoline links (task_free 2) plus the 8 pinned
 // kprobe/raw_tp/tp_btf links, the one pinned syscall command, every other
-// program disabled, and that qualification admission accepts that manifest.
-// IG_ENFORCE_EXEC_PRODUCT_OBJECTS take the product metadata and must also be
-// TC-free, recovery-free and pool-reaper-free; IG_ENFORCE_EXEC_CANDIDATE_OBJECTS
-// (diagnostic twins) take the diagnostic merge; a diagnostic disable must
-// name a program of at least one of them (twins differ in their TEST_RUN
-// programs), a product disable a program of every product object.
+// program disabled.
+// IG_ENFORCE_EXEC_PRODUCT_OBJECTS (comma-separated paths) take the product
+// metadata and must also be TC-free, recovery-free and pool-reaper-free; a
+// disable must name a program of every object.
 func TestSharedCandidateMergedMetadataObjects(t *testing.T) {
-	product, diagnostic := os.Getenv("IG_ENFORCE_EXEC_PRODUCT_OBJECTS"), os.Getenv("IG_ENFORCE_EXEC_CANDIDATE_OBJECTS")
-	if product == "" && diagnostic == "" {
-		t.Skip("set IG_ENFORCE_EXEC_PRODUCT_OBJECTS and/or IG_ENFORCE_EXEC_CANDIDATE_OBJECTS=/path/<object>.bpf.o[,...] for the merged attach set")
+	product := os.Getenv("IG_ENFORCE_EXEC_PRODUCT_OBJECTS")
+	if product == "" {
+		t.Skip("set IG_ENFORCE_EXEC_PRODUCT_OBJECTS=/path/<object>.bpf.o[,...] for the merged attach set")
 	}
-	diagnosticPrograms := map[string]bool{}
-	for _, object := range candidateObjectPaths(product, diagnostic) {
-		path := object.path
+	for _, path := range strings.Split(product, ",") {
 		spec, err := ebpf.LoadCollectionSpec(path)
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
 		// G019 gap 4: a frozen non-product object without the interpreter
 		// continuation takes the merge without exactly its entries.
-		merged := packagingForObject(t, mergedSharedCandidateMetadataFor(t, object.diagnostic), spec, path)
+		merged := packagingForObject(t, mergedSharedCandidateMetadataFor(t), spec, path)
 		disabled := candidateDisabled(merged)
 		trampolines, probes, commands := map[string]string{}, map[string]string{}, map[string]ebpf.ProgramType{}
 		for name, p := range spec.Programs {
-			if !object.diagnostic && (p.Type == ebpf.SchedCLS || strings.HasPrefix(name, "se_rm_") || strings.HasPrefix(name, sharedPoolReaperProgramPrefix)) {
+			if p.Type == ebpf.SchedCLS || strings.HasPrefix(name, "se_rm_") || strings.HasPrefix(name, sharedPoolReaperProgramPrefix) {
 				t.Errorf("%s: product object has %s (%s)", path, name, p.SectionName)
 			}
 			if disabled[name] {
@@ -329,11 +307,9 @@ func TestSharedCandidateMergedMetadataObjects(t *testing.T) {
 				probes[name] = p.SectionName
 			}
 		}
-		if !object.diagnostic {
-			for name := range spec.Maps {
-				if strings.HasPrefix(name, "se_rm_") || strings.HasPrefix(name, "se_pool_reap") {
-					t.Errorf("%s: product object has map %s", path, name)
-				}
+		for name := range spec.Maps {
+			if strings.HasPrefix(name, "se_rm_") || strings.HasPrefix(name, "se_pool_reap") {
+				t.Errorf("%s: product object has map %s", path, name)
 			}
 		}
 		pinned, err := sharedCandidateCommandsOf(sharedCandidateManifest(spec, nil).Programs)
@@ -355,10 +331,7 @@ func TestSharedCandidateMergedMetadataObjects(t *testing.T) {
 			t.Errorf("%s: enabled non-trampoline links %v, pinned %v", path, probes, candidateProbeLinks)
 		}
 		for name := range disabled {
-			switch {
-			case object.diagnostic:
-				diagnosticPrograms[name] = diagnosticPrograms[name] || spec.Programs[name] != nil
-			case spec.Programs[name] == nil:
+			if spec.Programs[name] == nil {
 				t.Errorf("%s: disabled %s is not a program of the object (stale metadata)", path, name)
 			}
 		}
@@ -407,8 +380,8 @@ func TestSharedCandidateMergedMetadataObjects(t *testing.T) {
 				t.Errorf("%s: product control admission under profile %s: %v", path, matched[0], err)
 			}
 		}
-		// A product (untagged or not opted-in) node refuses the same image.
-		n, err := NewNodeEnforcer(sharedQualifiedConfig())
+		// A node that is not live refuses the same image.
+		n, err := NewNodeEnforcer(sharedTestConfig())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -418,21 +391,40 @@ func TestSharedCandidateMergedMetadataObjects(t *testing.T) {
 			t.Logf("%s: product node refuses: %v", path, err)
 		}
 	}
-	for name, present := range diagnosticPrograms {
-		if !present {
-			t.Errorf("diagnostic disable %s is not a program of any diagnostic object (stale metadata)", name)
-		}
-	}
 }
 
-func sharedEnableQualification(t *testing.T) {
+// sharedReadyAll is the live node's whole health view: Ready (NotReady
+// inputs) joined with Degraded (warnings). nil when the node is healthy.
+func sharedReadyAll(n *NodeEnforcer, gc operators.GadgetContext) error {
+	return errors.Join(n.Ready(gc), n.Degraded(gc))
+}
+
+type sharedTestStartKey struct{}
+
+// withSharedTestStart carries a package test's fake start (seams.Run and its
+// witness fakes) to startSharedTestNode. The key and the setter exist only
+// in this test package.
+func withSharedTestStart(ctx context.Context, seams sharedNodeSeams) context.Context {
+	return context.WithValue(ctx, sharedTestStartKey{}, seams)
+}
+
+// startSharedTestNode is StartNode for package tests: with a fake start it
+// runs the live product start with those seams and no kernel gate;
+// otherwise it is StartNode.
+func startSharedTestNode(ctx context.Context, config SharedNodeConfig) (*NodeEnforcer, error) {
+	if seams, ok := ctx.Value(sharedTestStartKey{}).(sharedNodeSeams); ok && seams.Run != nil {
+		return startLiveSharedNode(ctx, config, seams.Run, seams)
+	}
+	return StartNode(ctx, config)
+}
+
+func sharedEnableTestStart(t *testing.T) {
 	t.Helper()
-	old, oldNS := sharedQualificationBuild, sharedNamespaceCheck
-	sharedQualificationBuild = true
+	oldNS := sharedNamespaceCheck
 	// Host tests may run in a container: the agent namespace precondition
 	// (design 13.8) has its own test.
 	sharedNamespaceCheck = func() error { return nil }
-	t.Cleanup(func() { sharedQualificationBuild, sharedNamespaceCheck = old, oldNS })
+	t.Cleanup(func() { sharedNamespaceCheck = oldNS })
 }
 
 func sharedCandidateFakeManifest() *operators.NativeResources {
@@ -462,12 +454,12 @@ func sharedCandidateFakeManifestWithoutCommands() *operators.NativeResources {
 		r.Programs[name] = operators.NativeProgramResource{Type: uint32(typ), Target: target}
 	}
 	r.Programs["opaque_real_owner_policy_strict"] = operators.NativeProgramResource{Type: uint32(ebpf.LSM), Target: sharedProgramDisabled}
-	geometry, _, err := sharedOpaqueOwnerGeometry(sharedCandidateQualificationProfile())
+	geometry, _, err := sharedOpaqueOwnerGeometry(sharedProductTestProfile())
 	if err != nil {
 		panic(err)
 	}
 	maps.Copy(r.Maps, geometry)
-	maps.Copy(r.Maps, sharedExitCreditGeometry(sharedCandidateQualificationProfile()))
+	maps.Copy(r.Maps, sharedExitCreditGeometry(sharedProductTestProfile()))
 	r.Maps[sharedCapsuleStatsMap] = operators.NativeMapResource{Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 8 * SharedCapsuleCounters, MaxEntries: 1}
 	// The root barrier (every D1 object): its denial and fault counters and
 	// its self-test probe (gadgets/common/root_barrier.h).
@@ -684,9 +676,17 @@ func (h *sharedFakeNativeHost) newReaper(_ operators.GadgetContext, config Reape
 	return h.reaper, nil
 }
 
-// qualification is the test seam over this host.
-func (h *sharedFakeNativeHost) qualification(publisher func(operators.GadgetContext) (SharedRoutePublisher, error)) SharedNodeQualification {
-	return SharedNodeQualification{Run: h.run, Publisher: publisher, newReaper: h.newReaper, exitCredit: h.exitCredit, capsuleStats: h.capsuleStats, birthParkStats: h.birthParkStats, factStats: h.factStats, failClosed: h.failClosed, verdictCounters: h.verdictCounters, rootBarrier: h.verifyRootBarrier, rootBarrierFaults: h.rootBarrierFaults, execMap: h.verifyExecMap, execMapFaults: h.execMapFaults}
+// seams is the fake start over this host. Without publisher the product
+// object's publisher is a fake one: the fake host publishes no product
+// command.
+func (h *sharedFakeNativeHost) seams(publisher func(operators.GadgetContext) (SharedRoutePublisher, error)) sharedNodeSeams {
+	s := sharedNodeSeams{Run: h.run, Publisher: publisher, newReaper: h.newReaper, exitCredit: h.exitCredit, capsuleStats: h.capsuleStats, birthParkStats: h.birthParkStats, factStats: h.factStats, failClosed: h.failClosed, verdictCounters: h.verdictCounters, rootBarrier: h.verifyRootBarrier, rootBarrierFaults: h.rootBarrierFaults, execMap: h.verifyExecMap, execMapFaults: h.execMapFaults}
+	if publisher == nil {
+		s.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
+			return newSharedFakePublisher(), nil
+		}
+	}
+	return s
 }
 
 func (h *sharedFakeNativeHost) run(ctx context.Context, opt gadgetcontext.Option) (func(context.Context) error, <-chan error, error) {
@@ -759,26 +759,18 @@ func (h *sharedFakeNativeHost) run(ctx context.Context, opt gadgetcontext.Option
 	return stop, done, nil
 }
 
-func sharedQualifiedConfig() SharedNodeConfig {
-	return SharedNodeConfig{Profile: sharedCandidateQualificationProfile(), ABI3Development: true, Image: "local/shared-candidate:abi3-development"}
+func sharedTestConfig() SharedNodeConfig {
+	return SharedNodeConfig{Profile: sharedProductTestProfile(), ABI3Development: true, Image: "local/shared-candidate:abi3-development"}
 }
 
 func TestSharedStartNodeProductDefaultUnavailable(t *testing.T) {
-	old := sharedQualificationBuild
-	sharedQualificationBuild = false // a product build, even under the tag
-	t.Cleanup(func() { sharedQualificationBuild = old })
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	// No build tag: the explicit opt-in is ignored and nothing is loaded.
-	ctx := WithSharedNodeQualification(t.Context(), host.qualification(nil))
-	if _, err := StartNode(ctx, sharedQualifiedConfig()); !errors.Is(err, ErrSharedNativeUnavailable) || host.runs != 0 {
-		t.Fatalf("product StartNode: err=%v runs=%d", err, host.runs)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	// Without WithSharedNodeHost nothing is loaded.
+	if _, err := startSharedTestNode(t.Context(), sharedTestConfig()); !errors.Is(err, ErrSharedNativeUnavailable) || host.runs != 0 {
+		t.Fatalf("StartNode without a host: err=%v runs=%d", err, host.runs)
 	}
-	sharedEnableQualification(t)
-	if _, err := StartNode(t.Context(), sharedQualifiedConfig()); !errors.Is(err, ErrSharedNativeUnavailable) || host.runs != 0 {
-		t.Fatalf("qualification build without opt-in: err=%v runs=%d", err, host.runs)
-	}
-	// A product node (no qualification) still refuses the candidate manifest.
-	n, err := NewNodeEnforcer(sharedQualifiedConfig())
+	// A product node refuses the candidate manifest.
+	n, err := NewNodeEnforcer(sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -787,22 +779,22 @@ func TestSharedStartNodeProductDefaultUnavailable(t *testing.T) {
 	}
 }
 
-func TestSharedStartNodeQualifiedLoadsOneCollection(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	ctx := WithSharedNodeQualification(t.Context(), host.qualification(nil))
-	n, err := StartNode(ctx, sharedQualifiedConfig())
+func TestSharedStartNodeLoadsOneCollection(t *testing.T) {
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	ctx := withSharedTestStart(t.Context(), host.seams(nil))
+	n, err := startSharedTestNode(ctx, sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if host.runs != 1 || len(host.attached) != 21 || len(n.host.live.receipts) != 21 { // S1: + the tp_btf/sched_process_fork witness, - the merged failure terminal; + the 7 root barrier links; + the 2 mapping gate links; + the 2 mntns_install links (setns target)
+	if host.runs != 1 || len(host.attached) != 22 || len(n.host.live.receipts) != 22 { // S1: + the tp_btf/sched_process_fork witness, - the merged failure terminal; + the 7 root barrier links; + the 2 mapping gate links; + the 2 mntns_install links (setns target); + the optional fsmount settle link
 		t.Fatalf("runs=%d attached=%d receipts=%d", host.runs, len(host.attached), len(n.host.live.receipts))
 	}
 	if n.host.live.reaper == nil || n.host.live.reaper.reaper != host.reaper {
 		t.Fatal("live node runs no product reaper")
 	}
 	waitReaper(t, "first sweep", func() bool { s, _ := host.reaper.Stats(); return s.Sweeps >= 1 })
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) {
+	if err := n.Ready(host.gc); err != nil {
 		t.Fatalf("live node Ready: %v", err)
 	}
 	installSharedPinTest(n)
@@ -831,7 +823,7 @@ func TestSharedStartNodeQualifiedLoadsOneCollection(t *testing.T) {
 	if s := a.Inspect(); !errors.As(s.Fault, &notReady) || notReady.Target != "bpf_lsm_bprm_check_security" || s.Attached {
 		t.Fatalf("removed link inspect: %+v", s)
 	}
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || !errors.As(err, &notReady) {
+	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNodeNotReady) || !errors.As(err, &notReady) {
 		t.Fatalf("removed link Ready: %v", err)
 	}
 	host.removedLinkID = 0
@@ -854,17 +846,17 @@ func TestSharedStartNodeQualifiedLoadsOneCollection(t *testing.T) {
 	}
 }
 
-func TestSharedStartNodeQualifiedCapacityRefusal(t *testing.T) {
-	sharedEnableQualification(t)
+func TestSharedStartNodeCapacityRefusal(t *testing.T) {
+	sharedEnableTestStart(t)
 	// The kernel probe of the optional settle program is not under test.
 	sharedStubFsmountSettle(t, nil)
 	refusal := &nativeattach.ErrAttachCapacity{Target: "bprm_execve", Err: syscall.E2BIG}
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest(), refuse: refusal}
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest(), refuse: refusal}
 	// StartNode retries the whole host start outside the lifecycle lock:
 	// every refused attempt is torn down before the next one.
-	q := host.qualification(nil)
+	q := host.seams(nil)
 	q.attachRetry = &nativeattach.Retry{Initial: time.Millisecond, Max: time.Millisecond, MaxAttempts: 3, Budget: time.Minute}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), q), sharedQualifiedConfig())
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), q), sharedTestConfig())
 	var capacity *nativeattach.ErrAttachCapacity
 	if n != nil || !errors.As(err, &capacity) || capacity.Target != "bprm_execve" || !errors.Is(err, ErrSharedNodeNotReady) {
 		t.Fatalf("capacity refusal: node=%v err=%v", n, err)
@@ -874,15 +866,15 @@ func TestSharedStartNodeQualifiedCapacityRefusal(t *testing.T) {
 	}
 }
 
-func TestSharedStartNodeQualifiedRejectsOutsideAttachSet(t *testing.T) {
-	sharedEnableQualification(t)
-	manifest := sharedCandidateFakeManifest()
+func TestSharedStartNodeRejectsOutsideAttachSet(t *testing.T) {
+	sharedEnableTestStart(t)
+	manifest := sharedProductExactManifest()
 	extra := maps.Clone(manifest.Programs)
 	extra["opaque_real_owner_policy_seed_diagnostic"] = operators.NativeProgramResource{Type: uint32(ebpf.SchedCLS), Target: "tc"}
 	manifest.Programs = extra
 	host := &sharedFakeNativeHost{manifest: manifest}
-	ctx := WithSharedNodeQualification(t.Context(), host.qualification(nil))
-	if n, err := StartNode(ctx, sharedQualifiedConfig()); n != nil || err == nil || !strings.Contains(err.Error(), "outside the pinned attach set") {
+	ctx := withSharedTestStart(t.Context(), host.seams(nil))
+	if n, err := startSharedTestNode(ctx, sharedTestConfig()); n != nil || err == nil || !strings.Contains(err.Error(), "opaque_real_owner_policy_seed_diagnostic") {
 		t.Fatalf("extra program admitted: node=%v err=%v", n, err)
 	}
 	if host.stops != 1 || len(host.attached) != 0 {
@@ -929,12 +921,12 @@ func TestSharedCandidateRefusesReapCommandShapes(t *testing.T) {
 	}
 }
 
-// TestSharedStartNodeQualifiedReaperRefusalFailsClosed: without its product
+// TestSharedStartNodeReaperRefusalFailsClosed: without its product
 // reaper the node does not start, and the attached collection is torn down.
-func TestSharedStartNodeQualifiedReaperRefusalFailsClosed(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest(), reaperErr: errors.New("no reap handles")}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+func TestSharedStartNodeReaperRefusalFailsClosed(t *testing.T) {
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest(), reaperErr: errors.New("no reap handles")}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 	if n != nil || err == nil || !strings.Contains(err.Error(), "product reaper unavailable") {
 		t.Fatalf("node started without its reaper: node=%v err=%v", n, err)
 	}
@@ -943,16 +935,16 @@ func TestSharedStartNodeQualifiedReaperRefusalFailsClosed(t *testing.T) {
 	}
 }
 
-// TestSharedStartNodeQualifiedPublisherRefusalStartsNoReaper: the route
+// TestSharedStartNodePublisherRefusalStartsNoReaper: the route
 // publisher (for a product object, the admin control) is installed before
 // the reaper (design 12, G1 review), so a refused publisher starts no
 // reaper; the refused startup tears the collection down. (A refused reaper
 // closing the publisher: TestSharedNodeProductPublisherLifecycle.)
-func TestSharedStartNodeQualifiedPublisherRefusalStartsNoReaper(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
+func TestSharedStartNodePublisherRefusalStartsNoReaper(t *testing.T) {
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
 	refuse := func(operators.GadgetContext) (SharedRoutePublisher, error) { return nil, errors.New("no publisher") }
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(refuse)), sharedQualifiedConfig())
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(refuse)), sharedTestConfig())
 	if n != nil || err == nil || !strings.Contains(err.Error(), "route publisher unavailable") {
 		t.Fatalf("publisher refusal: node=%v err=%v", n, err)
 	}
@@ -964,13 +956,13 @@ func TestSharedStartNodeQualifiedPublisherRefusalStartsNoReaper(t *testing.T) {
 	}
 }
 
-// TestSharedStartNodeQualifiedReaperQuarantineDegrades: a reap fault
+// TestSharedStartNodeReaperQuarantineDegrades: a reap fault
 // quarantines one charge (the reaper keeps running); Ready and Inspect report
 // the node degraded, never Ready.
-func TestSharedStartNodeQualifiedReaperQuarantineDegrades(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+func TestSharedStartNodeReaperQuarantineDegrades(t *testing.T) {
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -983,7 +975,7 @@ func TestSharedStartNodeQualifiedReaperQuarantineDegrades(t *testing.T) {
 	host.reapBackend.set(ReapWork, 1, fakeReapCharge{cookie: 4, metaCookie: 4, phase: ReapWorkPhaseDone, code: reapWorkFault})
 	host.reapBackend.events <- reapEvent{cookie: 4, slot: 1, kind: ReapEventWorkDone}
 	waitReaper(t, "quarantine", func() bool { return n.host.live.reaper.faulted.Load() == 1 })
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "quarantined 1 charge") {
+	if err := sharedReadyAll(n, host.gc); err == nil || !strings.Contains(err.Error(), "quarantined 1 charge") {
 		t.Fatalf("degraded Ready: %v", err)
 	}
 	if s := a.Inspect(); s.Fault == nil || !strings.Contains(s.Fault.Error(), "node degraded") || s.Attached || s.Ready {
@@ -1002,14 +994,14 @@ func TestSharedStartNodeQualifiedReaperQuarantineDegrades(t *testing.T) {
 	}
 }
 
-// TestSharedStartNodeQualifiedReaperFaultDegrades: a reaper that stops on an
+// TestSharedStartNodeReaperFaultDegrades: a reaper that stops on an
 // infrastructure error (a malformed wakeup) is surfaced by Ready and Inspect
 // (the node stays unavailable, never Ready), never blocks teardown, and is
 // reported by StopNode after it.
-func TestSharedStartNodeQualifiedReaperFaultDegrades(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+func TestSharedStartNodeReaperFaultDegrades(t *testing.T) {
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1018,13 +1010,13 @@ func TestSharedStartNodeQualifiedReaperFaultDegrades(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || strings.Contains(err.Error(), "reaper") {
+	if err := sharedReadyAll(n, host.gc); err != nil {
 		t.Fatalf("healthy Ready: %v", err)
 	}
 	waitReaper(t, "first sweep", func() bool { s, _ := host.reaper.Stats(); return s.Sweeps >= 1 })
 	host.reapBackend.events <- reapEvent{cookie: 4, slot: 8, kind: ReapEventTaskDead} // malformed: faults
 	<-n.host.live.reaper.waited
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "node degraded") {
+	if err := sharedReadyAll(n, host.gc); err == nil || !strings.Contains(err.Error(), "node degraded") {
 		t.Fatalf("degraded Ready: %v", err)
 	}
 	if s := a.Inspect(); s.Fault == nil || !strings.Contains(s.Fault.Error(), "node degraded") || s.Attached || s.Ready {
@@ -1087,20 +1079,20 @@ func TestSharedCandidateRefusesMissingExitCreditWitness(t *testing.T) {
 	}
 }
 
-// TestSharedStartNodeQualifiedExitCreditUnavailableFailsClosed: a node whose
+// TestSharedStartNodeExitCreditUnavailableFailsClosed: a node whose
 // credit-at-exit witness cannot be borrowed or read at start does not start.
-func TestSharedStartNodeQualifiedExitCreditUnavailableFailsClosed(t *testing.T) {
-	sharedEnableQualification(t)
+func TestSharedStartNodeExitCreditUnavailableFailsClosed(t *testing.T) {
+	sharedEnableTestStart(t)
 	for _, tc := range []struct {
 		name string
 		host *sharedFakeNativeHost
 		want string
 	}{
-		{"not published", &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest(), exitBorrow: errors.New("no map")}, "witness unavailable"},
-		{"unreadable", &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest(), exitErr: errors.New("EPERM")}, "witness unreadable"},
+		{"not published", &sharedFakeNativeHost{manifest: sharedProductExactManifest(), exitBorrow: errors.New("no map")}, "witness unavailable"},
+		{"unreadable", &sharedFakeNativeHost{manifest: sharedProductExactManifest(), exitErr: errors.New("EPERM")}, "witness unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			n, err := StartNode(WithSharedNodeQualification(t.Context(), tc.host.qualification(nil)), sharedQualifiedConfig())
+			n, err := startSharedTestNode(withSharedTestStart(t.Context(), tc.host.seams(nil)), sharedTestConfig())
 			if n != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("node started without its witness: node=%v err=%v", n, err)
 			}
@@ -1111,13 +1103,13 @@ func TestSharedStartNodeQualifiedExitCreditUnavailableFailsClosed(t *testing.T) 
 	}
 }
 
-// TestSharedStartNodeQualifiedExitCreditDegrades: a credit-at-exit fault the
+// TestSharedStartNodeExitCreditDegrades: a credit-at-exit fault the
 // reaper never sees (a lease that cannot be rebuilt, a held lease stuck on a
 // DEAD charge) or an unreadable witness makes the node degraded, sticky:
 // Ready carries it (never Ready), Inspect reports Fault and not Attached,
 // StopNode tears down and reports it. Benign counts stay healthy.
-func TestSharedStartNodeQualifiedExitCreditDegrades(t *testing.T) {
-	sharedEnableQualification(t)
+func TestSharedStartNodeExitCreditDegrades(t *testing.T) {
+	sharedEnableTestStart(t)
 	for _, tc := range []struct {
 		name string
 		set  func(*[ExitCreditCounters]uint64, *error)
@@ -1131,9 +1123,9 @@ func TestSharedStartNodeQualifiedExitCreditDegrades(t *testing.T) {
 		{"counter moved backwards", func(c *[ExitCreditCounters]uint64, _ *error) { c[ExitCreditInserted] = 0 }, "moved backwards"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
+			host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
 			host.exit[ExitCreditInserted] = 5 // activity before the node started
-			n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+			n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1150,7 +1142,7 @@ func TestSharedStartNodeQualifiedExitCreditDegrades(t *testing.T) {
 			if s := a.Inspect(); s.Fault != nil || !s.Attached {
 				t.Fatalf("healthy Inspect: %+v", s)
 			}
-			if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || strings.Contains(err.Error(), "credit at exit") {
+			if err := sharedReadyAll(n, host.gc); err != nil {
 				t.Fatalf("healthy Ready: %v", err)
 			}
 			host.setExit(tc.set)
@@ -1161,7 +1153,7 @@ func TestSharedStartNodeQualifiedExitCreditDegrades(t *testing.T) {
 			host.setExit(func(c *[ExitCreditCounters]uint64, err *error) {
 				*c, *err = [ExitCreditCounters]uint64{ExitCreditInserted: 9, ExitCreditSettled: 9}, nil
 			})
-			if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "node degraded") || !strings.Contains(err.Error(), tc.want) {
+			if err := sharedReadyAll(n, host.gc); err == nil || !strings.Contains(err.Error(), "node degraded") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("degraded Ready: %v", err)
 			}
 			if err := n.StopNode(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -1181,10 +1173,10 @@ func TestSharedStartNodeQualifiedExitCreditDegrades(t *testing.T) {
 // absent from liveHealthFault and StopNode, it clears FailClosedRateDegradedWindow
 // after the last refusal, and a later real fault is still seen and is sticky.
 func TestSharedExitCreditAccountOverflowWindow(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
 	host.exit[ExitCreditInserted] = 5 // activity before the node started
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1204,7 +1196,10 @@ func TestSharedExitCreditAccountOverflowWindow(t *testing.T) {
 		c[ExitCreditSettled] += 3
 		c[ExitCreditAccountOverflow] += 2
 	})
-	ready := n.Ready(host.gc)
+	if err := n.Ready(host.gc); err != nil {
+		t.Fatalf("Ready with account-overflow: %v, want Ready (a Degraded input)", err)
+	}
+	ready := n.Degraded(host.gc)
 	if !errors.Is(ready, ErrSharedExitCreditDegraded) {
 		t.Fatalf("Ready with account-overflow: %v, want the credit-at-exit Degraded", ready)
 	}
@@ -1221,12 +1216,12 @@ func TestSharedExitCreditAccountOverflowWindow(t *testing.T) {
 	// The window closes FailClosedRateDegradedWindow after the last refusal
 	// (no new account-overflow): healthy again.
 	clk = clk.Add(FailClosedRateDegradedWindow + time.Second)
-	if ready := n.Ready(host.gc); errors.Is(ready, ErrSharedExitCreditDegraded) {
+	if ready := n.Degraded(host.gc); errors.Is(ready, ErrSharedExitCreditDegraded) {
 		t.Fatalf("after the window Ready still Degraded on account-overflow: %v", ready)
 	}
 	// A fresh refusal re-opens the window.
 	host.setExit(func(c *[ExitCreditCounters]uint64, _ *error) { c[ExitCreditAccountOverflow]++ })
-	if ready := n.Ready(host.gc); !errors.Is(ready, ErrSharedExitCreditDegraded) {
+	if ready := n.Degraded(host.gc); !errors.Is(ready, ErrSharedExitCreditDegraded) {
 		t.Fatalf("a fresh account-overflow did not re-open the window: %v", ready)
 	}
 
@@ -1251,9 +1246,9 @@ func TestSharedExitCreditAccountOverflowWindow(t *testing.T) {
 // TestSharedStopNodeReadsExitCreditBeforeClose: the final witness reading is
 // taken before the collection closes and never after it.
 func TestSharedStopNodeReadsExitCreditBeforeClose(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1276,7 +1271,7 @@ func TestSharedStopNodeReadsExitCreditBeforeClose(t *testing.T) {
 
 func TestSharedCandidateRefusesGeometryMismatch(t *testing.T) {
 	manifest := sharedCandidateFakeManifest()
-	if err := validateSharedCandidateGeometry(sharedCandidateQualificationProfile(), manifest); err != nil {
+	if err := validateSharedCandidateGeometry(sharedProductTestProfile(), manifest); err != nil {
 		t.Fatal(err)
 	}
 	// The pre-fix metadata declared the per-binding quota as the node total.
@@ -1295,17 +1290,17 @@ func TestSharedCandidateRefusesGeometryMismatch(t *testing.T) {
 	charges := short.Maps["se_opaque_charges"]
 	charges.MaxEntries--
 	short.Maps["se_opaque_charges"] = charges
-	if err := validateSharedCandidateGeometry(sharedCandidateQualificationProfile(), short); err == nil {
+	if err := validateSharedCandidateGeometry(sharedProductTestProfile(), short); err == nil {
 		t.Error("short charge map admitted")
 	}
 	delete(short.Maps, "se_opaque_work_charges")
-	if err := validateSharedCandidateGeometry(sharedCandidateQualificationProfile(), short); err == nil {
+	if err := validateSharedCandidateGeometry(sharedProductTestProfile(), short); err == nil {
 		t.Error("missing WORK charge map admitted")
 	}
 	// The K3 cell, when the object carries it: exact geometry.
 	k3 := sharedCandidateFakeManifest()
-	k3.Maps[sharedClassChangeTaintMap] = sharedClassChangeGeometry(sharedCandidateQualificationProfile())
-	if err := validateSharedCandidateGeometry(sharedCandidateQualificationProfile(), k3); err != nil {
+	k3.Maps[sharedClassChangeTaintMap] = sharedClassChangeGeometry(sharedProductTestProfile())
+	if err := validateSharedCandidateGeometry(sharedProductTestProfile(), k3); err != nil {
 		t.Errorf("exact K3 cell refused: %v", err)
 	}
 	for name, mutate := range map[string]func(*operators.NativeMapResource){
@@ -1315,20 +1310,20 @@ func TestSharedCandidateRefusesGeometryMismatch(t *testing.T) {
 		"hash":       func(m *operators.NativeMapResource) { m.Type = uint32(ebpf.Hash) },
 	} {
 		bad := sharedCandidateFakeManifest()
-		shape := sharedClassChangeGeometry(sharedCandidateQualificationProfile())
+		shape := sharedClassChangeGeometry(sharedProductTestProfile())
 		mutate(&shape)
 		bad.Maps[sharedClassChangeTaintMap] = shape
-		if err := validateSharedCandidateGeometry(sharedCandidateQualificationProfile(), bad); err == nil || !strings.Contains(err.Error(), sharedClassChangeTaintMap) {
+		if err := validateSharedCandidateGeometry(sharedProductTestProfile(), bad); err == nil || !strings.Contains(err.Error(), sharedClassChangeTaintMap) {
 			t.Errorf("K3 cell with a wrong %s admitted: %v", name, err)
 		}
 	}
 	// Through StartNode: the mismatched image is refused at admission and
 	// nothing is attached.
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	config := sharedQualifiedConfig()
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	config := sharedTestConfig()
 	config.Profile = sharedCandidateProfileFor(256, 32)
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), config)
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), config)
 	if n != nil || err == nil || !strings.Contains(err.Error(), "requires") || len(host.attached) != 0 {
 		t.Fatalf("mismatched geometry started: node=%v err=%v attached=%d", n, err, len(host.attached))
 	}
@@ -1353,7 +1348,7 @@ func TestSharedBindRefusalReasons(t *testing.T) {
 		}, "2 binding preparations in flight (profile allows 2 bindings)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			n, err := NewNodeEnforcer(sharedQualifiedConfig())
+			n, err := NewNodeEnforcer(sharedTestConfig())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1370,11 +1365,11 @@ func TestSharedBindRefusalReasons(t *testing.T) {
 	}
 }
 
-// TestSharedQualifiedStartupOverlayUnavailable: an unavailable overlay layout
-// (G020 ruling: Degraded, FromImage refused) never fails qualified startup;
+// TestSharedLiveStartupOverlayUnavailable: an unavailable overlay layout
+// (G020 ruling: Degraded, FromImage refused) never fails live startup;
 // the node's Ready reports it.
-func TestSharedQualifiedStartupOverlayUnavailable(t *testing.T) {
-	sharedEnableQualification(t)
+func TestSharedLiveStartupOverlayUnavailable(t *testing.T) {
+	sharedEnableTestStart(t)
 	oldRead, oldLoad := overlayLayoutReader, overlayModuleLoader
 	t.Cleanup(func() {
 		overlayLayoutReader, overlayModuleLoader = oldRead, oldLoad
@@ -1382,15 +1377,15 @@ func TestSharedQualifiedStartupOverlayUnavailable(t *testing.T) {
 	})
 	overlayLayoutReader = func() (uint32, error) { return 0, fmt.Errorf("overlay module BTF: %w", os.ErrNotExist) }
 	overlayModuleLoader = func() error { return fmt.Errorf("autoload refused") }
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 	if err != nil {
 		t.Fatalf("StartNode with the overlay layout unavailable: %v", err)
 	}
-	if err := (sharedQualifiedOperator{n}).Ready(host.gc); err != nil {
+	if err := (sharedLiveOperator{n}).Ready(host.gc); err != nil {
 		t.Fatalf("startup readiness with the overlay layout unavailable: %v", err)
 	}
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(fmt.Sprint(err), "FromImage policies refused") {
+	if err := sharedReadyAll(n, host.gc); err == nil || !strings.Contains(fmt.Sprint(err), "FromImage policies refused") {
 		t.Fatalf("Ready: %v, want the overlay Degraded reason", err)
 	}
 	if err := n.StopNode(t.Context()); err != nil {
@@ -1398,23 +1393,24 @@ func TestSharedQualifiedStartupOverlayUnavailable(t *testing.T) {
 	}
 }
 
-// TestSharedQualifiedOperatorStartupReadiness: the qualified operator instance
+// TestSharedLiveOperatorStartupReadiness: the live operator instance
 // keeps the host gadget running once the live candidate is healthy (the
 // gadget context stops a gadget whose operator Readiness fails), while the
-// node's enforcement Ready stays unavailable; a broken receipt fails it.
-func TestSharedQualifiedOperatorStartupReadiness(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+// node's enforcement Ready holds with zero bindings; a broken receipt fails
+// startup readiness.
+func TestSharedLiveOperatorStartupReadiness(t *testing.T) {
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	op := sharedQualifiedOperator{n}
+	op := sharedLiveOperator{n}
 	var readiness operators.Readiness = op
 	if err := readiness.Ready(host.gc); err != nil {
 		t.Fatalf("startup readiness: %v", err)
 	}
-	if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) {
+	if err := n.Ready(host.gc); err != nil {
 		t.Fatalf("enforcement Ready: %v", err)
 	}
 	host.removedLinkID = n.host.live.receipts["opaque_real_owner_child_exit_candidate"].LinkID
@@ -1434,36 +1430,23 @@ func TestSharedQualifiedOperatorStartupReadiness(t *testing.T) {
 	}
 }
 
-// TestSharedInstantiateSelectsOperatorReadiness: only a qualified node in a
-// qualification build or a product node in a product build gets startup
-// readiness; every other shared node is the NodeEnforcer itself, whose
-// operator Ready never succeeds.
+// TestSharedInstantiateSelectsOperatorReadiness: only a product node gets
+// startup readiness; every other shared node is the NodeEnforcer itself,
+// whose operator Ready never succeeds.
 func TestSharedInstantiateSelectsOperatorReadiness(t *testing.T) {
-	old := sharedQualificationBuild
-	t.Cleanup(func() { sharedQualificationBuild = old })
-	for _, tc := range []struct {
-		build, qualified, product, want bool
-	}{
-		{false, false, false, false},
-		{false, true, false, false},
-		{true, false, false, false},
-		{true, true, false, true},
-		{false, false, true, true},
-		{true, false, true, false},
-	} {
-		sharedQualificationBuild = tc.build
-		n, err := NewNodeEnforcer(sharedQualifiedConfig())
+	for _, product := range []bool{false, true} {
+		n, err := NewNodeEnforcer(sharedTestConfig())
 		if err != nil {
 			t.Fatal(err)
 		}
-		n.host.qualified, n.host.product = tc.qualified, tc.product
+		n.host.product = product
 		instance := sharedOperatorInstance(n)
-		if _, ok := instance.(sharedQualifiedOperator); ok != tc.want {
-			t.Fatalf("build=%v qualified=%v product=%v: live operator %v", tc.build, tc.qualified, tc.product, ok)
+		if _, ok := instance.(sharedLiveOperator); ok != product {
+			t.Fatalf("product=%v: live operator %v", product, ok)
 		}
-		if !tc.want {
+		if !product {
 			if r, ok := instance.(operators.Readiness); !ok || r.Ready(nil) == nil {
-				t.Fatalf("build=%v qualified=%v product=%v: operator readiness must fail", tc.build, tc.qualified, tc.product)
+				t.Fatalf("product=%v: operator readiness must fail", product)
 			}
 		}
 	}
@@ -1473,8 +1456,8 @@ func TestSharedInstantiateSelectsOperatorReadiness(t *testing.T) {
 // while startLiveCandidate is still running keeps the host teardown, which
 // StopNode joins even when the candidate is installed afterwards.
 func TestSharedStartNodeCanceledDuringStartupJoinsTeardown(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest(), block: make(chan struct{}), entered: make(chan struct{})}
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest(), block: make(chan struct{}), entered: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	type result struct {
 		n   *NodeEnforcer
@@ -1482,7 +1465,7 @@ func TestSharedStartNodeCanceledDuringStartupJoinsTeardown(t *testing.T) {
 	}
 	out := make(chan result, 1)
 	go func() {
-		n, err := StartNode(WithSharedNodeQualification(ctx, host.qualification(nil)), sharedQualifiedConfig())
+		n, err := startSharedTestNode(withSharedTestStart(ctx, host.seams(nil)), sharedTestConfig())
 		out <- result{n, err}
 	}()
 	<-host.entered // startup is blocked in the witness borrow
@@ -1509,9 +1492,9 @@ func TestSharedStartNodeCanceledDuringStartupJoinsTeardown(t *testing.T) {
 // operator Readiness gate passed; a gate failure is a StartNode error and
 // the gadget is torn down.
 func TestSharedStartNodeWaitsForReadinessGate(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1522,9 +1505,9 @@ func TestSharedStartNodeWaitsForReadinessGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The gate fails on a degraded witness read: StartNode fails, teardown joins.
-	host = &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
+	host = &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
 	host.exit[ExitCreditInserted] = 1
-	failing := host.qualification(nil)
+	failing := host.seams(nil)
 	borrow := failing.exitCredit
 	failing.exitCredit = func(gc operators.GadgetContext) (sharedExitCreditRead, error) {
 		read, err := borrow(gc)
@@ -1540,7 +1523,7 @@ func TestSharedStartNodeWaitsForReadinessGate(t *testing.T) {
 			return c, err
 		}, nil
 	}
-	n, err = StartNode(WithSharedNodeQualification(t.Context(), failing), sharedQualifiedConfig())
+	n, err = startSharedTestNode(withSharedTestStart(t.Context(), failing), sharedTestConfig())
 	if n != nil || err == nil || !strings.Contains(err.Error(), "lease-fault=1") {
 		t.Fatalf("degraded startup: node=%v err=%v", n, err)
 	}
@@ -1564,9 +1547,9 @@ func waitBool(b *atomic.Bool) bool {
 // gadget is stopping), Inspect and Ready report it although every hook and
 // the witness still look healthy.
 func TestSharedStoppedHealthIsNeverHealthy(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1582,7 +1565,7 @@ func TestSharedStoppedHealthIsNeverHealthy(t *testing.T) {
 	if err := n.Ready(host.gc); !strings.Contains(fmt.Sprint(err), "health monitoring stopped") {
 		t.Fatalf("Ready after health stopped: %v", err)
 	}
-	if err := (sharedQualifiedOperator{n}).Ready(host.gc); err == nil {
+	if err := (sharedLiveOperator{n}).Ready(host.gc); err == nil {
 		t.Fatal("startup readiness after health stopped")
 	}
 	if err := n.StopNode(t.Context()); err != nil {
@@ -1591,7 +1574,7 @@ func TestSharedStoppedHealthIsNeverHealthy(t *testing.T) {
 }
 
 func TestSharedCandidateRefusesExitGeometryMismatch(t *testing.T) {
-	p := sharedCandidateQualificationProfile()
+	p := sharedProductTestProfile()
 	for name, edit := range map[string]func(map[string]operators.NativeMapResource){
 		"reduced tombstones (SE_TEST_EXIT_TOMBSTONE_ENTRIES)": func(m map[string]operators.NativeMapResource) {
 			t := m["se_exit_tombstones"]
@@ -1729,21 +1712,21 @@ func TestSharedCandidateRefusesMalformedCapsuleWitness(t *testing.T) {
 	}
 }
 
-// TestSharedStartNodeQualifiedCapsuleWitnessUnavailableFailsClosed: a node
+// TestSharedStartNodeCapsuleWitnessUnavailableFailsClosed: a node
 // whose exec-capsule witness cannot be borrowed or read at start does not
 // start, and leaves nothing attached.
-func TestSharedStartNodeQualifiedCapsuleWitnessUnavailableFailsClosed(t *testing.T) {
-	sharedEnableQualification(t)
+func TestSharedStartNodeCapsuleWitnessUnavailableFailsClosed(t *testing.T) {
+	sharedEnableTestStart(t)
 	for _, tc := range []struct {
 		name string
 		host *sharedFakeNativeHost
 		want string
 	}{
-		{"not published", &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest(), capsuleBorrow: errors.New("no map")}, "exec-capsule witness unavailable"},
-		{"unreadable", &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest(), capsuleErr: errors.New("EPERM")}, "exec-capsule witness unreadable"},
+		{"not published", &sharedFakeNativeHost{manifest: sharedProductExactManifest(), capsuleBorrow: errors.New("no map")}, "exec-capsule witness unavailable"},
+		{"unreadable", &sharedFakeNativeHost{manifest: sharedProductExactManifest(), capsuleErr: errors.New("EPERM")}, "exec-capsule witness unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			n, err := StartNode(WithSharedNodeQualification(t.Context(), tc.host.qualification(nil)), sharedQualifiedConfig())
+			n, err := startSharedTestNode(withSharedTestStart(t.Context(), tc.host.seams(nil)), sharedTestConfig())
 			if n != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("node started without its capsule witness: node=%v err=%v", n, err)
 			}
@@ -1763,7 +1746,7 @@ func TestSharedStartNodeQualifiedCapsuleWitnessUnavailableFailsClosed(t *testing
 // teardown still completes. An unreadable or backwards witness is Unknown,
 // also sticky.
 func TestSharedCapsuleHealth(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	for _, tc := range []struct {
 		name string
 		set  func(*[SharedCapsuleCounters]uint64, *error)
@@ -1774,10 +1757,10 @@ func TestSharedCapsuleHealth(t *testing.T) {
 		{"counter moved backwards", func(c *[SharedCapsuleCounters]uint64, _ *error) { c[0] = 0 }, "moved backwards"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
+			host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
 			// Activity before the node started is outside the window.
 			host.capsule[0], host.capsule[SharedCapsuleReleaseFault], host.capsule[SharedCapsuleFault] = 7, 4, 1
-			n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+			n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1813,7 +1796,7 @@ func TestSharedCapsuleHealth(t *testing.T) {
 			if s := a.Inspect(); s.Fault != nil || !s.Attached {
 				t.Fatalf("healthy Inspect: %+v", s)
 			}
-			if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || strings.Contains(err.Error(), "exec-capsule") {
+			if err := sharedReadyAll(n, host.gc); err != nil {
 				t.Fatalf("healthy Ready: %v", err)
 			}
 			host.setCapsule(tc.set)
@@ -1827,7 +1810,7 @@ func TestSharedCapsuleHealth(t *testing.T) {
 			if _, err := n.CapsuleHealth(); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("degraded CapsuleHealth: %v", err)
 			}
-			if err := n.Ready(host.gc); !errors.Is(err, ErrSharedNativeUnavailable) || !strings.Contains(err.Error(), "node degraded") || !strings.Contains(err.Error(), tc.want) {
+			if err := sharedReadyAll(n, host.gc); err == nil || !strings.Contains(err.Error(), "node degraded") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("degraded Ready: %v", err)
 			}
 			if err := n.StopNode(t.Context()); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -1843,9 +1826,9 @@ func TestSharedCapsuleHealth(t *testing.T) {
 // TestSharedStopNodeReadsCapsuleWitnessBeforeClose: the final capsule witness
 // reading is taken before the collection closes and never after it.
 func TestSharedStopNodeReadsCapsuleWitnessBeforeClose(t *testing.T) {
-	sharedEnableQualification(t)
-	host := &sharedFakeNativeHost{manifest: sharedCandidateFakeManifest()}
-	n, err := StartNode(WithSharedNodeQualification(t.Context(), host.qualification(nil)), sharedQualifiedConfig())
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

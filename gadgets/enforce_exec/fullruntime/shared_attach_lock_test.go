@@ -152,7 +152,7 @@ func attachLockReceive(t *testing.T, ch <-chan error, within time.Duration) erro
 // lifecycle lock is free: the stop that frees the trampoline returns at once
 // (not after the retry budget), and the next attempt attaches.
 func TestSharedNodeAttachBackoffReleasesLifecycleLock(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	m, err := instancemanager.New(attachLockRuntime{})
 	if err != nil {
 		t.Fatal(err)
@@ -162,14 +162,14 @@ func TestSharedNodeAttachBackoffReleasesLifecycleLock(t *testing.T) {
 	if err := m.StartGadget(ctx, attachLockDesired("other"), gadgetcontext.WithAdditionalDataOperators(attachOperator(f))); err != nil {
 		t.Fatal(err)
 	}
-	config := sharedQualifiedConfig()
+	config := sharedTestConfig()
 	refused := attachStateRefused(&config)
 	// Long waits: with the retry under the lock, StopGadget would block
 	// for (at least) a whole wait.
 	retry := &nativeattach.Retry{Initial: 3 * time.Second, Max: 3 * time.Second, MaxAttempts: 5, Budget: 20 * time.Second}
 	result := make(chan error, 1)
 	go func() {
-		_, err := StartNode(WithSharedNodeQualification(ctx, SharedNodeQualification{Run: managerHostRun(m, "node", f), attachRetry: retry}), config)
+		_, err := startSharedTestNode(withSharedTestStart(ctx, sharedNodeSeams{Run: managerHostRun(m, "node", f), attachRetry: retry}), config)
 		result <- err
 	}()
 	select {
@@ -205,7 +205,7 @@ func TestSharedNodeAttachBackoffReleasesLifecycleLock(t *testing.T) {
 // (c) Canceling StartNode during the backoff returns promptly, fails closed
 // with the typed refusal, and leaves nothing attached or registered.
 func TestSharedNodeAttachBackoffCancelLeavesNothing(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	m, err := instancemanager.New(attachLockRuntime{})
 	if err != nil {
 		t.Fatal(err)
@@ -219,14 +219,14 @@ func TestSharedNodeAttachBackoffCancelLeavesNothing(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	config := sharedQualifiedConfig()
+	config := sharedTestConfig()
 	refused := attachStateRefused(&config)
 	retry := &nativeattach.Retry{Initial: time.Minute, Max: time.Minute, MaxAttempts: 3, Budget: 5 * time.Minute}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := StartNode(WithSharedNodeQualification(ctx, SharedNodeQualification{Run: managerHostRun(m, "node", f), attachRetry: retry}), config)
+		_, err := startSharedTestNode(withSharedTestStart(ctx, sharedNodeSeams{Run: managerHostRun(m, "node", f), attachRetry: retry}), config)
 		result <- err
 	}()
 	select {
@@ -258,7 +258,7 @@ func TestSharedNodeAttachBackoffCancelLeavesNothing(t *testing.T) {
 // observable, so the checks are attempt overlap, attaches per node and
 // leftovers.)
 func TestSharedNodeAttachConcurrentStartsNoDoubleAttach(t *testing.T) {
-	sharedEnableQualification(t)
+	sharedEnableTestStart(t)
 	// The kernel probe of the optional settle program is not under test, and
 	// its time would spread the starts apart.
 	sharedStubFsmountSettle(t, nil)
@@ -295,7 +295,7 @@ func TestSharedNodeAttachConcurrentStartsNoDoubleAttach(t *testing.T) {
 					return err
 				}, done, err
 			}
-			_, err := StartNode(WithSharedNodeQualification(t.Context(), SharedNodeQualification{Run: run, attachRetry: retry}), sharedQualifiedConfig())
+			_, err := startSharedTestNode(withSharedTestStart(t.Context(), sharedNodeSeams{Run: run, attachRetry: retry}), sharedTestConfig())
 			results <- err
 		}()
 	}

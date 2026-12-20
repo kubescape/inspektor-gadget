@@ -136,12 +136,10 @@ func TestTrampolineInventoryObjects(t *testing.T) {
 // G009 packaging: the candidate's attach set is the ELF minus the programs its
 // packaged metadata disables (programs.<name>.attach_to:
 // gadget_program_disabled, read by the eBPF operator exactly like this).
-// Diagnostic twins (live bootstrap) merge candidateDiagnosticPackaging after
-// candidatePackaging; the product object takes candidatePackaging alone.
+// The product object takes candidatePackaging alone.
 const (
-	candidatePackaging           = "bpf/opaque_real_owner_child_candidate.programs.yaml"
-	candidateDiagnosticPackaging = "bpf/opaque_real_owner_child_candidate.programs.diagnostic.yaml"
-	disabledProgram              = "gadget_program_disabled"
+	candidatePackaging = "bpf/opaque_real_owner_child_candidate.programs.yaml"
+	disabledProgram    = "gadget_program_disabled"
 )
 
 // candidateAttachSet is the qualified loader's steady-state trampoline attach
@@ -223,19 +221,10 @@ func candidateDisabled(config *viper.Viper) map[string]bool {
 func TestCandidateAttachSetDeclaration(t *testing.T) {
 	config := loadCandidatePackaging(t)
 	disabled := candidateDisabled(config)
-	diagnostic := loadCandidateMetadata(t, candidateDiagnosticPackaging)
-	for _, c := range []*viper.Viper{config, diagnostic} {
-		only := candidateDisabled(c)
-		for name, entry := range c.GetStringMap("programs") {
-			fields, ok := entry.(map[string]any)
-			if !ok || len(fields) != 1 || !only[name] {
-				t.Errorf("%s: packaging entry %v must be exactly attach_to: %s", name, entry, disabledProgram)
-			}
-		}
-	}
-	for name := range candidateDisabled(diagnostic) {
-		if disabled[name] {
-			t.Errorf("%s is in both the product and the diagnostic packaging", name)
+	for name, entry := range config.GetStringMap("programs") {
+		fields, ok := entry.(map[string]any)
+		if !ok || len(fields) != 1 || !disabled[name] {
+			t.Errorf("%s: packaging entry %v must be exactly attach_to: %s", name, entry, disabledProgram)
 		}
 	}
 	tailCallTargets := []string{"opaque_real_owner_child_target_candidate", "opaque_real_owner_terminal_retain_target"}
@@ -263,51 +252,24 @@ func TestCandidateAttachSetDeclaration(t *testing.T) {
 
 // TestCandidateAttachSetObjects derives the attach set from the packaging plus
 // each object and pins it: a new trampoline program fails until it is
-// disabled in the packaging or added to the pinned set. Objects in
-// IG_ENFORCE_EXEC_PRODUCT_OBJECTS take the product packaging alone; objects
-// in IG_ENFORCE_EXEC_CANDIDATE_OBJECTS (diagnostic twins with live
-// bootstrap) take it merged with the diagnostic packaging. Both are
-// comma-separated object paths.
+// disabled in the packaging or added to the pinned set. The objects in
+// IG_ENFORCE_EXEC_PRODUCT_OBJECTS (comma-separated paths) take the product
+// packaging.
 func TestCandidateAttachSetObjects(t *testing.T) {
-	product, diagnostic := os.Getenv("IG_ENFORCE_EXEC_PRODUCT_OBJECTS"), os.Getenv("IG_ENFORCE_EXEC_CANDIDATE_OBJECTS")
-	if product == "" && diagnostic == "" {
-		t.Skip("set IG_ENFORCE_EXEC_PRODUCT_OBJECTS and/or IG_ENFORCE_EXEC_CANDIDATE_OBJECTS=/path/<object>.bpf.o[,...] for the packaged attach set")
+	product := os.Getenv("IG_ENFORCE_EXEC_PRODUCT_OBJECTS")
+	if product == "" {
+		t.Skip("set IG_ENFORCE_EXEC_PRODUCT_OBJECTS=/path/<object>.bpf.o[,...] for the packaged attach set")
 	}
-	for _, path := range candidateObjectPaths(product, diagnostic) {
+	for _, path := range strings.Split(product, ",") {
 		packaging := loadCandidatePackaging(t)
-		if path.diagnostic {
-			packaging = loadCandidateMetadata(t, candidatePackaging, candidateDiagnosticPackaging)
-		}
-		spec, err := ebpf.LoadCollectionSpec(path.path)
+		spec, err := ebpf.LoadCollectionSpec(path)
 		if err != nil {
-			t.Fatalf("%s: %v", path.path, err)
+			t.Fatalf("%s: %v", path, err)
 		}
 		// G019 gap 4: a frozen non-product object without the interpreter
 		// continuation is checked without exactly its two disables.
-		checkCandidateAttachSetObject(t, path.path, candidateDisabled(packagingForObject(t, packaging, spec, path.path)))
+		checkCandidateAttachSetObject(t, path, candidateDisabled(packagingForObject(t, packaging, spec, path)))
 	}
-}
-
-type candidateObjectPath struct {
-	path       string
-	diagnostic bool
-}
-
-// candidateObjectPaths splits the product and diagnostic object lists.
-func candidateObjectPaths(product, diagnostic string) []candidateObjectPath {
-	var out []candidateObjectPath
-	for _, list := range []struct {
-		env        string
-		diagnostic bool
-	}{{product, false}, {diagnostic, true}} {
-		if list.env == "" {
-			continue
-		}
-		for _, path := range strings.Split(list.env, ",") {
-			out = append(out, candidateObjectPath{path, list.diagnostic})
-		}
-	}
-	return out
 }
 
 func checkCandidateAttachSetObject(t *testing.T, path string, disabled map[string]bool) {
