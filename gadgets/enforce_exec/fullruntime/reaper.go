@@ -673,11 +673,13 @@ func (r *Reaper) sweepOnce() error {
 // returned here (counted, Returned hook), or the WORK was settled elsewhere
 // (STALE, ALREADY_RETURNED or the visit claim held: counted Settled or
 // ClaimHeld, no Returned hook; the synchronous WORK return accounts for the
-// WORKs it returns in its own witness). "Not yet" and a quarantined charge
-// are false with no error.
+// WORKs it returns in its own witness), or the slot no longer carries the
+// cookie (returned or reused before this visit: not counted, and a retry of
+// the slot's newer cookie is kept). "Not yet" and a quarantined charge are
+// false with no error.
 func (r *Reaper) visit(key reapKey, cookie uint64, event bool, at time.Time) (bool, error) {
 	if r.quarantined(key, cookie) {
-		delete(r.retry, key)
+		r.dropRetry(key, cookie)
 		return false, nil
 	}
 	start, ok := r.started[key]
@@ -686,11 +688,13 @@ func (r *Reaper) visit(key reapKey, cookie uint64, event bool, at time.Time) (bo
 		if err != nil {
 			return false, fmt.Errorf("reaper: %s charge %d: %w", key.kind, key.slot, err)
 		}
-		if charge != cookie || !reapResumable(key.kind, phase, cookie, metaCookie, state) {
-			if charge != cookie {
-				// Already returned (or reused): nothing left for this wakeup.
-				delete(r.retry, key)
-			}
+		if charge != cookie {
+			// Already returned (or reused): nothing left for this wakeup, so
+			// it is final. A retry of the cookie the slot carries now stays.
+			r.dropRetry(key, cookie)
+			return true, nil
+		}
+		if !reapResumable(key.kind, phase, cookie, metaCookie, state) {
 			return false, nil
 		}
 		if r.hooks.Skip != nil && r.hooks.Skip(key.kind, key.slot, cookie) {
@@ -736,6 +740,15 @@ func (r *Reaper) visit(key reapKey, cookie uint64, event bool, at time.Time) (bo
 			r.fault(ReapFault{Kind: key.kind, Slot: key.slot, Cookie: cookie, Code: code, Progress: progress})
 		}
 		return false, nil
+	}
+}
+
+// dropRetry removes the slot's pending retry only when it is for cookie: a
+// wakeup for an older cookie of the slot never drops the retry of the newer
+// one.
+func (r *Reaper) dropRetry(key reapKey, cookie uint64) {
+	if p, ok := r.retry[key]; ok && p.cookie == cookie {
+		delete(r.retry, key)
 	}
 }
 

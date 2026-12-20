@@ -409,6 +409,51 @@ func TestReaperTaskStaleEndsVisit(t *testing.T) {
 	}
 }
 
+// TestReaperStaleWakeupKeepsNewerRetry: a late wakeup for an old cookie of a
+// slot (31) must not touch the pending retry of the cookie the slot carries
+// now (32). The old wakeup is final for 31: it is neither retried nor allowed
+// to replace or drop 32's retry, which goes on until 32 is reaped.
+func TestReaperStaleWakeupKeepsNewerRetry(t *testing.T) {
+	for _, kind := range []ReapKind{ReapTask, ReapWork} {
+		t.Run(kind.String(), func(t *testing.T) {
+			f := newFakeReapBackend()
+			rec := &reapRecorder{}
+			// A long sweep so only the wakeup and its retries can reap 32.
+			r := newReaper(f, ReaperConfig{Sweep: time.Hour, Hooks: rec.hooks(nil)})
+			ctx, cancel := context.WithCancel(context.Background())
+			if err := r.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			waitReaper(t, "first sweep", func() bool { s, _ := r.Stats(); return s.Sweeps == 1 })
+			phase, dead, newer := uint32(ReapTaskPhaseDead), uint32(ReapEventTaskDead), 40
+			if kind == ReapWork {
+				phase, dead = ReapWorkPhaseDone, ReapEventWorkDone
+			}
+			// 32 answers "not yet" long enough for the stale wakeup to land
+			// while its retry is pending, then returns.
+			f.set(kind, 1, fakeReapCharge{cookie: 32, metaCookie: 32, phase: phase, pending: newer})
+			f.events <- reapEvent{cookie: 32, slot: 1, kind: dead}
+			waitReaper(t, "32 retried", func() bool { s, _ := r.Stats(); return s.Retries >= 1 })
+			f.events <- reapEvent{cookie: 31, slot: 1, kind: dead}
+			waitReaper(t, "32 reaped", func() bool { return rec.count() == 1 })
+			cancel()
+			if err := r.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			s, degraded := r.Stats()
+			if s.EventReaps != 1 || s.SweepReaps != 0 || s.Expired != 0 || s.Faulted != 0 || degraded != nil {
+				t.Fatalf("stats %s degraded %v, want 32 reaped by its retries", s, degraded)
+			}
+			if rec.records[0].Cookie != 32 {
+				t.Fatalf("reaped cookie %d, want 32", rec.records[0].Cookie)
+			}
+			if len(r.retry) != 0 {
+				t.Fatalf("retries left %v, want none (31 is final)", r.retry)
+			}
+		})
+	}
+}
+
 // TestReaperWorkFinalCodes (review M3): a WORK reap answered with the visit
 // claim held (the synchronous return owns the WORK), STALE or
 // ALREADY_RETURNED ends that cookie's visit: no fault, no retry, counted
