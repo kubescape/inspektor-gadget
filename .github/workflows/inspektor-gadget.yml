@@ -1788,8 +1788,11 @@ jobs:
         cat gadgets/enforce_exec/test/product-load/kernel-load.md >>"$GITHUB_STEP_SUMMARY" || rc=1
         grep -q '^RESULT PASS ' kernel-load.log || rc=1
         exit "$rc"
-    # The overlay layout the product reads from this kernel's BTF
-    # (gadgets/enforce_exec/fullruntime/overlay_vm_test.go).
+    # The overlay layout the product reads from this kernel's BTF, and the
+    # built-in loader path (gadgets/enforce_exec/fullruntime/overlay_vm_test.go).
+    # These kernels have overlay built in, so the module autoload test
+    # (TestSharedImageOverlayAutoloadModule) cannot run here: it is a manual
+    # VM test (gadgets/enforce_exec/fullruntime/README.md, "Overlay layout").
     - name: Overlay layout on ${{ matrix.arch }} ${{ matrix.kernel }}
       timeout-minutes: 10
       env:
@@ -1797,8 +1800,9 @@ jobs:
       run: |
         set -o pipefail
         sudo --preserve-env=VIMTO_DISABLE_KVM CGO_ENABLED=0 PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M -- \
-          go test -tags product_load_vm -v -count=1 -timeout 5m -run '^TestSharedImageOverlayLayoutLive$' ./gadgets/enforce_exec/fullruntime/ |& tee overlay.log & wait $!
+          go test -tags product_load_vm -v -count=1 -timeout 5m -run '^TestSharedImageOverlay(LayoutLive|LoaderBuiltinLive)$' ./gadgets/enforce_exec/fullruntime/ |& tee overlay.log & wait $!
         grep -q '^--- PASS: TestSharedImageOverlayLayoutLive ' overlay.log
+        grep -q '^--- PASS: TestSharedImageOverlayLoaderBuiltinLive ' overlay.log
     - name: Upload the load log
       if: always()
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

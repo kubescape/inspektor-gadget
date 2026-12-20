@@ -324,6 +324,22 @@ Every path refuses a kernel without the bpf LSM, with ftrace off, or
 livepatched. The objects are built with `ENFORCE_EXEC_D1_LSM_ONLY`: there are
 no failure-frame symbols to resolve.
 
+**Overlay layout.** The layout is read from the overlay module's BTF, or from
+`vmlinux` when overlay is built in. If the module is not loaded yet, the agent
+loads it through the kernel's filesystem autoload (`fsopen("overlay")`). If the
+layout stays unavailable, image facts are UNKNOWN, the node is Degraded and
+FromImage policies are refused at publish. Real-kernel tests, build tag
+`product_load_vm` (`overlay_vm_test.go`):
+- `TestSharedImageOverlayLayoutLive` and
+  `TestSharedImageOverlayLoaderBuiltinLive` run in CI, in the vimto VMs of
+  `test-enforce-exec-product-load` (6.12: realfile; 6.18: ovl_file). Those
+  kernels have overlay built in.
+- `TestSharedImageOverlayAutoloadModule` covers the module autoload. It needs
+  overlay as a loaded module with no overlay mount, and it fails on any other
+  kernel. Run it by hand as root in a VM:
+  `go test -c -tags product_load_vm -o overlay.test ./gadgets/enforce_exec/fullruntime/`,
+  then `sudo ./overlay.test -test.v -test.run '^TestSharedImageOverlayAutoloadModule$'`.
+
 After ftrace has been disabled, even briefly, the node can stay Degraded until
 the agent restarts. While ftrace was off the `lsm/task_free` trampolines did
 not run, so frees were missed; a later exit at a reused task address then finds
