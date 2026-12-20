@@ -54,6 +54,15 @@ imports `pkg/container-collection` gets the same behavior as before. A program
 that only links `containertypes` gets the cached owner reference, or an error
 saying the lookup is unavailable.
 
+## Outside Linux
+
+The type packages compile on every platform. Closing the namespace file
+descriptors of a container is Linux-only (`close_linux.go` in `containerdef`);
+elsewhere `Close` does nothing. The owner reference lookup is registered on
+Linux only (`ownerreference.go`), so on another platform
+`Container.GetOwnerReference` returns the cached owner reference or the error
+that the lookup is unavailable.
+
 ## Check
 
 `TestTypesAreLight` in `pkg/container-collection` runs `go list -deps` on the

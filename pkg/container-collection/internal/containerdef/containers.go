@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/moby/moby/client/pkg/stringid"
-	"golang.org/x/sys/unix"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/inspektor-gadget/inspektor-gadget/pkg/columns"
@@ -110,22 +109,6 @@ func (c *Container) SettledAtDiscovery() bool {
 // the only PRODUCTION path that sets it true.
 func NewSettledContainerForTest() *Container {
 	return &Container{settledAtDiscovery: true}
-}
-
-// close releases any resources (like  file descriptors) the container is using.
-func (c *Container) close() {
-	// we run this in a goroutine to avoid blocking the caller as it can happen
-	// if the container has an NFS mount
-	go func() {
-		if c.mntNsFd != 0 {
-			unix.Close(c.mntNsFd)
-			c.mntNsFd = 0
-		}
-		if c.netNsFd != 0 {
-			unix.Close(c.netNsFd)
-			c.netNsFd = 0
-		}
-	}()
 }
 
 type RuntimeMetadata struct {
