@@ -17,6 +17,7 @@
 # Red (exit 1) when an object is missing or does not match its pin
 # (fullruntime/testdata/shared_product_objects.tsv), when the kernel rejects
 # any program, when a loaded program reports no verified instruction count,
+# when the summary cannot be written (exit 2),
 # when the largest program verifies more than KERNEL_LOAD_MAX_INSNS
 # instructions (default 900000, 90% of the limit; lowered only to test the
 # gate), when a load takes longer than KERNEL_LOAD_TIMEOUT seconds (default
@@ -102,13 +103,13 @@ done
 		echo "Largest: \`$maxprog\` in $maxobj, $max of $LIMIT verified instructions ($((max * 100 / LIMIT))%)."
 	fi
 	echo
-} >>"$SUMMARY"
+} >>"$SUMMARY" || die "cannot append the summary to $SUMMARY"
 if ((max > 0)); then
 	echo "LARGEST $ARCH $REL $maxobj $maxprog verified_insns=$max limit=$LIMIT ($((max * 100 / LIMIT))%) headroom-max=$MAX_INSNS"
 fi
 if ((max > MAX_INSNS)); then
 	echo "FAIL headroom: $maxprog in $maxobj verifies $max instructions, more than $MAX_INSNS"
-	echo "**Red:** \`$maxprog\` verifies $max instructions, more than the headroom maximum of $MAX_INSNS." >>"$SUMMARY"
+	echo "**Red:** \`$maxprog\` verifies $max instructions, more than the headroom maximum of $MAX_INSNS." >>"$SUMMARY" || die "cannot append the summary to $SUMMARY"
 	fail=1
 fi
 if ((fail)); then

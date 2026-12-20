@@ -1761,7 +1761,10 @@ jobs:
       timeout-minutes: 3
       env:
         IMAGE: ${{ matrix.image }}
+      # pipefail: wait $! then returns vimto's status, not tee's (a step
+      # without shell: runs bash -e).
       run: |
+        set -o pipefail
         ls -l /proc/$$/fd/0; nproc; ls -l /dev/kvm || true
         sudo --preserve-env=VIMTO_DISABLE_KVM CGO_ENABLED=0 PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M -- \
           go test -tags product_load_vm -v -count=1 -timeout 2m -run '^TestBoot$' ./gadgets/enforce_exec/test/product-load/ |& tee boot.log & wait $!
@@ -1777,6 +1780,7 @@ jobs:
       # The VM sees the host root read-only; the test writes the summary to
       # its working directory, which vimto shares writable.
       run: |
+        set -o pipefail
         rc=0
         ls -l /proc/$$/fd/0; nproc; ls -l /dev/kvm || true
         sudo --preserve-env=VIMTO_DISABLE_KVM,KERNEL_LOAD_OBJECTS,KERNEL_LOAD_VERDICT_LOAD,KERNEL_LOAD_KERNEL,KERNEL_LOAD_TIMEOUT CGO_ENABLED=0 PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M -- \

@@ -386,8 +386,13 @@ A change to the BPF sources, the image metadata (`candidate/gadget.yaml`,
 the packaged attach declaration, the verdict emitter switch, the geometry
 annotations) or the packager fails this job until both pin tables are
 updated (`make enforce-exec-product-pins` rotates them). New pins need a new manual product-load run
-(`gadgets/enforce_exec/test/product-load`): the CI jobs build and load, but never attach. Run the same steps locally with `make enforce-exec-product-images`
-(needs docker and Go).
+(`gadgets/enforce_exec/test/product-load`): the CI jobs build and load, but never attach. Locally,
+`make enforce-exec-product-images` (needs docker and Go) runs the build and
+image check of `test-enforce-exec-product-objects` only. To load the objects
+into a kernel as `test-enforce-exec-product-load` does, run `kernel-load.sh`
+as root on that kernel, or in a VM with vimto's go test mode (`go test -tags
+product_load_vm` in `gadgets/enforce_exec/test/product-load`; see
+`vm_test.go` and the job's Load step).
 
 The images are not published to a registry: node-agent rebuilds them from
 the pinned IG commit into its `tracers.tar` and checks the same digests.
