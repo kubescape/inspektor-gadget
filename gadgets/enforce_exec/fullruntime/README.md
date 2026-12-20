@@ -13,8 +13,7 @@ node runs (see [Shared engine: supported kernels](#shared-engine-supported-kerne
 
 `NodeEnforcer.Ready` depends on how the node was started:
 
-- **Product node** (`WithSharedNodeHost`, a build without the
-  `enforce_exec_shared_qualification` tag): `StartNode` admits every amd64
+- **Product node** (`WithSharedNodeHost`): `StartNode` admits every amd64
   and arm64 kernel that passes the product kernel gate (`SharedProductKernel`: bpf
   LSM, ftrace on, no livepatch, readable identity), with a product object of
   this release (see
@@ -38,25 +37,21 @@ node runs (see [Shared engine: supported kernels](#shared-engine-supported-kerne
   `SharedBindingStatus.Protected(committedGeneration)` is nil: not removed, no
   `Fault`, `Attached`, `RoutePublished` and not `WithdrawPending`, the
   committed `Generation`, and no refused adoption.
-- **Qualification node** (`WithSharedNodeQualification`, tag only) and every
-  other node: `Ready` **never reports Ready**. It returns a startup error when
-  the host is absent, mismatched, incomplete or closing/closed, and otherwise
-  returns `ErrSharedNativeUnavailable`. On the protocol-only path, routing,
-  union evaluator adaptation, qualified history publication and required
-  attachment receipts are not integrated, and protocol preparation and Go tests
-  do not establish protected workloads.
+- **Every other node** (`StartNode` without `WithSharedNodeHost`): `StartNode`
+  refuses with `ErrSharedNativeUnavailable` before any host run, and such a
+  node's `Ready` **never reports Ready**: it returns a startup error when the
+  host is absent, mismatched, incomplete or closing/closed, and otherwise
+  `ErrSharedNativeUnavailable`.
 
-The two start paths are mutually exclusive: a qualification build refuses
-`WithSharedNodeHost`, and a product build ignores the qualification seam.
-In the product, commit and withdrawal are `SEC("syscall")` commands run by the
+`WithSharedNodeHost` is the only start. In the product, commit and withdrawal are `SEC("syscall")` commands run by the
 agent's admin thread and authenticated by profile, admin nonce, node cookie and
 sequence: `opaque_real_route_publish` commits and `opaque_real_route_withdraw`
 withdraws (`fullruntime/bpf/opaque_real_owner_product_publisher.h`).
 `se_publication_arm` (the `cgroup_kn_lock_live` fexit) is
 `gadget_program_disabled` there
 (`fullruntime/bpf/opaque_real_owner_child_candidate.programs.yaml`); it is the
-commit/withdrawal producer only on the protocol (qualification) path, where a
-syscall receipt is not a producer. `se_arm_frame` is per-CPU scratch, not
+commit/withdrawal producer only on the protocol path of the diagnostic twins,
+which no start admits. `se_arm_frame` is per-CPU scratch, not
 epoch authority. Shared exec
 reads `se_epoch_bank` through the kernel-owned `se_epoch_index`. `SE_ARM_BIND`
 reserves that index on an earlier barrier; commit only accepts an index that
@@ -266,13 +261,7 @@ object of the other architecture is refused); a rebuilt object with another dige
 other kernel or image is refused at agent start (`StartNode`) with an error
 that wraps `ErrSharedNativeUnavailable` and names the reason.
 
-**Qualification builds.** A build with the `enforce_exec_shared_qualification`
-tag admits the qualified candidate (`WithSharedNodeQualification`) on the
-same checks (`verifySharedCandidateKernel`). There,
-`IG_ENFORCE_EXEC_SKIP_LSM_LIST_GATE=1` skips only the LSM-list check, so the
-canary negative test shows that the startup canary alone refuses a kernel
-without the bpf LSM. A shared node that is neither a product nor a
-qualification node is refused at instantiation.
+A shared node that is not a product node is refused at instantiation.
 
 **Kernel witness and startup canary (stage 1, `shared_kernel_witness.go`).**
 StartNode makes every attached program prove it runs (the canary forks, execs
@@ -749,9 +738,6 @@ and without the high bit.
   `kernel.ftrace_enabled=1` (`CONFIG_FUNCTION_TRACER`) and the
   `userns_create` hook (Linux 6.1 and later; the kernel gate does not probe
   it, but without it `rb_userns` cannot attach and the node does not start).
-  A qualification node
-  attaches the barrier but does not run the start check: it never reports
-  Ready.
 - **Faults.** The barrier's fault counter (`root_barrier_faults`) is a
   fail-closed class of its own, like ADMISSION: never part of Total, its rate
   per exec plus birth attempt (see
@@ -934,8 +920,7 @@ threshold. Its eleventh counter reports WORK start retry-bound exhaustions
 (`SE_PROFILE_WORK_RETRIES`, default min(16, WORK quota)),
 a subset of those refusals. A live product node polls these counters
 (`shared_fail_closed_health.go`, see the fail-closed runtime section below);
-a qualification node's `Ready` stays unavailable; on a product node a
-fail-closed NotReady or Unknown fails `Ready` (`ErrSharedNodeNotReady`) and a
+a fail-closed NotReady or Unknown fails `Ready` (`ErrSharedNodeNotReady`) and a
 Degraded window is reported by `NodeEnforcer.Degraded`.
 
 The G019 M0 classes count the outcomes G025 excluded:
@@ -969,8 +954,7 @@ The G019 M0 classes count the outcomes G025 excluded:
   denies it, with no event and no counter; the real exec of the same file
   is evaluated and denied as usual: EPERM and one decision event. A kernel
   without the flag (`linux_binprm` has no `is_check`) rejects it with
-  `EINVAL`. Live:
-  `TestSharedNodeExecveCheckAttached`); a
+  `EINVAL`); a
   binfmt_misc `F` (fix-binary) interpreter, opened at registration and
   possibly outside the container's mount namespace, is evaluated like any
   file, and a path that does not resolve for the policy denies under Strict.
@@ -1512,7 +1496,7 @@ User-approved G025 capacity thresholds:
         capable check), and the Audit → Strict commit compares the full
         sequence with the census's token under the same lock, in the
         critical section that commits (`se_k3_tainted_locked`). So no
-        window is left (`TestSharedNodeClassChangeEntryTokenAttached`);
+        window is left;
       - a storage helper can still fail (the task-storage busy lock). Every
         failure bumps `real_owner_ns_faults`, and a note is read only under
         the fault count it was written under, so one that a failed write
@@ -1556,8 +1540,7 @@ User-approved G025 capacity thresholds:
         commits while that task still runs whatever Audit let it run. For an
         exec entry's task that moves to a child or sibling cgroup or is born
         in one, this is new: while its root barrier setns was sticky
-        history, the switch was refused
-        (`TestSharedNodeClassChangeCgroupLeaveLimitAttached`);
+        history, the switch was refused;
       - a container with its own user namespace (a Kubernetes pod with
         `hostUsers: false`): an exec joins that user namespace first or
         last, which is sticky, with runc and with crun. Audit → Strict is
@@ -1705,20 +1688,6 @@ User-approved G025 capacity thresholds:
   - Published route: after a class change the route keeps its slot,
     scope and incarnation and carries the new class
     (`checkPublishedRoute`).
-  - Attached tests (`enforce_exec_shared_qualification` tag, M4
-    environment, an object with K1-K3 such as a `g19pkg128` built from this
-    branch in `IG_SHARED_M4_OBJECT`; isolated exact-kernel VM only):
-    `TestSharedNodeClassChangeLiveAttached` (Strict → Audit → Strict on a
-    running container, with a census of the real cgroup),
-    `TestSharedNodeClassChangeTaintedAttached` (a live process that ran a
-    would-deny exec under Audit refuses Audit → Strict,
-    `ErrSharedClassChangeTainted`; once it is killed and reaped the route
-    is eligible again and the switch commits: K3 counts live tasks only)
-    and
-    `TestSharedNodeClassChangeDrainAttached` (an exec held in its exec
-    refuses Strict → Audit with `ErrSharedRevisionDraining`, last-good
-    kept; once released, the same publish commits). On an object
-    without the switch they fail: the node does not advertise it.
 - **Per-record route holders** (G019 gap 3, product-publisher objects only;
   host contract `testdata/route_holders_contract.c`):
   - The route anchor keeps its holder totals (`early_claims`,
@@ -1937,7 +1906,7 @@ thresholds in `fail_closed_rate.go`):
     only after a root-task adoption that gives every task of the cgroup a
     TASK, and that adoption refuses a cgroup with any task outside the
     init's process (`AdoptionIdentity`), so such a route never becomes
-    OWNED (`TestSharedNodeRestartLineageAttached`).
+    OWNED.
   - cell 12 is **ADMISSION**: every exec admission fault of the exec reader
     (a latched, adopting or reserved route, a degraded exec-capsule
     admission, a frozen-class mismatch). Strict and invariant faults deny,
@@ -2199,10 +2168,6 @@ read before the successful recycle is not detected either, and it then
 runs under a free (UNSELECTED) slot, unevaluated, like any task in an
 unbound cgroup. Such a cgroup is never bound or published again on this
 node. Audit is not checked: it withdraws with its tasks present by design.
-Live: `TestSharedNodeM4MigratedAfterReleaseAttached` migrates a task in
-(a privileged `cgroup.procs` write) the moment the route is seen
-withdrawn, after the empty poll, and requires the report, Degraded `Ready`
-and the sticky report after the recycle.
 
 Product publication takes a compiled policy (`SharedBindingPolicy.Source`
 and `Container`, compiled by `CompileKernelWithRoleEpochs`):
@@ -2264,23 +2229,6 @@ counted stalled (`StalledTask`). On the object without the synchronous TASK
 return the first part refuses 444 or 445 of 1709 forks (6.12.113 and
 6.18.56, three runs each).
 
-**Fork transaction next to another task_alloc program.**
-`TestSharedNodeTaskAllocCompositionAttached` (qualification build,
-`-tags enforce_exec_shared_qualification`, VM only, the environment of
-`TestSharedNodeFailClosedInjectAttached`: `IG_SHARED_M4_OBJECT` set to the
-product object, `IG_SHARED_M4_CGROUP_ROOT`, `IG_SHARED_M4_HANDLER_SYMBOL`
-and `IG_SHARED_FC_HELPER`) attaches a second `lsm/task_alloc` program that
-denies forks of the bound cgroup, in both attach orders, for a Strict and an
-Audit binding. It requires the denied fork to fail with `EPERM`, TASK/WORK
-credits back at the post-adoption baseline, no early claim on the route,
-every birth park taken or abandoned, no fail-closed count, the fail-closed
-witness Healthy, and the next fork of the same parent to succeed. The
-product source must run before the denier in exactly one of the two orders
-(read from `opaque_real_attempts[0]`, which counts every owned birth claim
-whatever the class), and in that order the target must have taken the
-parked claim, i.e. constructed the child TASK that the cleanup must
-release. It is a manual VM test: CI has no BPF LSM runners.
-
 ## Attach capacity and readiness
 
 The capacity is the per-trampoline link limit: **38 links per hook** on
@@ -2315,9 +2263,9 @@ link).
   state `attach_to: gadget_program_disabled` (tail-call targets, the two
   bootstrap programs, two diagnostics). The eBPF operator skips those programs
   and leaves them out of `K`. `TestCandidateAttachSetDeclaration` and
-  `TestCandidateAttachSetObjects` (with `IG_ENFORCE_EXEC_CANDIDATE_OBJECTS`)
+  `TestCandidateAttachSetObjects` (with `IG_ENFORCE_EXEC_PRODUCT_OBJECTS`)
   derive the attach set from that block plus the object and pin it.
-  The shared-node qualification path (Phase A, `shared_host.go`) pinned the
+  The live path (Phase A, `shared_host.go`) pinned the
   steady state at **16 links** (before D1; the D1 attach set is 13
   trampoline links and 5 probe links, `sharedCandidateAttachSet` and
   `sharedCandidateProbeSet`): 8 trampoline links
@@ -2336,7 +2284,7 @@ link).
   source builds both. Their enabled set is identical (the 16 links and the
   one command above); they differ in what is compiled in:
 
-  | | Product object | Diagnostic twin (M3, qualified loader) |
+  | | Product object | Diagnostic twin (M3) |
   |---|---|---|
   | Build | no `REAL_RECOVERY`, `PRCTL_ARM`, `REAL_LIVE_BOOTSTRAP`; `REAP_EVENTS`, `EXIT_CREDIT`, `-DSE_PRODUCT_NO_TEST_RUN=1` | recovery, live bootstrap (route migration, reload), `REAP_EVENTS`, `EXIT_CREDIT`, `-DSE_PRODUCT_NO_POOL_REAPER=1` |
   | TC (SchedCLS) programs | none | bootstrap, seed, reap, recovery (`se_rm_*`, `se_command`) and TEST_RUN probes: loaded, all disabled |
@@ -2348,7 +2296,7 @@ link).
   | Terminal-race rendezvous (`opaque_real_terminal_race_witness`, the bounded `bpf_ktime` spin in every WORK completion) | not compiled (`SE_TERMINAL_RACE_RENDEZVOUS` needs `!SE_PRODUCT_NO_TEST_RUN`); only the retain tail-call target stays | compiled |
   | Synchronous WORK return (`ENFORCE_EXEC_POOL_OPAQUE_WORK_SYNC_RETURN_CANDIDATE`: `se_owk_visit_claims`, `opaque_real_work_sync`) | compiled | the burst twins (`g19dec2sync128`, `g19pkgm3sync128`) only; the recovery/OFF identity objects stay without it |
   | Reaper | product reaper: `opaque_real_reap` + `opaque_real_reap_events` (the visit helpers are built for `REAP_EVENTS` without recovery) | the same |
-  | Metadata | `candidate/gadget.yaml` + `bpf/…programs.yaml` | + `candidate/gadget.diagnostic.yaml` + `bpf/…programs.diagnostic.yaml` |
+  | Metadata | `candidate/gadget.yaml` + `bpf/…programs.yaml` | not packaged: no start admits it |
 
   `SE_PRODUCT_NO_TEST_RUN` refuses to compile with recovery, PRCTL_ARM,
   live bootstrap, the abort injector, the deferred storage witness, the
@@ -2440,7 +2388,7 @@ link).
   program. A missing or replaced link returns `*nativeattach.ErrNotReady`
   naming the target; a stale Ready is never reported. This is a component
   check of the product node's `Ready` (a failed receipt fails it with
-  `ErrSharedNodeNotReady`); a qualification node's `Ready` stays unavailable.
+  `ErrSharedNodeNotReady`).
 
 ## Accepted residuals: root anchor and mounts
 
@@ -2545,7 +2493,7 @@ not replace the workload seccomp contract.
 This section supersedes the earlier statements that nothing reads the
 fail-closed rate witness at runtime.
 
-**Fail-closed rate witness (G019/G025).** A live qualified node polls
+**Fail-closed rate witness (G019/G025).** A live node polls
 `opaque_real_fail_closed_rates` and `opaque_real_attempts`
 (`sharedLiveFailClosed`, `shared_fail_closed_health.go`) every
 `SharedNodeConfig.FailClosedPollInterval` (default 5 s, bounded to
@@ -2557,7 +2505,7 @@ through `FailClosedProductRate`:
 | State | Rule | Node health |
 |---|---|---|
 | Healthy | none of the below | - |
-| Degraded (`ErrSharedFailClosedDegraded`) | any fail-closed refusal (Strict), unevaluated child (Audit), ADMISSION fault, ADOPTION, QUOTA or UNSUPPORTED refusal, or root barrier fault within 60 s (threshold 0); clears after a quiet window | `NodeEnforcer.Degraded` (`Ready` and operator readiness on a qualification node), never a binding `Fault` |
+| Degraded (`ErrSharedFailClosedDegraded`) | any fail-closed refusal (Strict), unevaluated child (Audit), ADMISSION fault, ADOPTION, QUOTA or UNSUPPORTED refusal, or root barrier fault within 60 s (threshold 0); clears after a quiet window | `NodeEnforcer.Degraded`, never a binding `Fault` |
 | NotReady (`ErrSharedFailClosedNotReady`) | Total, ADMISSION or root barrier rate above 0.1% over 5 min (over the node's age while it is younger) | `Ready`, `Inspect` (binding `Fault`), operator readiness |
 | Unknown (wraps NotReady) | unreadable witness, a counter moving backwards, or counts `FailClosedProductRate` refuses (ENTRY + ADMISSION + QUOTA + UNSUPPORTED + Total above the attempts); sticky until node teardown. A poller with no sample for 3 intervals is Unknown while stalled | as NotReady, and the `StopNode` result |
 
@@ -2584,12 +2532,10 @@ and ADMISSION. `NodeEnforcer.FailClosedHealth`
 reports the state, both window verdicts and the counters since node start.
 Only a product object served by its own product publisher is gated (it must
 carry the 16-cell witness with `opaque_real_attempts`, or startup is
-refused). An object behind a qualification publisher override (the bootstrap
-publisher, whose untracked tasks are refused by design) is reported only, and
+refused). An object behind a test publisher override is reported only, and
 a legacy 11-cell witness has no denominator: its failures are reported and its
 state is Unknown, never a node health input. A refusal rate is never a teardown
-failure; only a sticky Unknown is. A qualification node's
-`NodeEnforcer.Ready` still returns `ErrSharedNativeUnavailable`.
+failure; only a sticky Unknown is.
 
 Class [9] (GAP) counts only the interpreter continuation's refusals (G019
 gap 4, H1): `REAL_OWNER_RATE_GAP` is incremented at the one continuation
@@ -2650,13 +2596,7 @@ back) is refused, terminal, with `ErrSharedClassChange` (wrapping
 any command. The product publisher also names a kernel-refused revise whose
 route holds another class. The binding keeps its last-good route. A class
 change needs a new binding. Withdrawal is terminal for the cgroup (D5), so
-that means a new container bound with the new class.
-`TestSharedNodeClassChangeRefusedAttached` (M4 environment:
-`IG_SHARED_M4_OBJECT`, `IG_SHARED_M4_CGROUP_ROOT`,
-`IG_SHARED_M4_HANDLER_SYMBOL`) asserts the refusal on the isolated VM. It
-checks both the Go path and the kernel path. After each refusal it checks
-last-good, that no policy object leaks, that the witness is unchanged, and
-that a same-class revision commits. A live switch is the exception: a
+that means a new container bound with the new class. A live switch is the exception: a
 revision with `SharedBindingPolicy.AllowClassChange` on a node that
 advertises it ("Live mode switch: Go API") sends the class-change flag.
 The pinned product images advertise it; an older product image without

@@ -128,10 +128,10 @@ cmd_build() {
 
 	log "OCI layout (tag-only builder, twice)"
 	IG_ENFORCE_EXEC_PRODUCT_OBJECTS=$list IG_SHARED_PRODUCT_LAYOUT_OUT=$rd/build/layout-1 IG_SHARED_PRODUCT_LAYOUT_ARCH=$PRODUCT_LOAD_ARCH \
-		go test -json -count=1 -tags 'enforce_exec_shared_qualification enforce_exec_product_layout' -run '^TestBuildSharedProductLayout$' ./gadgets/enforce_exec/fullruntime >"$R/layout__-.json" 2>"$R/evidence/layout.stderr"
+		go test -json -count=1 -tags enforce_exec_product_layout -run '^TestBuildSharedProductLayout$' ./gadgets/enforce_exec/fullruntime >"$R/layout__-.json" 2>"$R/evidence/layout.stderr"
 	infra layout $? "TestBuildSharedProductLayout"
 	IG_ENFORCE_EXEC_PRODUCT_OBJECTS=$list IG_SHARED_PRODUCT_LAYOUT_OUT=$rd/build/layout-2 IG_SHARED_PRODUCT_LAYOUT_ARCH=$PRODUCT_LOAD_ARCH \
-		go test -count=1 -tags 'enforce_exec_shared_qualification enforce_exec_product_layout' -run '^TestBuildSharedProductLayout$' ./gadgets/enforce_exec/fullruntime >"$R/evidence/layout-2.log" 2>&1
+		go test -count=1 -tags enforce_exec_product_layout -run '^TestBuildSharedProductLayout$' ./gadgets/enforce_exec/fullruntime >"$R/evidence/layout-2.log" 2>&1
 	infra layout-2 $? "TestBuildSharedProductLayout, second process"
 	S=$R/layout-repro__-.json
 	if diff -r "$rd/build/layout-1" "$rd/build/layout-2" >"$R/evidence/layout-diff.txt" 2>&1; then

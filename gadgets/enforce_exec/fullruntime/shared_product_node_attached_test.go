@@ -802,9 +802,9 @@ func TestSharedProductNodeNegativesAttached(t *testing.T) {
 	defer cancel()
 	config := SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image}
 	if _, err := StartNode(ctx, config); !errors.Is(err, ErrSharedNativeUnavailable) {
-		t.Fatalf("product-neg-qualification: err=%v", err)
+		t.Fatalf("product-neg-unhosted: err=%v", err)
 	} else {
-		t.Logf("product-neg-qualification: refused before any host run: %v", err)
+		t.Logf("product-neg-unhosted: refused before any host run: %v", err)
 	}
 	for _, ref := range strings.Split(os.Getenv("IG_SHARED_PRODUCT_NEG_IMAGES"), ",") {
 		if ref == "" {

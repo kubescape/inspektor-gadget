@@ -472,8 +472,8 @@ type SharedInitIdentity struct {
 	ContainerID string
 }
 
-// SharedRoutePublisher is a TEST/QUALIFICATION-ONLY seam: it commits one
-// binding's policy into its route slot of the one node collection. Publish
+// SharedRoutePublisher commits one binding's policy into its route slot of
+// the one node collection. Publish
 // must be all-or-nothing per slot (a refused or faulted publication keeps
 // that slot's last-good route) and must never touch another slot. Withdraw
 // returns ErrSharedNativeUnavailable when no kernel withdrawal exists. Route

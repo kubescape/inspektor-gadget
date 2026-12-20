@@ -9,8 +9,8 @@ unexpected test, or an infrastructure error turns the run red.
 
 The run proves what it observes on the machine's own kernel: the product
 kernel gate admits it, the objects load, the node gets Ready and enforces,
-restarts clean, refuses the qualification seam, goes NotReady with ftrace
-off, and leaves nothing behind. It does not prove anything for another
+restarts clean, refuses a start without the product host, goes NotReady
+with ftrace off, and leaves nothing behind. It does not prove anything for another
 kernel.
 
 | File | Role |
@@ -23,7 +23,7 @@ kernel.
 | `verdict-load/` | Loads (never attaches) an object and prints its programs |
 | `kernel-load.sh` | Runs as root on the kernel under test: loads every pinned object of its architecture with `verdict-load` and reports the largest verified program (CI job `test-enforce-exec-product-load`, in vimto VMs) |
 | `vm_test.go` | Tag `product_load_vm`: `TestBoot` and `TestKernelLoad` (runs `kernel-load.sh`), run by vimto's go test mode in the CI job |
-| `../../fullruntime/shared_product_layout_build_test.go` | The tag-only OCI layout builder (`-tags 'enforce_exec_shared_qualification enforce_exec_product_layout'`) |
+| `../../fullruntime/shared_product_layout_build_test.go` | The tag-only OCI layout builder (`-tags enforce_exec_product_layout`) |
 
 ## Run on a droplet
 
@@ -60,8 +60,8 @@ the judged groups and profiles. `all` stops after a failed build.
 fail-closed burn-ins: it adds an unexpected stream, so such a run is always
 red. A run directory is never reused: evidence is never overwritten.
 
-The tagged package build (`go test -tags 'enforce_exec_shared_qualification
-enforce_exec_product_layout' ./gadgets/enforce_exec/fullruntime`) fails by
+The tagged package build (`go test -tags enforce_exec_product_layout
+./gadgets/enforce_exec/fullruntime`) fails by
 design without `IG_ENFORCE_EXEC_PRODUCT_OBJECTS` and
 `IG_SHARED_PRODUCT_LAYOUT_OUT`: the layout builder never skips.
 
@@ -86,9 +86,9 @@ design without `IG_ENFORCE_EXEC_PRODUCT_OBJECTS` and
   - the restart child under `unshare -m`: READY; a positive control that
     the leftover probe sees its programs and new links while it lives;
     SIGKILL; no program left; then a child that reaches READY and exits;
-  - `TestSharedProductNodeNegativesAttached`: the product StartNode refuses
-    the qualification seam before any host run (the per-object refusals
-    are unit tests).
+  - `TestSharedProductNodeNegativesAttached`: StartNode without the product
+    host refuses before any host run (the per-object refusals are unit
+    tests).
 
   Then, once on profile 128 and on its own node,
   `TestSharedProductNodeFtraceNegativeAttached`: Ready goes NotReady naming
