@@ -47,6 +47,18 @@ import "fmt"
 //     lease holder visible instead of an endless "not yet";
 //   - HighCrossed: inserts that raised Live to the high-water mark
 //     (ExitCreditHighWaterPercent of the map), once per upward crossing;
+//   - TaskSyncReturned, TaskSyncElsewhere, TaskSyncPending, TaskSyncFault:
+//     the synchronous TASK return (ENFORCE_EXEC_POOL_OPAQUE_TASK_SYNC_RETURN_CANDIDATE)
+//     of a death settled with its lease released (an exit Settled, a
+//     DirResumed free, a FallbackFree that withdrew and released): the
+//     credit came back in BPF, or the reaper held the visit claim or had
+//     already returned it (benign), or a visit step refused and the charge
+//     waits for the reaper (Degraded: a stopped reaper does not return it);
+//   - TaskSyncStuck: a TASK visit claim the reap command found held for a
+//     second (a lost release; the slot stays charged, fail-closed);
+//   - FreeDeathFault: a task_free fallback refused to record the death of a
+//     task whose charge is still published at its key (not CONTENDED): that
+//     charge stays LIVE for a freed task, so no reaper visit returns it;
 //   - Live and HighWater are gauges: tombstones held now, and the most held
 //     (a lower bound under more than 16 racing inserts).
 //
@@ -76,6 +88,12 @@ const (
 	ExitCreditLeaseFault
 	ExitCreditHeldStuck
 	ExitCreditHighCrossed
+	ExitCreditTaskSyncReturned
+	ExitCreditTaskSyncElsewhere
+	ExitCreditTaskSyncPending
+	ExitCreditTaskSyncFault
+	ExitCreditTaskSyncStuck
+	ExitCreditFreeDeathFault
 	ExitCreditCounters
 )
 
@@ -84,7 +102,8 @@ var exitCreditNames = [ExitCreditCounters]string{
 	"dir-pending", "dir-resumed", "dir-faulted", "fallback-free", "freed",
 	"reaper-retired", "unsettled", "tomb-fault", "unsettled-fault", "busy",
 	"blocked", "account-overflow", "retire-lost", "lease-fault",
-	"held-stuck", "high-crossed",
+	"held-stuck", "high-crossed", "task-sync-returned", "task-sync-elsewhere",
+	"task-sync-pending", "task-sync-fault", "task-sync-stuck", "free-death-fault",
 }
 
 // ExitCreditHighWaterPercent is the tombstone high-water threshold: a window
@@ -129,12 +148,14 @@ type ExitCreditVerdict struct {
 	// SlowPath counts the exits whose credit waited for task_free: refused
 	// inserts (Overflow, AccountOverflow, Busy, Blocked), refused exit
 	// withdrawals (DirPending) and exits that settled nothing (Unsettled,
-	// UnsettledFault).
+	// UnsettledFault); and the synchronous TASK returns that left the
+	// credit to the reaper (TaskSyncPending).
 	SlowPath uint64
 	// Faults counts faulted free-time resumes, tombstone and lease faults,
 	// stuck held leases (HeldStuck), faulted exit settlements
-	// (UnsettledFault) and stale tombstones (each one the trace of an
-	// earlier fault).
+	// (UnsettledFault), stale tombstones (each one the trace of an earlier
+	// fault), faulted or stuck synchronous TASK returns (TaskSyncFault,
+	// TaskSyncStuck) and refused free-time deaths (FreeDeathFault).
 	Faults uint64
 	// HighWater is true when Live crossed ExitCreditHighWaterPercent of
 	// Capacity within the window (HighCrossed), the HighWater gauge rose to
@@ -213,8 +234,9 @@ func ExitCredit(before, after [ExitCreditCounters]uint64, capacity uint64) (Exit
 	}
 	d := v.Delta
 	refused := d[ExitCreditOverflow] + d[ExitCreditAccountOverflow] + d[ExitCreditBusy] + d[ExitCreditBlocked]
-	v.SlowPath = refused + d[ExitCreditDirPending] + d[ExitCreditUnsettled] + d[ExitCreditUnsettledFault]
-	v.Faults = d[ExitCreditDirFaulted] + d[ExitCreditTombFault] + d[ExitCreditLeaseFault] + d[ExitCreditHeldStuck] + d[ExitCreditUnsettledFault] + d[ExitCreditStale]
+	v.SlowPath = refused + d[ExitCreditDirPending] + d[ExitCreditUnsettled] + d[ExitCreditUnsettledFault] + d[ExitCreditTaskSyncPending]
+	v.Faults = d[ExitCreditDirFaulted] + d[ExitCreditTombFault] + d[ExitCreditLeaseFault] + d[ExitCreditHeldStuck] + d[ExitCreditUnsettledFault] + d[ExitCreditStale] +
+		d[ExitCreditTaskSyncFault] + d[ExitCreditTaskSyncStuck] + d[ExitCreditFreeDeathFault]
 	high := func(n uint64) bool { return n*100 >= capacity*ExitCreditHighWaterPercent }
 	v.HighWater = d[ExitCreditHighCrossed] > 0 ||
 		(after[ExitCreditHighWater] > before[ExitCreditHighWater] && high(after[ExitCreditHighWater])) ||
@@ -283,7 +305,14 @@ func (v ExitCreditVerdict) Quiescent() error {
 
 // DeadSettlements is the number of DEAD TASK settlements of the window:
 // at exit (settled or pending) or by the task_free fallback. Each one is
-// exactly one DEAD TASK credit the reaper returns.
+// exactly one DEAD TASK credit, returned by the reaper or, with the
+// synchronous TASK return, in BPF (TaskSyncReturned).
 func (v ExitCreditVerdict) DeadSettlements() uint64 {
 	return v.Delta[ExitCreditSettled] + v.Delta[ExitCreditDirPending] + v.Delta[ExitCreditFallbackFree]
+}
+
+// TaskSyncReturned is the number of DEAD TASK credits the window returned in
+// BPF (the synchronous TASK return), never through the reaper.
+func (v ExitCreditVerdict) TaskSyncReturned() uint64 {
+	return v.Delta[ExitCreditTaskSyncReturned]
 }

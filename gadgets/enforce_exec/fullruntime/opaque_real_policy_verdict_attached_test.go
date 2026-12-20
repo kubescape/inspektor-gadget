@@ -2731,9 +2731,9 @@ func (v *opaqueVerdictRun) concurrent(births int, opts opaqueConcurrentOptions) 
 			if err := exit.Quiescent(); quiesced && err != nil {
 				fail("%s: %v (%s)", label, err, exit)
 			}
-			if exit.DeadSettlements() != deadTasks {
-				fail("%s: reaper returned %d DEAD TASKs, want %d settled at exit + %d pending at exit + %d task_free fallbacks",
-					label, deadTasks, exit.Delta[ExitCreditSettled], exit.Delta[ExitCreditDirPending], exit.Delta[ExitCreditFallbackFree])
+			if exit.DeadSettlements() != deadTasks+exit.TaskSyncReturned() {
+				fail("%s: reaper returned %d DEAD TASKs and BPF %d, want %d settled at exit + %d pending at exit + %d task_free fallbacks",
+					label, deadTasks, exit.TaskSyncReturned(), exit.Delta[ExitCreditSettled], exit.Delta[ExitCreditDirPending], exit.Delta[ExitCreditFallbackFree])
 			}
 			// The ringbuf may still hold wakeups emitted before the window
 			// (no reader then): at most every FREED counted before it.
@@ -3829,7 +3829,7 @@ func (v *opaqueVerdictRun) freeDelay(n, dirEvery, mode int, disarm bool) {
 	if held := v.exitAccountsHeld(label); held != 0 {
 		fail("%s: binding tombstone gauges hold %d after every free", label, held)
 	}
-	deadTasks := uint64(stats.tasks - stats.abortedTasks)
+	deadTasks := uint64(stats.tasks-stats.abortedTasks) + final.TaskSyncReturned()
 	if final.DeadSettlements() != uint64(n) || deadTasks != uint64(n) || stats.abortedTasks != 0 || stats.quarantinedTasks != 0 {
 		fail("%s: reaper returned %d DEAD (%d aborted, %d quarantined) for %d settlements of %d children",
 			label, deadTasks, stats.abortedTasks, stats.quarantinedTasks, final.DeadSettlements(), n)

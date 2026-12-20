@@ -185,8 +185,9 @@ func TestSharedProductNodeReadyAttached(t *testing.T) {
 		}
 	}()
 	gc := gcOf()
-	if !node.host.product || len(node.host.live.receipts) != sharedProductLinks {
-		t.Fatalf("product=%v receipts=%d, want a product node with %d receipts", node.host.product, len(node.host.live.receipts), sharedProductLinks)
+	links := sharedProductLinksHere()
+	if !node.host.product || len(node.host.live.receipts) != links {
+		t.Fatalf("product=%v receipts=%d, want a product node with %d receipts", node.host.product, len(node.host.live.receipts), links)
 	}
 	publisher, err := node.livePublisher(false)
 	if _, product := publisher.(*sharedLiveProductPublisher); err != nil || !product {
@@ -662,11 +663,21 @@ func sharedProductSmokeCodes(out string) (string, string) {
 	return r0, r1000
 }
 
-// sharedProductLinks is the product node's link count (S1: 6 BPF LSM + 5
-// tracepoint links, the 7 root barrier links, the 2 mapping gate links and
-// the proc_ns_file link of the K3 setns target; the restart child's
-// check was still the pre-D1 16).
+// sharedProductLinks is the product node's link count without the optional
+// fsmount settle program (S1: 6 BPF LSM + 5 tracepoint links, the 7 root
+// barrier links, the 2 mapping gate links and the proc_ns_file link of the
+// K3 setns target; the restart child's check was still the pre-D1 16).
 const sharedProductLinks = 21
+
+// sharedProductLinksHere is the product node's link count on this kernel:
+// the optional fsmount settle program adds one link where it loads, and the
+// node omits it where it does not (sharedFsmountSettleAvailable).
+func sharedProductLinksHere() int {
+	if sharedFsmountSettleAvailable() == nil {
+		return sharedProductLinks + 1
+	}
+	return sharedProductLinks
+}
 
 // sharedProductChrootDenials is the root barrier's chroot denial count of the
 // node's collection.
@@ -716,7 +727,7 @@ func sharedProductRestart(t *testing.T, ctx context.Context, host SharedNodeHost
 		}
 		ready = line == "PRODUCT-CHILD READY"
 	}
-	if !ready || len(expected) != sharedProductLinks {
+	if !ready || len(expected) != sharedProductLinksHere() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		t.Fatalf("product-restart: child ready=%v links=%d (%v)", ready, len(expected), scanner.Err())
@@ -942,5 +953,21 @@ func TestSharedProductFreshExitCreditSeesLaterFaults(t *testing.T) {
 	e.close()
 	if _, err := sharedProductFreshExitCredit(e); err == nil {
 		t.Error("a closed witness was read")
+	}
+}
+
+// The product link count follows the settle probe the node uses: one more
+// link where the optional fsmount settle program loads, none where the node
+// omits it.
+func TestSharedProductLinksHere(t *testing.T) {
+	saved := sharedFsmountSettleAvailable
+	t.Cleanup(func() { sharedFsmountSettleAvailable = saved })
+	sharedFsmountSettleAvailable = func() error { return nil }
+	if got := sharedProductLinksHere(); got != sharedProductLinks+1 {
+		t.Fatalf("settle loads: %d links, want %d", got, sharedProductLinks+1)
+	}
+	sharedFsmountSettleAvailable = func() error { return errors.New("no traceable mount_too_revealing") }
+	if got := sharedProductLinksHere(); got != sharedProductLinks {
+		t.Fatalf("settle omitted: %d links, want %d", got, sharedProductLinks)
 	}
 }

@@ -413,8 +413,8 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:2dda530d5f687801591e24da39ef6474373969b124ba12ad9e2500d7667b6ba3` | `sha256:8a3e4ec6dcd4b42c8a8fbecd1f4183961ab3f19fdb26eda6d7a15fd2c10949f1` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:532d8f9d514132bde717ae2f9ecfa47203d8807693a27117c4d46c81acd2a69e` | `sha256:8a3e4ec6dcd4b42c8a8fbecd1f4183961ab3f19fdb26eda6d7a15fd2c10949f1` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:11549f49966abce9a999d7bfd068e46a2480ccb3bcd06d271cc19a6fcc800e46` | `sha256:9ab016f7e90fb15093dd19c20883c82e950c16b89d38cc0ec02770560a20628f` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:8025ecb8670009adebfff56ba51dad4bb23b6591e2904d7a644f5841c916c8f0` | `sha256:9ab016f7e90fb15093dd19c20883c82e950c16b89d38cc0ec02770560a20628f` |
 
 The reference (tag) is not part of any digest.
 
@@ -1107,11 +1107,69 @@ User-approved G025 capacity thresholds:
     synchronous exit other than returned or claim-lost emits a recovery
     `WORK_DONE`, and the reaper resumes a WORK from `CLEANING`,
     `REFUND_PENDING` or `META_FREE` with its cookie (also after a restart). A
-    claim still held a second later counts `stuck` once. TASK keeps the
-    single-reaper rule.
+    claim still held a second later counts `stuck` once. TASK charges have
+    their own claim (below).
   - Witness `opaque_real_work_sync` (`work_sync.go`): settled per site, and
     returned / claim-lost / stale (benign) / pending / fault / stuck
     (Degraded: that WORK waits for the reaper).
+- **Synchronous TASK return at a settled death**
+  (`ENFORCE_EXEC_POOL_OPAQUE_TASK_SYNC_RETURN_CANDIDATE`, requires the
+  synchronous WORK return and credit at exit; in the product object). Before
+  it, a dead task's TASK credit came back only through the node reaper, so a
+  stopped or starved node agent left a container that forks quickly with a
+  full own share: measured on 6.12 and 6.18 with one Strict container forking
+  190 times a second, a 3 s stop of the node process refused 444 of 1709 forks
+  (EPERM), all counted as the container's own limit. The program that settles
+  a death with its lease released now returns the credit itself
+  (`real_owner_task_sync_return`): the exit program after a `SETTLED` exit,
+  `task_free` after it resumed a `DIR_PENDING` withdrawal, and the
+  `task_free` fallback after a clean withdrawal and release. It runs the
+  reaper's own visit steps (`se_or_task_visit`, at most 33 in a `bpf_loop`,
+  as many as one reaper visit) under a per-TASK visit claim
+  (`se_ol_visit_claims`): held for the whole sequence, tried once; the reap
+  command takes it per step and answers `SE_OR_CLAIM_HELD` (5) while it is
+  held, which the reaper treats as final for that cookie, and `SE_OR_STALE`
+  (6) once the charge no longer carries the cookie (the synchronous return
+  finished it between two reaper steps), also final: the reaper drops its
+  cached visit and retry. With the claim held and the charge still carrying
+  the settled cookie, only the holder can return it, so no credit is
+  returned twice. A sequence that did not return the credit emits
+  `TASK_DEAD` again: the reaper stays the recovery path. It can stop in an
+  intermediate phase, so the reaper resumes a TASK from `CLEANING`,
+  `ARCHIVE_ZEROED` or `REFUND_PENDING` while the charge and meta carry the
+  cookie, and from `FREE` while the charge carries it in `RETURN_READY`
+  (also after a restart); each step re-checks the exact charge (cookie,
+  scope, incarnation) under its locks.
+  The same test with it: 0 of 1709 forks refused, about 93 % of the credits
+  returned in BPF and the rest by the reaper (it held the claim first), no
+  pending or fault, the node not Degraded.
+  - Witness: cells of `opaque_real_exit_credit` (`exit_credit.go`):
+    `task-sync-returned`, `task-sync-elsewhere` (the reaper held the claim
+    or had already returned the charge: benign), `task-sync-pending` (a
+    slow path: the credit waits for the reaper) and `task-sync-fault`,
+    `task-sync-stuck` (a TASK claim held for a second: a lost release; the
+    slot stays charged). Pending, fault and stuck make the exit-credit
+    window Degraded, a sticky node fault.
+  - Cost (`verified_insns`, product object): the exit program 29,512 ->
+    43,953 on 6.18 (43,809 on 6.12), the `task_free` program 33,019 ->
+    76,845 (76,384), the reap command +91. The largest program,
+    `se_publication_arm`, is unchanged (589,767 on 6.18, 570,950 on 6.12).
+- **Refusals while the reaper is stalled.** The node reaper writes its
+  `CLOCK_MONOTONIC` time into `opaque_real_reaper_beat` (`ReaperHeartbeatMap`)
+  at most every 10 ms and at least every sweep. Each own-limit refusal
+  (`real_owner_binding_refused`) also counts `stalled_task` or `stalled_work`
+  in the binding's `se_binding_roots` record when the last beat is more than
+  200 ms old, or there was none. The judgement is made by BPF at the refusal,
+  so refusals made while the whole node agent was stopped are still
+  attributed when it resumes. `SharedBindingStatus.StalledTask`,
+  `StalledWork` and `StalledActive` (moved within the 60 s refusal window)
+  report them apart from the container's own limit: the stall may be the
+  cause. All four counts come from one read of the record; a read with more
+  stalled than refused refusals is torn and reported unknown. They are not proof of a node fault either: during a stall every
+  own-limit refusal is counted stalled, also one whose share was full of
+  live tasks. With the synchronous TASK return a dead task's credit rarely
+  waits for the reaper, so a stalled refusal now most often means a pending
+  return (counted `task-sync-pending`) or a really full share.
   - Stack: the deepest chain of every root is unchanged (the `task_alloc`
     target stays 512 at 256/32); the synchronous path is root frame +
     `real_owner_work_sync_return` + its callback (`build-g19pkg.sh`
@@ -1845,6 +1903,10 @@ User-approved G025 capacity thresholds:
     `CONTENDED` exit settlement (`unsettled`: the task never owned the
     charge) is a slow path but benign; `LIMIT`/`CORRUPT`/`STALE`
     (`unsettled-fault`) are faults. Wiring it into node health is M6.
+    `free-death-fault` counts a `task_free` fallback that refused to record
+    the death (not `CONTENDED`) of a task whose charge is still published at
+    its key: that charge stays `LIVE` for a freed task, so no reaper visit
+    returns it and the account leak check cannot see it; it is a fault.
   - Birth receipts: `opaque_birth_receipts` is retired at exit too (an exited
     task never execs again and its address cannot be reused before its
     free), so the receipts are bounded by live tasks, not by tasks awaiting
@@ -2188,6 +2250,19 @@ it):
   charge attempt is recorded, so quarantine covers it.
 
 ## Verification
+
+**Node agent stopped under fork load.** `TestSharedProductNodeStallAttached`
+(product build, root, the environment of `TestSharedProductNodeReadyAttached`
+with `IG_SHARED_PRODUCT_CGROUP_A`, and `python3`; a manual VM test) runs the
+product node in a child process, binds one Strict container and forks 190
+times a second for 9 s from its init (each child exits at once), and stops the
+node process with `SIGSTOP` for 3 s. It requires no refused fork. It then fills
+the container's own TASK share with sleepers while the node runs, stops the
+node again and forks 20 more: it requires the refusals made while the node ran
+to be the container's own, and exactly the 20 made while it was stopped to be
+counted stalled (`StalledTask`). On the object without the synchronous TASK
+return the first part refuses 444 or 445 of 1709 forks (6.12.113 and
+6.18.56, three runs each).
 
 **Fork transaction next to another task_alloc program.**
 `TestSharedNodeTaskAllocCompositionAttached` (qualification build,

@@ -7,5 +7,5 @@
 # architecture's objects with the pinned toolchain and compares.
 #
 # profile	arch	sha256
-g19pkg128	amd64	df87db93ebacf404eb3bf5d6a8c64da8c655dda2b2128fc15fe3227defe53efc
-g19pkg128	arm64	fcccb5db80fb642fcf8bbd32c7b6ec9e9f0ac8e75eb479ce95430c780099f600
+g19pkg128	amd64	f3ca0ac19af50d56c6b8bc00a04e6514a0815db5400f3876e86d5621f3d301bd
+g19pkg128	arm64	57bac6d7f64e061724a67bc001c3359fcf2aba853fd08790306863586f821acf

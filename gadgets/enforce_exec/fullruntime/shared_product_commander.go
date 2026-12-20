@@ -144,6 +144,8 @@ type sharedLeakWatch struct {
 	scope              uint64
 	taskPrev, workPrev uint64
 	taskAt, workAt     time.Time
+	stallPrev          uint64 // StalledTask + StalledWork at the last tick
+	stallAt            time.Time
 	polls              []sharedLeakPoll
 	report             sharedLeakReport
 	withdrawn          bool // the route is WITHDRAWN but its range is still held
@@ -167,6 +169,7 @@ type sharedLeakWatch struct {
 // its share after its holders were reaped does not keep the check polling.
 type sharedLeakReport struct {
 	refusedTaskActive, refusedWorkActive bool
+	stalledActive                        bool
 	taskUsed, workUsed, unreaped         uint64
 	state                                SharedLeakState
 	suspected                            uint64
@@ -1693,23 +1696,36 @@ func (c *productCommander) rootMismatches(slot uint32, scope uint64) (uint64, bo
 	return root.RootMismatches, true
 }
 
-// bindingRefusals reads the slot's own-limit QUOTA refusal counts (a full
-// TASK share, a full WORK share) when its anchor record is the one of the
-// binding scope. known is false when no anchor is recorded for that scope,
-// or there is no roots map: the counts are then unknown, never zero.
-func (c *productCommander) bindingRefusals(slot uint32, scope uint64) (uint64, uint64, bool) {
+// bindingCounts reads the slot's own-limit QUOTA refusal counts (a full
+// TASK share, a full WORK share) and the part of them that BPF counted while
+// the node reaper was stalled (no heartbeat for 200 ms: the stall may be the
+// cause, so they do not prove the container's own limit), all four from one
+// read of the anchor record of the binding scope. BPF adds to a refusal count
+// before its stalled part, so a read with more stalled than refused
+// refusals is torn: known is false then, as when no anchor is recorded for
+// that scope or there is no roots map. The counts are then unknown, never
+// zero.
+func (c *productCommander) bindingCounts(slot uint32, scope uint64) (sharedBindingRoot, bool) {
+	root, ok := c.bindingRoot(slot, scope)
+	if !ok || root.StalledTask > root.RefusedTask || root.StalledWork > root.RefusedWork {
+		return sharedBindingRoot{}, false
+	}
+	return root, true
+}
+
+func (c *productCommander) bindingRoot(slot uint32, scope uint64) (sharedBindingRoot, bool) {
 	if c.roots == nil || scope == 0 {
-		return 0, 0, false
+		return sharedBindingRoot{}, false
 	}
 	raw, err := c.roots.LookupBytes(slot)
 	if err != nil {
-		return 0, 0, false
+		return sharedBindingRoot{}, false
 	}
 	root, err := decodeSharedBindingRoot(raw)
 	if err != nil || root.Scope != scope {
-		return 0, 0, false
+		return sharedBindingRoot{}, false
 	}
-	return root.RefusedTask, root.RefusedWork, true
+	return root, true
 }
 
 func (c *productCommander) slotState(slot uint32) (sharedProductAdoptState, error) {

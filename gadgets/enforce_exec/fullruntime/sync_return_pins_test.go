@@ -62,7 +62,9 @@ func TestWorkSyncReturnSourcePins(t *testing.T) {
 		// The reap command's WORK step runs under the claim.
 		"return slot < SE_OWK_WORKS ? SE_OWK_REAP_CLAIMED(slot, cookie) :\n\t\t\t\t\t     255;",
 		"#define SE_OWK_REAP_CLAIMED(slot, cookie) se_owk_reap_step((slot), (cookie))",
-		"__u64 held = __sync_val_compare_and_swap(&claim->claim, 0, cookie);",
+		"__u64 held = __sync_val_compare_and_swap(&claim->claim, 0, cookie);\n\tif (held) {\n" +
+			"\t\tif (real_owner_claim_stuck(claim, held))\n\t\t\treal_owner_work_sync_count(REAL_OWNER_WORK_SYNC_STUCK);\n" +
+			"\t\treturn SE_OWK_CLAIM_HELD;",
 		"claim->seen = 0;\n\tint result = se_owk_reap_step(slot, cookie);\n" +
 			"\t(void)__sync_val_compare_and_swap(&claim->claim, cookie, 0);\n\treturn result;",
 		"#define SE_OWK_CLAIM_HELD 6\n",

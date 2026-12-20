@@ -123,12 +123,12 @@ BASE=(
 )
 # build-g19pkg.sh PKG: the product extras (source capsule, eval-WORK
 # witness, fail-closed rate, reap events, credit at exit, no TEST_RUN,
-# synchronous WORK return, 8192 exit tombstones, product publisher with the
+# synchronous WORK and TASK return, 8192 exit tombstones, product publisher with the
 # image geometry, native config gate, interpreter continuation, D1 LSM-only).
 PKG=(
 	"${P}SOURCE_CAPSULE_CANDIDATE=1" "${P}EVAL_WORK_WITNESS_DIAGNOSTIC=1" "${P}FAIL_CLOSED_RATE_CANDIDATE=1"
 	"${P}REAP_EVENTS_CANDIDATE=1" "${P}EXIT_CREDIT_CANDIDATE=1" -DSE_PRODUCT_NO_TEST_RUN=1
-	"${P}WORK_SYNC_RETURN_CANDIDATE=1" -DSE_PROFILE_EXIT_TOMBSTONES=8192
+	"${P}WORK_SYNC_RETURN_CANDIDATE=1" "${P}TASK_SYNC_RETURN_CANDIDATE=1" -DSE_PROFILE_EXIT_TOMBSTONES=8192
 	"${P}PRODUCT_PUBLISHER_CANDIDATE=1" -USE_PROFILE_IMAGES -DSE_PROFILE_IMAGES=256 -USE_PROFILE_IMAGE_QUOTA -DSE_PROFILE_IMAGE_QUOTA=128
 	"${P}NATIVE_CONFIG_GATE_CANDIDATE=1" "${P}INTERP_CONTINUATION_CANDIDATE=1"
 	# Stage 1 (D1): LSM-only exec outcome, no failure-frame kprobe,

@@ -263,6 +263,9 @@ func TestExitCreditBPFSource(t *testing.T) {
 		ExitCreditTombFault: "TOMB_FAULT", ExitCreditUnsettledFault: "UNSETTLED_FAULT", ExitCreditBusy: "BUSY",
 		ExitCreditBlocked: "BLOCKED", ExitCreditAccountOverflow: "ACCOUNT_OVERFLOW", ExitCreditRetireLost: "RETIRE_LOST",
 		ExitCreditLeaseFault: "LEASE_FAULT", ExitCreditHeldStuck: "HELD_STUCK", ExitCreditHighCrossed: "HIGH_CROSSED",
+		ExitCreditTaskSyncReturned: "TASK_SYNC_RETURNED", ExitCreditTaskSyncElsewhere: "TASK_SYNC_ELSEWHERE",
+		ExitCreditTaskSyncPending: "TASK_SYNC_PENDING", ExitCreditTaskSyncFault: "TASK_SYNC_FAULT",
+		ExitCreditTaskSyncStuck: "TASK_SYNC_STUCK", ExitCreditFreeDeathFault: "FREE_DEATH_FAULT",
 		ExitCreditCounters: "COUNTERS",
 	}
 	if len(names) != ExitCreditCounters+1 {
@@ -313,7 +316,7 @@ func TestExitCreditBPFSource(t *testing.T) {
 		fmt.Sprintf("#define REAL_OWNER_EXIT_HIGH_MARK \\\n\t((SE_EXIT_TOMBSTONE_ENTRIES * %dULL + 99) / 100)", ExitCreditHighWaterPercent),
 		"if (n == REAL_OWNER_EXIT_HIGH_MARK)\n\t\treal_owner_exit_count(REAL_OWNER_EXIT_HIGH_CROSSED);",
 		// A lease the free cannot rebuild or release is counted apart.
-		"if (!exact || se_of_release(&lease, physical) != SE_OL_OK)\n\t\treal_owner_exit_count(REAL_OWNER_EXIT_LEASE_FAULT);",
+		"*released = exact && se_of_release(&lease, physical) == SE_OL_OK;\n\tif (!*released)\n\t\treal_owner_exit_count(REAL_OWNER_EXIT_LEASE_FAULT);",
 		// N2: -EEXIST, -EBUSY and a full map are counted apart.
 		"real_owner_exit_count(err == -17 ? REAL_OWNER_EXIT_BLOCKED :\n\t\t\t\t      err == -16 ? REAL_OWNER_EXIT_BUSY :\n\t\t\t\t\t\t   REAL_OWNER_EXIT_OVERFLOW);",
 		// S2: UNSETTLED split by se_of_record_death's code.
@@ -361,6 +364,15 @@ func TestExitCreditBPFSource(t *testing.T) {
 		// task_free: the fallback is skipped only for a consumed tombstone.
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n" +
 			"\tif (real_owner_exit_free(physical))\n\t\treturn 0;\n#endif\n",
+		// task_free: a refused death of a task whose charge is still
+		// published at its key is counted, never silent.
+		"int death = se_of_record_death(physical, &lease);\n" +
+			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n",
+		"if (death != SE_OL_OK && death != SE_OL_CONTENDED) {\n" +
+			"\t\t__u64 death_key = (__u64)physical;\n" +
+			"\t\tconst __u64 *published = SE_OL_LOOKUP(&death_key);\n" +
+			"\t\tif (published && se_ol_load_scalar(published))\n" +
+			"\t\t\treal_owner_exit_count(REAL_OWNER_EXIT_FREE_DEATH_FAULT);\n\t}\n#endif\n\tif (death == SE_OL_OK) {",
 	} {
 		if !strings.Contains(squashed, squashSpace(pin)) {
 			t.Errorf("candidate source lacks %q", pin)
@@ -388,7 +400,10 @@ func TestExitCreditBPFSource(t *testing.T) {
 		"tomb->cookie=lease.cookie;tomb->locator=lease.locator;tomb->slot=lease.slot;",
 		"tomb->flags=flags;",
 		"SE_FC_EXIT_WITHDRAW(&lease,physical)==SE_OL_OK&&se_of_release(&lease,physical)==SE_OL_OK;",
-		"if(settled)SE_REAP_EVENT(TASK_DEAD,",
+		"if(settled){SE_REAP_EVENT(TASK_DEAD,",
+		// The synchronous TASK return runs only after a completed
+		// settlement, with the lease released.
+		"SE_TASK_SYNC_RETURN(lease.slot,lease.cookie);}",
 	} {
 		at := strings.Index(body, step)
 		if at <= last {
@@ -406,6 +421,43 @@ func TestExitCreditBPFSource(t *testing.T) {
 		guard := strings.LastIndex(source[:at], "#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n")
 		if at < 0 || guard < 0 || strings.Count(source[guard:at], "#if") != strings.Count(source[guard:at], "#endif")+1 {
 			t.Errorf("%s is not inside the ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE guard", anchor)
+		}
+	}
+}
+
+// TestExitCreditTaskSyncAndFreeDeath: a death task_free could not record
+// (FreeDeathFault: its charge stays LIVE, no reaper visit sees it) and a
+// synchronous TASK return that faulted, stuck or left the credit to the
+// reaper (pending) are Degraded; a return the reaper finished (elsewhere) or
+// that returned the credit is not.
+func TestExitCreditTaskSyncAndFreeDeath(t *testing.T) {
+	var before, clean [ExitCreditCounters]uint64
+	clean[ExitCreditInserted] += 4
+	clean[ExitCreditSettled] += 4
+	clean[ExitCreditFreed] += 4
+	clean[ExitCreditTaskSyncReturned] += 3
+	clean[ExitCreditTaskSyncElsewhere]++
+	v, health, err := ExitCreditCheck(before, clean, nil, 8192)
+	if err != nil || health != ExitCreditHealthy || v.Degraded || v.Quiescent() != nil || v.TaskSyncReturned() != 3 {
+		t.Fatalf("clean window: %s %v err=%v", v, health, err)
+	}
+	for name, c := range map[string]struct {
+		counter      int
+		slow, faults uint64
+	}{
+		"free-death-fault":  {ExitCreditFreeDeathFault, 0, 1},
+		"task-sync-pending": {ExitCreditTaskSyncPending, 1, 0},
+		"task-sync-fault":   {ExitCreditTaskSyncFault, 0, 1},
+		"task-sync-stuck":   {ExitCreditTaskSyncStuck, 0, 1},
+	} {
+		after := clean
+		after[c.counter]++
+		v, health, err := ExitCreditCheck(before, after, nil, 8192)
+		if err != nil || health != ExitCreditDegraded || v.SlowPath != c.slow || v.Faults != c.faults || v.SoftDegradedOnly() {
+			t.Errorf("%s: %s %v err=%v, want Degraded with slow %d faults %d, not soft", name, v, health, err, c.slow, c.faults)
+		}
+		if !strings.Contains(v.String(), name+"=1") {
+			t.Errorf("%s: string %q", name, v.String())
 		}
 	}
 }
