@@ -626,12 +626,20 @@ func (p *productRoutePublisher) adoptionPendingRate() (node, own uint64, err err
 			p.losePendingLocked(r.err)
 		}
 		if r.err != nil {
-			return 0, 0, r.err
+			// Fail this poll, but retain other slots' successful reads
+			// in case their final read at release fails.
+			if err == nil {
+				err = r.err
+			}
+			continue
 		}
 		r.e.seen, r.e.final = max(r.e.seen, r.v), r.e.final || r.final
 	}
 	if p.pendingLost != nil {
 		return 0, 0, p.pendingLost
+	}
+	if err != nil {
+		return 0, 0, err
 	}
 	node, own = p.pendingDone[0], p.pendingDone[1]
 	for _, e := range p.pending {

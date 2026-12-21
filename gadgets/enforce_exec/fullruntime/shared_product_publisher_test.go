@@ -854,3 +854,38 @@ func TestProductPublisherCloseEndsPollerRecycle(t *testing.T) {
 		t.Fatalf("Close took %v", took)
 	}
 }
+
+// An unreadable slot makes the poll Unknown, but other slots' verdicts
+// may be the only reliable counts available when those slots are released.
+func TestProductPublisherPendingPartialRead(t *testing.T) {
+	cmd := &sharedFakeCommander{routeAdopting: true, routeNode: true, routeFaults: 7, adoptingErrs: 1}
+	p, _ := newTestProductPublisher(cmd, &sharedFakeThreads{})
+	defer p.Close()
+	p.mu.Lock()
+	p.countPendingLocked(1, false, false, 0)
+	p.countPendingLocked(2, false, false, 0)
+	p.mu.Unlock()
+
+	if _, _, err := p.adoptionPendingRate(); err == nil {
+		t.Fatal("expected an unreadable slot to fail the poll")
+	}
+	// The fake fails the first read regardless of map iteration order.
+	// Exactly one slot should now have a reliable final count.
+	var good uint32
+	for slot, e := range p.pending {
+		if e.final {
+			if good != 0 || e.seen != 7 {
+				t.Fatalf("unexpected final count for slot %d: %+v", slot, e)
+			}
+			good = slot
+		}
+	}
+	if good == 0 {
+		t.Fatal("poll discarded the other slot's final count")
+	}
+	cmd.adoptingErrs = 1
+	p.foldPending(good)
+	if node, own, err := p.adoptionPendingRate(); err != nil || node != 14 || own != 0 {
+		t.Fatalf("after recovery: node %d own %d (%v), want node 14", node, own, err)
+	}
+}
