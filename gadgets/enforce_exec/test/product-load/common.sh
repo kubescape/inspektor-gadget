@@ -31,10 +31,14 @@ product_require_profiles() {
 # images_object_sha256 JSON PROFILE ARCH prints the objectSha256 that
 # cmd/productimages -json recorded for PROFILE and ARCH (nothing when there is
 # not exactly one). The file is the indented json.MarshalIndent output, one
-# key per line, so no JSON tool is needed.
+# key per line, so no JSON tool is needed. Each object boundary clears the
+# keys read inside it: an image's profile at depth 1, a platform's arch at
+# every depth.
 images_object_sha256() {
 	awk -v p="$2" -v a="$3" '
 		function value() { v = $0; sub(/^[^:]*: *"/, "", v); sub(/".*$/, "", v); return v }
+		/\{ *$/ { depth++; arch = ""; if (depth == 1) profile = "" }
+		/^ *\},? *$/ { depth--; arch = ""; if (depth == 0) profile = "" }
 		/^ *"profile": / { profile = value() }
 		/^ *"arch": / { arch = value() }
 		/^ *"objectSha256": / && profile == p && arch == a { sum = value(); n++ }
