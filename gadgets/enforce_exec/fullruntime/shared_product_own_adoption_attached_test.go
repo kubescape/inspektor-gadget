@@ -40,8 +40,9 @@ import (
 //   - busy: the init forks from the start (AdoptionIdentity,
 //     AdoptionCloneRefused or AdoptionThreadExited, as the fork lands; an
 //     adoption with no fork in flight starts the case over). A fork that
-//     lands between pass 1 and finish unrefused is a node reason
-//     (AdoptionFinishRefused): the test then checks that side instead (no
+//     lands between pass 1 and finish unrefused, or a listed task the
+//     adoption refuses, is a node reason (AdoptionFinishRefused,
+//     AdoptionTaskRefused): the test then checks that side instead (no
 //     own marker, the refused forks in ADMISSION) and judges no Ready after
 //     it, as that node rightly counts them.
 func TestOwnAdoptionRefusalAttached(t *testing.T) {
@@ -102,9 +103,17 @@ func TestOwnAdoptionRefusalAttached(t *testing.T) {
 	strict := func(name string) SharedBindingPolicy {
 		return SharedBindingPolicy{Source: sharedM4Policy("own-adoption-"+name, "1", fullpolicy.Enforce, fullpolicy.Allow), Container: "c"}
 	}
+	// nodeReason: the busy case lost its race to a node reason, whose
+	// refusals rightly count in the node rate; Ready is not judged after it.
+	nodeReason := false
 	ready := func(what string) {
 		t.Helper()
 		h, err := e.node.FailClosedHealth()
+		// No node reason so far: no claim of a refused adoption, before or
+		// after its verdict, is in the node rate.
+		if h.Recent.Admission != 0 {
+			t.Errorf("%s: node rate holds %d ADMISSION refusals (ADOPTION %d)", what, h.Recent.Admission, h.Recent.Adoption)
+		}
 		if errors.Is(err, ErrSharedFailClosedNotReady) || errors.Is(err, ErrSharedFailClosedUnknown) || h.State == SharedFailClosedNotReady || h.State == SharedFailClosedUnknown {
 			t.Errorf("%s: node fail-closed %v (%v), recent %+v", what, h.State, err, h.Recent)
 		}
@@ -125,9 +134,6 @@ func TestOwnAdoptionRefusalAttached(t *testing.T) {
 	}
 	touch(nb, "go")
 
-	// nodeReason: the busy case lost its race to a node reason, whose
-	// refusals rightly count in the node rate; Ready is not judged after it.
-	nodeReason := false
 	own := []string{AdoptionRefusedIdentity, AdoptionThreadExited, AdoptionCloneRefused, AdoptionRootRefused, AdoptionUserNamespaceNotHost}
 	forks := strconv.Itoa(ownForks)
 	unconfined := []string{"--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined"}
@@ -140,7 +146,7 @@ func TestOwnAdoptionRefusalAttached(t *testing.T) {
 		{"identity", nil, []string{"/h/k", "forks", "/w/go", forks, "child"}, []string{AdoptionRefusedIdentity}},
 		{"userns", unconfined, []string{"/h/k", "forks", "/w/go", forks, "userns"}, []string{AdoptionUserNamespaceNotHost}},
 		{"chroot", nil, []string{"/bin/sh", "-c", "mkdir -p /w/r/h /w/r/w && cp /h/k /w/r/h/k && exec /bin/chroot /w/r /h/k forks /w/go " + forks}, []string{AdoptionRootRefused}},
-		{"busy", nil, []string{"/h/k", "forks", "/w/go", forks, "busy"}, []string{AdoptionRefusedIdentity, AdoptionCloneRefused, AdoptionThreadExited, AdoptionRefusedFinish}},
+		{"busy", nil, []string{"/h/k", "forks", "/w/go", forks, "busy"}, []string{AdoptionRefusedIdentity, AdoptionCloneRefused, AdoptionThreadExited, AdoptionRefusedFinish, AdoptionRefusedTask}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var (
@@ -166,9 +172,11 @@ func TestOwnAdoptionRefusalAttached(t *testing.T) {
 			if !errors.As(err, &refused) || refused.Audit || !slices.Contains(tc.want, refused.Reason) {
 				t.Fatalf("Publish: %v, want a Strict refusal in %v", err, tc.want)
 			}
-			// A busy fork can land between pass 1 and finish unrefused: a
-			// task that appeared unadopted is a node reason (finish
-			// refused), outside the container's own conditions.
+			// A busy fork can land between pass 1 and finish unrefused, or
+			// a listed task can exit before its adoption: a task that
+			// appeared unadopted (finish refused) or a task the adoption
+			// refused is a node reason, outside the container's own
+			// conditions.
 			isOwn := slices.Contains(own, refused.Reason)
 			if refused.Own != isOwn {
 				t.Errorf("%s refusal: kernel marker own=%v, want %v: %v", refused.Reason, refused.Own, isOwn, refused)

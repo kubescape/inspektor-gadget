@@ -42,10 +42,10 @@ var sharedProductArches = []string{"amd64", "arm64"}
 // testdata/shared_product_objects.tsv mirrors them.
 var sharedProductObjects = map[string]map[string]string{
 	"amd64": {
-		"g19pkg128": "d0b26d4fb021a5004a7d32ffaee4393077c6277640d12239ea2f5143257c1804",
+		"g19pkg128": "eb0e7f0068e8adc0ad65bb04cbf9974e2619432b89983e23baf13ae36ce8db86",
 	},
 	"arm64": {
-		"g19pkg128": "7534831eb6c847733f2d84b5b4df1d4c1fe375a2c647633fd8cf0a6812bec7de",
+		"g19pkg128": "044ac667a2acbdcdaf086952d792dee667d1d972920eb85df186d9bafdc2b381",
 	},
 }
 

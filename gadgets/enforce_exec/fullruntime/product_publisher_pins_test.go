@@ -73,10 +73,11 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
 				"\tif (kind == SE_COMMAND_RELEASE && s->claims)\n\t\treturn -1;\n#endif\n\ts->commands = 1;",
 		},
-		{"route marker fields", route, "finish requires to be 0. Both under the route lock. */\n" +
+		{"route marker fields", route, "ADMISSION for NODE). Both under the route lock. */\n" +
 			"\t__u32 adopting, adopting_faults;\n" +
-			"#define SE_ROUTE_ADOPTING 1 /* the adoption runs, or was refused otherwise */\n" +
-			"#define SE_ROUTE_ADOPTION_OWN 2 /* refused for the container's own condition */\n\t/* G019 gap 3: holders per snapshot record (se_route_rec). */\n" +
+			"#define SE_ROUTE_ADOPTING 1 /* the adoption runs (no verdict yet) */\n" +
+			"#define SE_ROUTE_ADOPTION_OWN 2 /* refused for the container's own condition */\n" +
+			"#define SE_ROUTE_ADOPTION_NODE 3 /* refused otherwise (opaque_real_adopt_quarantine) */\n\t/* G019 gap 3: holders per snapshot record (se_route_rec). */\n" +
 			"\tstruct se_route_rec rec[2];\n#endif\n};"},
 		{
 			"marker only on the source-pinned route", route,
@@ -88,20 +89,34 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"claim faults while adopting", route,
 			"return SE_ROUTE_INVARIANT_FAULT; /* inadmissible class invariant violation */\n" +
 				"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-				"\t/* Adoption in progress: no fork or exec of this cgroup is admitted, and\n" +
-				"\t * each attempt fails the adoption (saturating: it never wraps to 0). */\n" +
-				"\tif (a->adopting) {\n\t\tif (a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
-				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_OWN;\n" +
+				"\t/* Adopting: no fork or exec of this cgroup is admitted, and each\n" +
+				"\t * attempt before the verdict fails the adoption (saturating: it never\n\t * wraps to 0). */\n" +
+				"\tif (a->adopting) {\n\t\tif (a->adopting == SE_ROUTE_ADOPTING &&\n\t\t    a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
+				"\t\tc->reserved = se_route_adoption_cause(a->adopting);\n" +
 				"\t\treturn a->execution_class == 1 ? SE_ROUTE_AUDIT_FAULT :\n\t\t\t\t\t\t SE_ROUTE_STRICT_FAULT;\n\t}\n#endif\n" +
 				"\tif (c->owned || a->reserved",
 		},
 		{
 			"source claim faults while adopting", route,
 			"\t * pins); a pinned claim during adoption is a fault all the same. */\n" +
-				"\tif (a->adopting) {\n\t\tif (a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
-				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_OWN;\n" +
+				"\tif (a->adopting) {\n\t\tif (a->adopting == SE_ROUTE_ADOPTING &&\n\t\t    a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
+				"\t\tc->reserved = se_route_adoption_cause(a->adopting);\n" +
 				"\t\treturn frozen_class == 1 ? SE_ROUTE_AUDIT_FAULT :\n\t\t\t\t\t   SE_ROUTE_STRICT_FAULT;\n\t}\n#endif\n" +
 				"\tconst struct se_source_mode_token *t = &owner->token;",
+		},
+		// A claim before the verdict is counted on the route only; after
+		// it, in ADOPTION (own) or ADMISSION (any other verdict).
+		{
+			"adoption cause by verdict", route,
+			"return adopting == SE_ROUTE_ADOPTION_OWN ? 1 :\n\t       adopting == SE_ROUTE_ADOPTING\t ? 2 :\n\t\t\t\t\t\t   0;",
+		},
+		{"pending claim", route, "return !c->owned && c->reserved == 2;"},
+		// The quarantine every refusal runs gives a route with no verdict
+		// the node verdict.
+		{
+			"quarantine sets the node verdict", product,
+			"bpf_spin_lock(&route->lock);\n\tif (route->phase == SE_ROUTE_ACTIVE &&\n\t    route->adopting == SE_ROUTE_ADOPTING &&\n" +
+				"\t    route->cgroup_identity == r->cgroup && route->payload_slot == slot)\n\t\troute->adopting = SE_ROUTE_ADOPTION_NODE;\n\tbpf_spin_unlock(&route->lock);",
 		},
 		// A verify that saw the tasks (not the iterator's failure)
 		// marks the refusal the container's own (AdoptionIdentity or
@@ -362,9 +377,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"\t\tSE_RATE_ATTEMPT(1);\n\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n#endif\n" +
 			"\t\t/* 128: an Audit pass no policy program decides (K3 trace in\n\t\t * the probe). */\n\t\treturn frozen_class == 2 ? 1 : 128;\n\t}",
 		"if (admission != SE_ROUTE_OWNED) {\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-			"/* G019 M4: every admission fault is a counted attempt and a\n\t\t * counted ADMISSION; Audit faults too (never silent). */\n" +
+			"/* G019 M4: every admission fault is a counted attempt and a\n\t\t * counted ADMISSION; Audit faults too (never silent). One\n\t\t * before its route's adoption verdict is counted on the route\n\t\t * (adopting_faults) and added by the agent at the verdict. */\n" +
 			"if (admission == SE_ROUTE_STRICT_FAULT ||\n\t\t    admission == SE_ROUTE_AUDIT_FAULT ||\n\t\t    admission == SE_ROUTE_INVARIANT_FAULT) {\n" +
-			"if (admission != SE_ROUTE_INVARIANT_FAULT &&\n se_route_claim_refused_adoption(&claim)) {\n" +
+			"if (admission != SE_ROUTE_INVARIANT_FAULT &&\n se_route_claim_adoption_pending(&claim)) {\n} else if (admission != SE_ROUTE_INVARIANT_FAULT &&\n se_route_claim_refused_adoption(&claim)) {\n" +
 			"SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);\n} else {\n" +
 			"\t\t\tSE_RATE_ATTEMPT(1);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n}\n\t\t}\n#endif\n" +
 			"\t\treturn admission == SE_ROUTE_STRICT_FAULT ||\n\t\t\t\t       admission == SE_ROUTE_INVARIANT_FAULT ?\n\t\t\t       1 :\n\t\t\t       0;\n\t}",
@@ -386,9 +401,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		"\t\tadmission = claim.execution_class == 2 ? SE_ROUTE_STRICT_FAULT :\n\t\t\t\t\t\t\t SE_ROUTE_AUDIT_FAULT;\n\t}\n" +
 		"\tif (admission != SE_ROUTE_OWNED) {\n" +
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-		"/* G019 M4: a fork admission fault (adopting, reserved,\n\t\t * saturated or invariant route) is a counted attempt and a\n\t\t * counted ADMISSION, Audit too; outside Total. */\n" +
+		"/* G019 M4: a fork admission fault (adopting, reserved,\n\t\t * saturated or invariant route) is a counted attempt and a\n\t\t * counted ADMISSION, Audit too; outside Total. One before\n\t\t * its route's adoption verdict is counted on the route\n\t\t * (adopting_faults) and added by the agent at the verdict. */\n" +
 		"if (admission == SE_ROUTE_STRICT_FAULT ||\n\t\t    admission == SE_ROUTE_AUDIT_FAULT ||\n\t\t    admission == SE_ROUTE_INVARIANT_FAULT) {\n" +
-		"if (se_route_claim_refused_adoption(&claim)) {\nSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);\n} else {\n" +
+		"if (se_route_claim_adoption_pending(&claim)) {\n} else if (se_route_claim_refused_adoption(&claim)) {\nSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);\n} else {\n" +
 		"\t\t\tSE_RATE_ATTEMPT(0);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n}\n\t\t}\n#endif\n" +
 		"\t\t*mode_out = admission == SE_ROUTE_STRICT_FAULT ||"; !strings.Contains(verdict, squashSpace(pin)) {
 		t.Errorf("fork ADMISSION pin missing: %q", pin)

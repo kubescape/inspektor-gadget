@@ -1352,6 +1352,11 @@ func (n *NodeEnforcer) startLiveCandidate(gc operators.GadgetContext, admitted *
 	if r, ok := publisher.(interface{ setOnReleased(func(uint32, uint64)) }); ok {
 		r.setOnReleased(n.releasedAdoptionSlot)
 	}
+	if r, ok := publisher.(interface {
+		adoptionPendingRate() (uint64, uint64, error)
+	}); ok && failClosed != nil {
+		failClosed.withAdoptionPending(r.adoptionPendingRate)
+	}
 	newReaper := n.host.newReaper
 	if newReaper == nil {
 		newReaper = borrowSharedCandidateReaper

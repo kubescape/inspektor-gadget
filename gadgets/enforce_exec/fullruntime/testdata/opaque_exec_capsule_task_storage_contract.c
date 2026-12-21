@@ -722,8 +722,9 @@ static void later_bit(void)
 /* A route whose adoption was refused as AdoptionIdentity: the first
  * admission of an exec faults with that cause, and so does each later
  * admission of the same exec (the interpreter pass of a #! script, frozen
- * without a pin), covered or not. A route that is only adopting, or a
- * republished route, gives a plain fault. The verdict is the class fault. */
+ * without a pin), covered or not. A route that is only adopting (no verdict
+ * yet) gives a pending fault counted on the route; a route refused otherwise,
+ * or a republished route, a plain fault. The verdict is the class fault. */
 static void adoption_identity_frozen(void)
 {
 	routes[0].adopting = SE_ROUTE_ADOPTION_OWN;
@@ -745,9 +746,20 @@ static void adoption_identity_frozen(void)
 	assert(admit(&A, CG_AUDIT) == fault_of(original));
 	assert(!se_route_claim_refused_adoption(&last_claim));
 	routes[0].incarnation = 1;
+	/* Before the verdict: pending, counted on the route. */
 	routes[0].adopting = SE_ROUTE_ADOPTING;
+	__u32 faults = routes[0].adopting_faults;
 	assert(admit(&A, CG_AUDIT) == fault_of(original));
 	assert(!se_route_claim_refused_adoption(&last_claim));
+	assert(se_route_claim_adoption_pending(&last_claim));
+	assert(routes[0].adopting_faults == faults + 1);
+	/* Refused otherwise: ADMISSION, not on the route. */
+	routes[0].adopting = SE_ROUTE_ADOPTION_NODE;
+	assert(admit(&A, CG_AUDIT) == fault_of(original));
+	assert(!se_route_claim_refused_adoption(&last_claim));
+	assert(!se_route_claim_adoption_pending(&last_claim));
+	assert(routes[0].adopting_faults == faults + 1);
+	routes[0].adopting_faults = 0;
 	assert(terminal(&A, 0) == 1);
 	routes[0].adopting = 0;
 	quiescent();

@@ -419,8 +419,8 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:083de4492a88fba84e8369c83f2e77c82cd13382b4f6a8abe3457261dcb11947` | `sha256:2dbc97d1ea00a8f1a39c3302b033abe3a42952368e031e4a97ac674428269c0a` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:aa5dc985fdd791371b9707a359c000d913c312cce42abbcd570fcab10e917a0d` | `sha256:2dbc97d1ea00a8f1a39c3302b033abe3a42952368e031e4a97ac674428269c0a` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:e31171b14713e7efef9a19a9b24d9d2eddb91c1c6289a8973c3640b423fa383e` | `sha256:604ab30be8a316d7e2b6a73b9f34897a3f8cc94055cb66ca67f60d18d594aaa9` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:6ce8e3d8251ca5227cb8b4a121737426f3627a6caf08cc2804281007c6b0169c` | `sha256:604ab30be8a316d7e2b6a73b9f34897a3f8cc94055cb66ca67f60d18d594aaa9` |
 
 The reference (tag) is not part of any digest.
 
@@ -1956,6 +1956,25 @@ thresholds in `fail_closed_rate.go`):
     `AdoptionUnverified`, `AdoptionQuarantineIncomplete`).
     A frozen exec admitted a second time whose route was not recorded with an
     identity token also stays ADMISSION.
+    A claim refused while the adoption still runs (`SE_ROUTE_ADOPTING`, no
+    verdict yet) is counted in no cell: only in the route's `adopting_faults`
+    (`se_route_claim_adoption_pending`). Every refused adoption runs
+    `opaque_real_adopt_quarantine`, which gives a route with no verdict the node
+    verdict (`SE_ROUTE_ADOPTION_NODE`), so later claims count ADMISSION and
+    `adopting_faults` holds only the claims before the verdict. The agent then
+    adds that count (`productRoutePublisher.adoptionPendingRate`) to the
+    witness's reads (`sharedLiveFailClosed.withAdoptionPending`): ADOPTION for
+    a verdict the kernel marked own, ADMISSION plus as many attempts for any
+    other (a node reason, a route the quarantine could not mark, an
+    unreadable marker, `PublishUnconfirmed`). A route not marked own is read
+    again on every poll until its release folds the count (before the
+    withdrawal clears it); a failed or saturated read makes the witness
+    Unknown. The count reaches the witness at its first poll after the
+    verdict (at most `SharedFailClosedPollInterval`, 5 s, later), well within
+    the 60 s Degraded window and the 5 min NotReady window. Not counted: the
+    last claims of a route that never got a verdict, between the release's
+    read and its withdrawal; and nothing survives an agent restart, which
+    starts a new witness.
   - cell 14 is **QUOTA**: a fork or exec refused only because the container's
     own share of the slot pool is full (`SE_OL_QUOTA`), not a node fault. It is
     one attempt the engine did not fault, so it is out of Total and its
@@ -2531,7 +2550,9 @@ per attempt with QUOTA and UNSUPPORTED taken out; ENTRY and ADMISSION stay in
 that denominator. QUOTA and UNSUPPORTED keep the node Degraded while they
 happen and never make it NotReady.
 ENTRY never degrades. ADOPTION [13] is no attempt and in no rate: it keeps the
-node Degraded and never makes it NotReady. The root barrier class (`FailClosedRootBarrier`,
+node Degraded and never makes it NotReady. A claim refused before its
+adoption's verdict is added by the agent at the verdict, to ADOPTION or to
+ADMISSION and the attempts (cell 13 above). The root barrier class (`FailClosedRootBarrier`,
 `root_barrier_faults`, both cells) is outside Total too and degrades by its
 own rate per attempt; a barrier fault is judged on a root or mount operation,
 not on an attempt, so with no attempt in the window each fault counts as a

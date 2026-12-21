@@ -1769,7 +1769,8 @@ static __always_inline int real_owner_task_host_userns(struct task_struct *task)
  * (1), not unprovable (2); else a fork or exec refused while adopting
  * (AdoptionCloneRefused); else only exiting init threads, or an adopted task
  * gone, in a walk that started (AdoptionThreadExited). Those mark the route
- * SE_ROUTE_ADOPTION_OWN; any other refusal keeps SE_ROUTE_ADOPTING, an
+ * SE_ROUTE_ADOPTION_OWN; any other refusal keeps SE_ROUTE_ADOPTING until
+ * the agent's quarantine gives it its verdict (SE_ROUTE_ADOPTION_NODE), an
  * engine fault in the node rate. */
 static __attribute__((noinline)) int
 real_owner_adopt_finish_own(__u32 slot, __u64 cgroup,
@@ -2140,6 +2141,20 @@ int opaque_real_adopt_quarantine(struct opaque_real_adopt_request *r)
 	__u32 slot = r->slot;
 	if (slot >= SE_PROFILE_BINDINGS)
 		return OPAQUE_REAL_CMD_RETRY;
+	/* The agent quarantines every refused adoption: a route with no
+	 * verdict yet (SE_ROUTE_ADOPTING, not the container's own) is refused
+	 * otherwise from here, so its later claims count ADMISSION and
+	 * adopting_faults holds only the claims before the verdict, which the
+	 * agent adds to the node rate. */
+	struct se_route_anchor *route = SE_ROUTE_LOOKUP(&slot);
+	if (!route)
+		return OPAQUE_REAL_CMD_INVARIANT;
+	bpf_spin_lock(&route->lock);
+	if (route->phase == SE_ROUTE_ACTIVE &&
+	    route->adopting == SE_ROUTE_ADOPTING &&
+	    route->cgroup_identity == r->cgroup && route->payload_slot == slot)
+		route->adopting = SE_ROUTE_ADOPTION_NODE;
+	bpf_spin_unlock(&route->lock);
 	struct opaque_real_adopt_state *state =
 		bpf_map_lookup_elem(&opaque_real_adopt_state, &slot);
 	if (!state)

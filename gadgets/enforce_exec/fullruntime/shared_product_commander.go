@@ -1670,12 +1670,12 @@ func (c *productCommander) route(slot uint32) (SharedRouteState, error) {
 	return r.State, nil
 }
 
-func (c *productCommander) adopting(slot uint32) (uint32, uint32, error) {
+func (c *productCommander) adopting(slot uint32) (uint32, uint32, uint32, error) {
 	r, err := c.productRoute(slot)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
-	return r.Adopting, r.State.Class, nil
+	return r.Adopting, r.State.Class, r.AdoptingFault, nil
 }
 
 // rootMismatches reads the slot's root mismatch count when its anchor

@@ -486,10 +486,13 @@ static void class_change_drain_backstops(void)
 	quiescent();
 }
 
-/* A route whose adoption was refused as AdoptionIdentity refuses every claim
- * exactly as one that is still adopting, in both classes: same code, nothing
- * owned, the same count. Only the reason differs, and a later claim clears
- * it. */
+/* An adopting route refuses every claim the same way in both classes, before
+ * and after its verdict: same code, nothing owned. Only the cause differs: a
+ * claim before the verdict (SE_ROUTE_ADOPTING) is counted in adopting_faults
+ * and is pending (the agent counts it at the verdict); after it, one refused
+ * for the container's own condition (SE_ROUTE_ADOPTION_OWN) is ADOPTION, one
+ * refused otherwise (SE_ROUTE_ADOPTION_NODE) is ADMISSION, and neither counts
+ * on the route. A later claim clears it. */
 static void adoption_identity(void)
 {
 	first();
@@ -501,7 +504,7 @@ static void adoption_identity(void)
 		__u32 was = a.execution_class, faults = a.adopting_faults;
 		a.execution_class = cls;
 		for (__u32 how = SE_ROUTE_ADOPTING;
-		     how <= SE_ROUTE_ADOPTION_OWN; how++) {
+		     how <= SE_ROUTE_ADOPTION_NODE; how++) {
 			struct se_route_claim c = {}, source = {}, ident = {};
 			a.adopting = how;
 			assert(claim(&c) == fault);
@@ -512,25 +515,31 @@ static void adoption_identity(void)
 			assert(se_route_claim_ident_locked(&a, &token, cls,
 							   &ident) == fault);
 			bpf_spin_unlock(&a.lock);
-			int refused = how == SE_ROUTE_ADOPTION_OWN;
+			int refused = how == SE_ROUTE_ADOPTION_OWN,
+			    pending = how == SE_ROUTE_ADOPTING;
 			assert(!c.owned && !source.owned && !ident.owned);
 			assert(se_route_claim_refused_adoption(&c) == refused);
 			assert(se_route_claim_refused_adoption(&source) ==
 			       refused);
 			assert(se_route_claim_refused_adoption(&ident) ==
 			       refused);
-			faults += 3;
+			assert(se_route_claim_adoption_pending(&c) == pending);
+			assert(se_route_claim_adoption_pending(&source) ==
+			       pending);
+			assert(se_route_claim_adoption_pending(&ident) ==
+			       pending);
+			if (pending)
+				faults += 3;
 			assert(a.adopting_faults == faults);
-			/* The same claim on a route that faults otherwise. */
-			a.adopting = SE_ROUTE_ADOPTING;
-			bpf_spin_lock(&a.lock);
-			assert(se_route_claim_locked(
-				       &a, se_route_locator(0, a.incarnation),
-				       CGROUP, &c) == fault);
-			bpf_spin_unlock(&a.lock);
-			faults++;
-			assert(!se_route_claim_refused_adoption(&c));
 		}
+		/* Saturating: a claim before the verdict never wraps it to 0. */
+		a.adopting = SE_ROUTE_ADOPTING;
+		a.adopting_faults = (__u32)~0U;
+		struct se_route_claim c = {};
+		assert(claim(&c) == fault);
+		assert(a.adopting_faults == (__u32)~0U);
+		assert(se_route_claim_adoption_pending(&c));
+		a.adopting_faults = faults;
 		a.execution_class = was;
 	}
 	a.adopting = a.adopting_faults = 0;

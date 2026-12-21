@@ -56,11 +56,16 @@ struct se_route_anchor {
 	/* G019 M4 root-task adoption (product publisher only). adopting is set
 	 * by the first publication and cleared only by a successful adoption
 	 * finish; while it is set every claim of this route faults (Strict
-	 * denies, Audit allows) and is counted in adopting_faults, which the
-	 * finish requires to be 0. Both under the route lock. */
+	 * denies, Audit allows). A claim while the adoption runs (before its
+	 * verdict) is counted only in adopting_faults (saturating), which the
+	 * finish requires to be 0: the agent adds that count to the node rate
+	 * at the verdict unless the kernel marked it the container's own. A
+	 * claim after the verdict counts in its cell (ADOPTION for OWN,
+	 * ADMISSION for NODE). Both under the route lock. */
 	__u32 adopting, adopting_faults;
-#define SE_ROUTE_ADOPTING 1 /* the adoption runs, or was refused otherwise */
+#define SE_ROUTE_ADOPTING 1 /* the adoption runs (no verdict yet) */
 #define SE_ROUTE_ADOPTION_OWN 2 /* refused for the container's own condition */
+#define SE_ROUTE_ADOPTION_NODE 3 /* refused otherwise (opaque_real_adopt_quarantine) */
 	/* G019 gap 3: holders per snapshot record (se_route_rec). */
 	struct se_route_rec rec[2];
 #endif
@@ -70,6 +75,19 @@ struct se_route_anchor {
 #error "the product publisher's route marker extends the source-pinned route"
 #endif
 #ifdef ENFORCE_EXEC_SOURCE_MODE_PIN_CANDIDATE
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* The cause a faulted claim of an adopting route carries in claim->reserved:
+ * 1 refused for the container's own condition (ADOPTION), 2 the adoption runs
+ * (counted on the route only, adopting_faults), 0 any other verdict
+ * (ADMISSION). */
+static __attribute__((always_inline)) inline __u32
+se_route_adoption_cause(__u32 adopting)
+{
+	return adopting == SE_ROUTE_ADOPTION_OWN ? 1 :
+	       adopting == SE_ROUTE_ADOPTING	 ? 2 :
+						   0;
+}
+#endif
 /* This is a publication barrier, not evaluation, role or cleanup authority.
  * The adapter selects owner from protected, source-owned physical-exec state;
  * neither a copied owner nor caller-supplied token establishes that identity.
@@ -279,12 +297,14 @@ se_route_claim_locked(struct se_route_anchor *a, __u64 locator, __u64 cgroup,
 	if (a->execution_class < 1 || a->execution_class > 2)
 		return SE_ROUTE_INVARIANT_FAULT; /* inadmissible class invariant violation */
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
-	/* Adoption in progress: no fork or exec of this cgroup is admitted, and
-	 * each attempt fails the adoption (saturating: it never wraps to 0). */
+	/* Adopting: no fork or exec of this cgroup is admitted, and each
+	 * attempt before the verdict fails the adoption (saturating: it never
+	 * wraps to 0). */
 	if (a->adopting) {
-		if (a->adopting_faults != (__u32)~0U)
+		if (a->adopting == SE_ROUTE_ADOPTING &&
+		    a->adopting_faults != (__u32)~0U)
 			a->adopting_faults++;
-		c->reserved = a->adopting == SE_ROUTE_ADOPTION_OWN;
+		c->reserved = se_route_adoption_cause(a->adopting);
 		return a->execution_class == 1 ? SE_ROUTE_AUDIT_FAULT :
 						 SE_ROUTE_STRICT_FAULT;
 	}
@@ -318,6 +338,15 @@ static __attribute__((always_inline)) inline int
 se_route_claim_refused_adoption(const struct se_route_claim *c)
 {
 	return !c->owned && c->reserved == 1;
+}
+/* A faulted claim of a route whose adoption runs (SE_ROUTE_ADOPTING, no
+ * verdict yet): counted in the route's adopting_faults only, in no rate cell
+ * and as no attempt; the agent adds it to the node rate at the verdict unless
+ * the verdict is SE_ROUTE_ADOPTION_OWN. Same verdict (the class fault). */
+static __attribute__((always_inline)) inline int
+se_route_claim_adoption_pending(const struct se_route_claim *c)
+{
+	return !c->owned && c->reserved == 2;
 }
 #endif
 static __attribute__((always_inline)) inline int
@@ -464,9 +493,10 @@ se_route_claim_source_locked(struct se_route_anchor *a,
 	/* No source pin can exist on an adopting route (publication refuses
 	 * pins); a pinned claim during adoption is a fault all the same. */
 	if (a->adopting) {
-		if (a->adopting_faults != (__u32)~0U)
+		if (a->adopting == SE_ROUTE_ADOPTING &&
+		    a->adopting_faults != (__u32)~0U)
 			a->adopting_faults++;
-		c->reserved = a->adopting == SE_ROUTE_ADOPTION_OWN;
+		c->reserved = se_route_adoption_cause(a->adopting);
 		return frozen_class == 1 ? SE_ROUTE_AUDIT_FAULT :
 					   SE_ROUTE_STRICT_FAULT;
 	}
@@ -540,9 +570,10 @@ se_route_claim_ident_locked(struct se_route_anchor *a,
 		return SE_ROUTE_INVARIANT_FAULT;
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 	if (a->adopting) {
-		if (a->adopting_faults != (__u32)~0U)
+		if (a->adopting == SE_ROUTE_ADOPTING &&
+		    a->adopting_faults != (__u32)~0U)
 			a->adopting_faults++;
-		c->reserved = a->adopting == SE_ROUTE_ADOPTION_OWN;
+		c->reserved = se_route_adoption_cause(a->adopting);
 		return frozen_class == 1 ? SE_ROUTE_AUDIT_FAULT :
 					   SE_ROUTE_STRICT_FAULT;
 	}

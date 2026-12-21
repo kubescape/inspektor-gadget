@@ -780,3 +780,46 @@ func TestSharedFailClosedReaderOrderInFlightRefusal(t *testing.T) {
 		t.Fatalf("the in-flight refusal did not land: %+v", k)
 	}
 }
+
+// TestSharedFailClosedAdoptionPending: the claims refused before an
+// adoption's verdict reach the witness at its next poll after the verdict:
+// node ones as ADMISSION with their attempts (Degraded within 60 s, NotReady
+// above 0.1%), own ones as ADOPTION only (Degraded, never NotReady); a failed
+// read of them is Unknown, never 0.
+func TestSharedFailClosedAdoptionPending(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		node, own uint64
+		want      SharedFailClosedState
+	}{
+		{"node", 70, 0, SharedFailClosedNotReady},
+		{"own", 0, 70, SharedFailClosedDegraded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, w := newSharedFailClosedTest(t, true, true)
+			var mu sync.Mutex
+			var node, own uint64
+			var perr error
+			f.withAdoptionPending(func() (uint64, uint64, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return node, own, perr
+			})
+			w.tick(f, sharedFailClosedQuiet(5000))
+			requireFailClosedState(t, f, SharedFailClosedHealthy, "before the verdict")
+			mu.Lock()
+			node, own = tc.node, tc.own
+			mu.Unlock()
+			w.tick(f, sharedFailClosedQuiet(5000))
+			h := requireFailClosedState(t, f, tc.want, "at the verdict")
+			if h.Recent.Admission != tc.node || h.Recent.Adoption != tc.own {
+				t.Fatalf("at the verdict: admission %d adoption %d, want %d %d", h.Recent.Admission, h.Recent.Adoption, tc.node, tc.own)
+			}
+			mu.Lock()
+			perr = errors.New("route unreadable")
+			mu.Unlock()
+			w.tick(f, sharedFailClosedQuiet(5000))
+			requireFailClosedState(t, f, SharedFailClosedUnknown, "unreadable")
+		})
+	}
+}

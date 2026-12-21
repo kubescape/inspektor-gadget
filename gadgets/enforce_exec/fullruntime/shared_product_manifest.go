@@ -15,8 +15,8 @@ package fullruntime
 // map and program name sets of the shared product object, generated from
 // the product objects of every architecture (the name sets are identical
 // across architectures) with sha256:
-//   - amd64 d0b26d4fb021a5004a7d32ffaee4393077c6277640d12239ea2f5143257c1804
-//   - arm64 7534831eb6c847733f2d84b5b4df1d4c1fe375a2c647633fd8cf0a6812bec7de
+//   - amd64 eb0e7f0068e8adc0ad65bb04cbf9974e2619432b89983e23baf13ae36ce8db86
+//   - arm64 044ac667a2acbdcdaf086952d792dee667d1d972920eb85df186d9bafdc2b381
 //
 // Product admission refuses any other name set (validateSharedProductManifest).
 var sharedProductManifestMaps = []string{

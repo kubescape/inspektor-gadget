@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -32,6 +33,9 @@ type sharedFakeCommander struct {
 	routeState               SharedRouteState
 	routeAdopting            bool
 	routeOwn                 bool // with routeAdopting: the kernel's SE_ROUTE_ADOPTION_OWN marker
+	routeNode                bool // with routeAdopting: SE_ROUTE_ADOPTION_NODE
+	routeFaults              uint32
+	adoptingErrs             int // failing adopting reads before the next good one
 	verifyExited             bool
 	verifyErr                error
 	publishErr               error
@@ -133,16 +137,22 @@ func (f *sharedFakeCommander) route(uint32) (SharedRouteState, error) {
 	return f.routeState, nil
 }
 
-func (f *sharedFakeCommander) adopting(uint32) (uint32, uint32, error) {
+func (f *sharedFakeCommander) adopting(uint32) (uint32, uint32, uint32, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.adoptingErrs > 0 {
+		f.adoptingErrs--
+		return 0, 0, 0, errors.New("route unreadable")
+	}
 	switch {
 	case f.routeAdopting && f.routeOwn:
-		return sharedRouteAdoptionOwn, f.routeState.Class, nil
+		return sharedRouteAdoptionOwn, f.routeState.Class, f.routeFaults, nil
+	case f.routeAdopting && f.routeNode:
+		return sharedRouteAdoptionNode, f.routeState.Class, f.routeFaults, nil
 	case f.routeAdopting:
-		return sharedRouteAdopting, f.routeState.Class, nil
+		return sharedRouteAdopting, f.routeState.Class, f.routeFaults, nil
 	}
-	return 0, f.routeState.Class, nil
+	return 0, f.routeState.Class, f.routeFaults, nil
 }
 
 // sharedFakeThreads is a controllable cgroup.threads listing.
@@ -281,6 +291,86 @@ func TestProductPublisherAdoptionOwnFollowsKernel(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// TestProductPublisherPendingByVerdict: the claims refused before a refused
+// adoption's verdict (the route's adopting_faults, in no kernel cell) count
+// in the node rate unless the kernel marked the verdict the container's own:
+// own adds them to ADOPTION only; a node verdict, a route with no verdict
+// (the quarantine did not set one: read again, so its later claims count
+// too) and an unreadable marker at the verdict each add them to the node
+// rate. The release folds them; the totals never fall.
+func TestProductPublisherPendingByVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		own, node      bool
+		errs           int
+		grow           uint32 // claims after the verdict (no verdict set)
+		wantNode, want uint64 // node, own
+	}{
+		{name: "own", own: true, want: 7},
+		{name: "node", node: true, wantNode: 7},
+		{name: "no verdict", grow: 3, wantNode: 10},
+		{name: "unreadable marker", node: true, errs: 1, wantNode: 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := &sharedFakeCommander{verifyCode: sharedProductRefused, routeAdopting: true, routeOwn: tc.own, routeNode: tc.node, routeFaults: 7, adoptingErrs: tc.errs}
+			threads := &sharedFakeThreads{tids: []uint32{7, 9}}
+			p, _ := newTestProductPublisher(cmd, threads)
+			_, err := p.Publish(t.Context(), 1, 12, SharedBindingPolicy{Class: 2, Fallback: 2, Rules: 1}, true, sharedTestInit)
+			var refused *ErrSharedAdoptionRefused
+			if !errors.As(err, &refused) || refused.Own != (tc.own && tc.errs == 0) {
+				t.Fatalf("refusal %+v", err)
+			}
+			cmd.mu.Lock()
+			cmd.routeFaults += tc.grow
+			cmd.mu.Unlock()
+			check := func(when string) {
+				t.Helper()
+				node, own, err := p.adoptionPendingRate()
+				if err != nil || node != tc.wantNode || own != tc.want {
+					t.Fatalf("%s: node %d own %d (%v), want node %d own %d", when, node, own, err, tc.wantNode, tc.want)
+				}
+			}
+			check("latched")
+			// The release folds the count before the withdrawal clears it.
+			threads.set(nil, true)
+			waitFor(t, "release", func() bool { _, reported := p.adoptionStatus(1); return !reported })
+			cmd.mu.Lock()
+			cmd.routeAdopting, cmd.routeFaults = false, 0
+			cmd.mu.Unlock()
+			check("released")
+			if err := p.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	// A read error while a node count is held is an error, never 0.
+	cmd := &sharedFakeCommander{verifyCode: sharedProductRefused, routeAdopting: true, routeFaults: 4}
+	threads := &sharedFakeThreads{tids: []uint32{7, 9}}
+	p, _ := newTestProductPublisher(cmd, threads)
+	if _, err := p.Publish(t.Context(), 1, 12, SharedBindingPolicy{Class: 2, Fallback: 2, Rules: 1}, true, sharedTestInit); err == nil {
+		t.Fatal("adoption not refused")
+	}
+	cmd.mu.Lock()
+	cmd.adoptingErrs = 1
+	cmd.mu.Unlock()
+	if node, own, err := p.adoptionPendingRate(); err == nil {
+		t.Fatalf("unreadable count: node %d own %d, no error", node, own)
+	}
+	cmd.mu.Lock()
+	cmd.routeFaults = math.MaxUint32
+	cmd.mu.Unlock()
+	if node, _, err := p.adoptionPendingRate(); err == nil {
+		t.Fatalf("saturated count: node %d, no error", node)
+	}
+	cmd.mu.Lock()
+	cmd.routeAdopting, cmd.routeFaults = false, 0
+	cmd.mu.Unlock()
+	threads.set(nil, true)
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

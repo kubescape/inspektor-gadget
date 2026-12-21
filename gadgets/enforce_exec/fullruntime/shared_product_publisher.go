@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -34,12 +35,15 @@ const (
 )
 
 // The route anchor's adopting marker (full/shared_route.h): sharedRouteAdopting
-// while the adoption runs or after a refusal the kernel counts as an engine
-// fault (ADMISSION), sharedRouteAdoptionOwn after one it classified as the
-// container's own condition (ADOPTION, outside the node rate).
+// while the adoption runs (its refused claims counted on the route only,
+// adopting_faults), sharedRouteAdoptionOwn after a refusal the kernel
+// classified as the container's own condition (ADOPTION, outside the node
+// rate), sharedRouteAdoptionNode after any other (ADMISSION; set by the
+// quarantine every refusal runs).
 const (
-	sharedRouteAdopting    = 1 // SE_ROUTE_ADOPTING
-	sharedRouteAdoptionOwn = 2 // SE_ROUTE_ADOPTION_OWN
+	sharedRouteAdopting     = 1 // SE_ROUTE_ADOPTING
+	sharedRouteAdoptionOwn  = 2 // SE_ROUTE_ADOPTION_OWN
+	sharedRouteAdoptionNode = 3 // SE_ROUTE_ADOPTION_NODE
 )
 
 // sharedProductStuckAfter is how long a quarantined Strict slot may wait for
@@ -173,8 +177,10 @@ type sharedProductCommander interface {
 	recycle(ctx context.Context, slot uint32) (uint32, error)
 	route(slot uint32) (SharedRouteState, error)
 	// adopting reads the kernel route anchor's adopting marker (0 not
-	// adopting, sharedRouteAdopting, sharedRouteAdoptionOwn) and class.
-	adopting(slot uint32) (marker uint32, class uint32, err error)
+	// adopting, sharedRouteAdopting, sharedRouteAdoptionOwn,
+	// sharedRouteAdoptionNode), class and adopting_faults (the claims
+	// refused before the verdict) in one read.
+	adopting(slot uint32) (marker, class, faults uint32, err error)
 }
 
 // SharedAdoptionStatus is the reported (Degraded) state of one slot's
@@ -243,10 +249,26 @@ type productRoutePublisher struct {
 	onReleased func(slot uint32, cgroup uint64)
 	// counts are the per-node refusal counters, by reason (plus
 	// AdoptionStuck), never reset.
-	counts  map[string]uint64
-	pollers sync.WaitGroup
-	cancel  context.CancelFunc
-	pollCtx context.Context
+	counts map[string]uint64
+	// pending are the refused adoptions whose claims before the verdict
+	// (the route's adopting_faults, in no kernel rate cell) the node's
+	// fail-closed witness counts (adoptionPendingRate), by slot, from the
+	// refusal until the slot's release folds them into pendingDone (node,
+	// own). Bounded by the slots; never reset, so the totals only grow.
+	pending     map[uint32]*sharedAdoptionPending
+	pendingDone [2]uint64
+	pollers     sync.WaitGroup
+	cancel      context.CancelFunc
+	pollCtx     context.Context
+}
+
+// sharedAdoptionPending is one refused adoption's count of claims refused
+// before its verdict. own only for a verdict the kernel marked
+// SE_ROUTE_ADOPTION_OWN, read at the verdict; any other (a node reason, an
+// unreadable marker) counts in the node rate. seen only grows.
+type sharedAdoptionPending struct {
+	own  bool
+	seen uint64
 }
 
 // errCgroupGone: the slot's cgroup no longer exists (it is therefore empty).
@@ -272,7 +294,7 @@ func newProductRoutePublisher(cmd sharedProductCommander, threads func(uint32) (
 				return nil
 			}
 		},
-		status: map[uint32]*SharedAdoptionStatus{}, counts: map[string]uint64{}, pollCtx: ctx, cancel: cancel,
+		status: map[uint32]*SharedAdoptionStatus{}, counts: map[string]uint64{}, pending: map[uint32]*sharedAdoptionPending{}, pollCtx: ctx, cancel: cancel,
 	}
 }
 
@@ -318,6 +340,9 @@ func (p *productRoutePublisher) Publish(ctx context.Context, slot uint32, cgroup
 	if errors.Is(err, errSharedPublishUnknown) {
 		p.mu.Lock()
 		p.status[slot] = &SharedAdoptionStatus{Reason: PublishUnconfirmed, Slot: slot, Cgroup: cgroup, InitTGID: init.TGID, Audit: policy.Class == 1, Failed: true}
+		// The route may be adopting with no verdict until teardown: its
+		// refused claims count in the node rate (read on every witness poll).
+		p.countPendingLocked(slot, false, 0)
 		p.counts[PublishUnconfirmed]++
 		p.mu.Unlock()
 		return SharedRouteState{}, fmt.Errorf("publish: slot %d latched until node teardown: %w", slot, err)
@@ -437,12 +462,16 @@ func (p *productRoutePublisher) fail(slot uint32, cgroup uint64, policy SharedBi
 		}
 	}
 	audit := policy.Class == 1
-	// The kernel classified the refusal (SE_ROUTE_ADOPTION_OWN); quarantine
-	// does not change the marker. Unreadable: not own (the rate's side).
-	marker, _, merr := p.cmd.adopting(slot)
+	// The kernel classified the refusal (SE_ROUTE_ADOPTION_OWN), or the
+	// quarantine gave it the node verdict (SE_ROUTE_ADOPTION_NODE): the
+	// route's count of claims refused before the verdict is final, and the
+	// node rate counts it unless the verdict is own. Unreadable: not own
+	// (the rate's side), and the witness reads the count again.
+	marker, _, faults, merr := p.cmd.adopting(slot)
 	own := merr == nil && marker == sharedRouteAdoptionOwn
 	if merr != nil {
 		cause = errors.Join(cause, fmt.Errorf("adoption marker unreadable: %w", merr))
+		faults = 0
 	}
 	st := &SharedAdoptionStatus{
 		Reason: reason, Slot: slot, Cgroup: cgroup, InitTGID: init.TGID, Audit: audit, Own: own,
@@ -455,6 +484,7 @@ func (p *productRoutePublisher) fail(slot uint32, cgroup uint64, policy SharedBi
 	}
 	p.mu.Lock()
 	p.status[slot] = st
+	p.countPendingLocked(slot, own, uint64(faults))
 	p.counts[reason]++
 	if st.Failed {
 		p.counts[AdoptionRefusedQuarantined]++
@@ -473,6 +503,97 @@ func (p *productRoutePublisher) fail(slot uint32, cgroup uint64, policy SharedBi
 		}()
 	}
 	return &ErrSharedAdoptionRefused{Reason: st.Reason, Slot: slot, Cgroup: cgroup, Audit: audit, Own: own, Err: cause}
+}
+
+// countPendingLocked records a refused adoption's count of claims refused
+// before its verdict (p.mu held). A slot still counted (its release not yet
+// folded) keeps its entry and its largest count.
+func (p *productRoutePublisher) countPendingLocked(slot uint32, own bool, faults uint64) {
+	if e := p.pending[slot]; e != nil {
+		e.own = e.own && own
+		e.seen = max(e.seen, faults)
+		return
+	}
+	p.pending[slot] = &sharedAdoptionPending{own: own, seen: faults}
+}
+
+// readPending reads a slot's count again; a saturated count (the kernel
+// stops at the u32 maximum) is unknown, never a number.
+func (p *productRoutePublisher) readPending(slot uint32) (uint64, error) {
+	_, _, faults, err := p.cmd.adopting(slot)
+	if err != nil {
+		return 0, fmt.Errorf("route slot %d adoption count unreadable: %w", slot, err)
+	}
+	if faults == math.MaxUint32 {
+		return 0, fmt.Errorf("route slot %d adoption count saturated", slot)
+	}
+	return uint64(faults), nil
+}
+
+// foldPending moves a slot's count into the released totals before the
+// withdrawal clears it, after one last read (an unreadable one keeps the
+// largest count seen).
+func (p *productRoutePublisher) foldPending(slot uint32) {
+	p.mu.Lock()
+	e := p.pending[slot]
+	p.mu.Unlock()
+	if e == nil {
+		return
+	}
+	v, err := p.readPending(slot)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pending[slot] != e {
+		return
+	}
+	if err == nil && !e.own {
+		e.seen = max(e.seen, v)
+	}
+	i := 0
+	if e.own {
+		i = 1
+	}
+	p.pendingDone[i] += e.seen
+	delete(p.pending, slot)
+}
+
+// adoptionPendingRate is the claims refused before their adoption's verdict
+// of every refused adoption so far: node (any verdict but own, counted by
+// the fail-closed witness as ADMISSION and as attempts) and own (ADOPTION).
+// Both only grow. A route not marked own is read again on every call, so a
+// count the verdict read missed (unreadable) or that still grows (no verdict
+// set) is counted; a failed read is an error (the witness turns Unknown).
+func (p *productRoutePublisher) adoptionPendingRate() (node, own uint64, err error) {
+	p.mu.Lock()
+	var slots []uint32
+	for slot, e := range p.pending {
+		if !e.own {
+			slots = append(slots, slot)
+		}
+	}
+	p.mu.Unlock()
+	read := make(map[uint32]uint64, len(slots))
+	for _, slot := range slots {
+		v, err := p.readPending(slot)
+		if err != nil {
+			return 0, 0, err
+		}
+		read[slot] = v
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	node, own = p.pendingDone[0], p.pendingDone[1]
+	for slot, e := range p.pending {
+		if v, ok := read[slot]; ok && !e.own {
+			e.seen = max(e.seen, v)
+		}
+		if e.own {
+			own += e.seen
+		} else {
+			node += e.seen
+		}
+	}
+	return node, own, nil
 }
 
 // pollEmpty waits, keeping a quarantined Strict route latched, until the
@@ -530,6 +651,10 @@ func (p *productRoutePublisher) release(ctx context.Context, slot uint32, cgroup
 			owned.ReleaseErr = err.Error()
 		}
 	}
+	// The withdrawal clears the route's count: fold it first (the last
+	// claims of a route the quarantine could not give a verdict, between
+	// this read and the withdrawal, are the only ones not counted).
+	p.foldPending(slot)
 	for k, step := range []func() (uint32, error){
 		func() (uint32, error) { return p.cmd.withdraw(ctx, slot, cgroup) },
 		// Under pollCtx: the route is withdrawn, so Close need not wait for
@@ -674,7 +799,7 @@ func (p *productRoutePublisher) Withdraw(ctx context.Context, slot uint32, cgrou
 	if st != nil && st.Cgroup == cgroup { // a report of this cgroup's refused adoption
 		return fmt.Errorf("withdraw slot %d: adoption refused (%s), released only by its poller: %w", slot, st.Reason, ErrSharedNativeUnavailable)
 	}
-	marker, class, err := p.cmd.adopting(slot)
+	marker, class, _, err := p.cmd.adopting(slot)
 	if err != nil {
 		return fmt.Errorf("withdraw slot %d: route unreadable: %w: %w", slot, err, ErrSharedNativeUnavailable)
 	}
