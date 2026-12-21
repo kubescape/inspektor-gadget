@@ -35,7 +35,8 @@ type sharedFakeCommander struct {
 	routeOwn                 bool // with routeAdopting: the kernel's SE_ROUTE_ADOPTION_OWN marker
 	routeNode                bool // with routeAdopting: SE_ROUTE_ADOPTION_NODE
 	routeFaults              uint32
-	adoptingErrs             int // failing adopting reads before the next good one
+	adoptingErrs             int    // failing adopting reads before the next good one
+	adoptingHook             func() // non-nil: called after each adopting read is taken, before it returns
 	verifyExited             bool
 	verifyErr                error
 	publishErr               error
@@ -137,9 +138,18 @@ func (f *sharedFakeCommander) route(uint32) (SharedRouteState, error) {
 	return f.routeState, nil
 }
 
-func (f *sharedFakeCommander) adopting(uint32) (uint32, uint32, uint32, error) {
+func (f *sharedFakeCommander) adopting(slot uint32) (uint32, uint32, uint32, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	hook := f.adoptingHook
+	marker, class, faults, err := f.adoptingLocked()
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return marker, class, faults, err
+}
+
+func (f *sharedFakeCommander) adoptingLocked() (uint32, uint32, uint32, error) {
 	if f.adoptingErrs > 0 {
 		f.adoptingErrs--
 		return 0, 0, 0, errors.New("route unreadable")
@@ -364,6 +374,98 @@ func TestProductPublisherPendingByVerdict(t *testing.T) {
 	cmd.mu.Unlock()
 	if node, _, err := p.adoptionPendingRate(); err == nil {
 		t.Fatalf("saturated count: node %d, no error", node)
+	}
+	cmd.mu.Lock()
+	cmd.routeAdopting, cmd.routeFaults = false, 0
+	cmd.mu.Unlock()
+	threads.set(nil, true)
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestProductPublisherPendingNoReliableCount: a count that can never be
+// known (saturated, or released with no good read) keeps the witness
+// Unknown, also after the release deletes the slot's entry.
+func TestProductPublisherPendingNoReliableCount(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		own, node bool
+		errs      int
+		faults    uint32
+	}{
+		// Audit releases before any poll; the verdict read and the
+		// release's last read both fail.
+		{name: "released unread", node: true, errs: 2, faults: 7},
+		{name: "saturated own", own: true, faults: math.MaxUint32},
+		{name: "saturated node", node: true, faults: math.MaxUint32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := &sharedFakeCommander{verifyCode: sharedProductRefused, routeAdopting: true, routeOwn: tc.own, routeNode: tc.node, routeFaults: tc.faults, adoptingErrs: tc.errs}
+			threads := &sharedFakeThreads{tids: []uint32{7, 9}}
+			p, _ := newTestProductPublisher(cmd, threads)
+			if _, err := p.Publish(t.Context(), 1, 12, SharedBindingPolicy{Class: 1, Fallback: 2, Rules: 1}, true, sharedTestInit); err == nil {
+				t.Fatal("adoption not refused")
+			}
+			waitFor(t, "release", func() bool { _, reported := p.adoptionStatus(1); return !reported })
+			cmd.mu.Lock()
+			cmd.routeAdopting, cmd.routeFaults = false, 0
+			cmd.mu.Unlock()
+			for range 2 {
+				if node, own, err := p.adoptionPendingRate(); err == nil {
+					t.Fatalf("released: node %d own %d, no error", node, own)
+				}
+			}
+			if err := p.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// TestProductPublisherPendingSlotReuse: a poll's read of a slot whose
+// adoption is released, and whose slot is refused again, during the read
+// is not applied to the new adoption's count.
+func TestProductPublisherPendingSlotReuse(t *testing.T) {
+	cmd := &sharedFakeCommander{verifyCode: sharedProductRefused, routeAdopting: true, routeNode: true, routeFaults: 7}
+	threads := &sharedFakeThreads{tids: []uint32{7, 9}}
+	p, _ := newTestProductPublisher(cmd, threads)
+	policy := SharedBindingPolicy{Class: 2, Fallback: 2, Rules: 1}
+	if _, err := p.Publish(t.Context(), 1, 12, policy, true, sharedTestInit); err == nil {
+		t.Fatal("adoption not refused")
+	}
+	paused, resume := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool // only the poll's read pauses; the release's does not
+	cmd.mu.Lock()
+	cmd.adoptingHook = func() {
+		if first.CompareAndSwap(false, true) {
+			close(paused)
+			<-resume
+		}
+	}
+	cmd.mu.Unlock()
+	type rate struct {
+		node, own uint64
+		err       error
+	}
+	polled := make(chan rate, 1)
+	go func() { n, o, err := p.adoptionPendingRate(); polled <- rate{n, o, err} }()
+	<-paused // the poll holds a read of 7 for the first adoption
+	threads.set(nil, true)
+	waitFor(t, "release", func() bool { _, reported := p.adoptionStatus(1); return !reported })
+	cmd.mu.Lock()
+	cmd.routeFaults = 1
+	cmd.mu.Unlock()
+	threads.set([]uint32{7, 9}, false)
+	if _, err := p.Publish(t.Context(), 1, 13, policy, true, sharedTestInit); err == nil {
+		t.Fatal("second adoption not refused")
+	}
+	close(resume)
+	if r := <-polled; r.err != nil || r.node != 8 || r.own != 0 {
+		t.Fatalf("paused poll: node %d own %d (%v), want node 8", r.node, r.own, r.err)
+	}
+	if node, own, err := p.adoptionPendingRate(); err != nil || node != 8 || own != 0 {
+		t.Fatalf("next poll: node %d own %d (%v), want node 8", node, own, err)
 	}
 	cmd.mu.Lock()
 	cmd.routeAdopting, cmd.routeFaults = false, 0

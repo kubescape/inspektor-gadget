@@ -257,6 +257,10 @@ type productRoutePublisher struct {
 	// own). Bounded by the slots; never reset, so the totals only grow.
 	pending     map[uint32]*sharedAdoptionPending
 	pendingDone [2]uint64
+	// pendingLost is set (first error kept, never cleared) when a count
+	// can never be known: saturated, or released with no reliable final
+	// read. adoptionPendingRate then always fails (the witness is Unknown).
+	pendingLost error
 	pollers     sync.WaitGroup
 	cancel      context.CancelFunc
 	pollCtx     context.Context
@@ -265,11 +269,15 @@ type productRoutePublisher struct {
 // sharedAdoptionPending is one refused adoption's count of claims refused
 // before its verdict. own only for a verdict the kernel marked
 // SE_ROUTE_ADOPTION_OWN, read at the verdict; any other (a node reason, an
-// unreadable marker) counts in the node rate. seen only grows.
+// unreadable marker) counts in the node rate. seen only grows. final: a
+// good read saw the verdict (own or node), so seen no longer grows.
 type sharedAdoptionPending struct {
-	own  bool
-	seen uint64
+	own, final bool
+	seen       uint64
 }
+
+// errSharedPendingSaturated: the kernel's count stopped at the u32 maximum.
+var errSharedPendingSaturated = errors.New("adoption count saturated")
 
 // errCgroupGone: the slot's cgroup no longer exists (it is therefore empty).
 var errCgroupGone = errors.New("cgroup gone")
@@ -342,7 +350,7 @@ func (p *productRoutePublisher) Publish(ctx context.Context, slot uint32, cgroup
 		p.status[slot] = &SharedAdoptionStatus{Reason: PublishUnconfirmed, Slot: slot, Cgroup: cgroup, InitTGID: init.TGID, Audit: policy.Class == 1, Failed: true}
 		// The route may be adopting with no verdict until teardown: its
 		// refused claims count in the node rate (read on every witness poll).
-		p.countPendingLocked(slot, false, 0)
+		p.countPendingLocked(slot, false, false, 0)
 		p.counts[PublishUnconfirmed]++
 		p.mu.Unlock()
 		return SharedRouteState{}, fmt.Errorf("publish: slot %d latched until node teardown: %w", slot, err)
@@ -469,6 +477,10 @@ func (p *productRoutePublisher) fail(slot uint32, cgroup uint64, policy SharedBi
 	// (the rate's side), and the witness reads the count again.
 	marker, _, faults, merr := p.cmd.adopting(slot)
 	own := merr == nil && marker == sharedRouteAdoptionOwn
+	final := merr == nil && (own || marker == sharedRouteAdoptionNode)
+	if merr == nil && faults == math.MaxUint32 {
+		merr = errSharedPendingSaturated
+	}
 	if merr != nil {
 		cause = errors.Join(cause, fmt.Errorf("adoption marker unreadable: %w", merr))
 		faults = 0
@@ -484,7 +496,10 @@ func (p *productRoutePublisher) fail(slot uint32, cgroup uint64, policy SharedBi
 	}
 	p.mu.Lock()
 	p.status[slot] = st
-	p.countPendingLocked(slot, own, uint64(faults))
+	if errors.Is(merr, errSharedPendingSaturated) {
+		p.losePendingLocked(fmt.Errorf("route slot %d: %w", slot, merr))
+	}
+	p.countPendingLocked(slot, own, final, uint64(faults))
 	p.counts[reason]++
 	if st.Failed {
 		p.counts[AdoptionRefusedQuarantined]++
@@ -508,31 +523,42 @@ func (p *productRoutePublisher) fail(slot uint32, cgroup uint64, policy SharedBi
 // countPendingLocked records a refused adoption's count of claims refused
 // before its verdict (p.mu held). A slot still counted (its release not yet
 // folded) keeps its entry and its largest count.
-func (p *productRoutePublisher) countPendingLocked(slot uint32, own bool, faults uint64) {
+func (p *productRoutePublisher) countPendingLocked(slot uint32, own, final bool, faults uint64) {
 	if e := p.pending[slot]; e != nil {
 		e.own = e.own && own
+		e.final = e.final || final
 		e.seen = max(e.seen, faults)
 		return
 	}
-	p.pending[slot] = &sharedAdoptionPending{own: own, seen: faults}
+	p.pending[slot] = &sharedAdoptionPending{own: own, final: final, seen: faults}
+}
+
+// losePendingLocked records a count that can never be known (p.mu held).
+func (p *productRoutePublisher) losePendingLocked(err error) {
+	if p.pendingLost == nil {
+		p.pendingLost = err
+	}
 }
 
 // readPending reads a slot's count again; a saturated count (the kernel
-// stops at the u32 maximum) is unknown, never a number.
-func (p *productRoutePublisher) readPending(slot uint32) (uint64, error) {
-	_, _, faults, err := p.cmd.adopting(slot)
+// stops at the u32 maximum) is unknown, never a number. final: the route
+// has its verdict (own or node), so the count no longer grows.
+func (p *productRoutePublisher) readPending(slot uint32) (v uint64, final bool, err error) {
+	marker, _, faults, err := p.cmd.adopting(slot)
 	if err != nil {
-		return 0, fmt.Errorf("route slot %d adoption count unreadable: %w", slot, err)
+		return 0, false, fmt.Errorf("route slot %d adoption count unreadable: %w", slot, err)
 	}
 	if faults == math.MaxUint32 {
-		return 0, fmt.Errorf("route slot %d adoption count saturated", slot)
+		return 0, false, fmt.Errorf("route slot %d: %w", slot, errSharedPendingSaturated)
 	}
-	return uint64(faults), nil
+	return uint64(faults), marker == sharedRouteAdoptionOwn || marker == sharedRouteAdoptionNode, nil
 }
 
 // foldPending moves a slot's count into the released totals before the
-// withdrawal clears it, after one last read (an unreadable one keeps the
-// largest count seen).
+// withdrawal clears it, after one last read. An unreadable last read keeps
+// the count seen only when a good read already saw the verdict (the count
+// was final); otherwise, and for a saturated count, the count is lost and
+// the witness stays Unknown (pendingLost).
 func (p *productRoutePublisher) foldPending(slot uint32) {
 	p.mu.Lock()
 	e := p.pending[slot]
@@ -540,14 +566,17 @@ func (p *productRoutePublisher) foldPending(slot uint32) {
 	if e == nil {
 		return
 	}
-	v, err := p.readPending(slot)
+	v, final, err := p.readPending(slot)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.pending[slot] != e {
 		return
 	}
-	if err == nil && !e.own {
-		e.seen = max(e.seen, v)
+	switch {
+	case errors.Is(err, errSharedPendingSaturated), err != nil && !e.final:
+		p.losePendingLocked(fmt.Errorf("released with no reliable count: %w", err))
+	case err == nil && !e.own:
+		e.seen, e.final = max(e.seen, v), e.final || final
 	}
 	i := 0
 	if e.own {
@@ -563,30 +592,49 @@ func (p *productRoutePublisher) foldPending(slot uint32) {
 // Both only grow. A route not marked own is read again on every call, so a
 // count the verdict read missed (unreadable) or that still grows (no verdict
 // set) is counted; a failed read is an error (the witness turns Unknown).
+// A read is applied only to the entry it was taken for: one released (and
+// its slot reused) during the read is skipped, error included.
 func (p *productRoutePublisher) adoptionPendingRate() (node, own uint64, err error) {
+	type sample struct {
+		e     *sharedAdoptionPending
+		v     uint64
+		final bool
+		err   error
+	}
 	p.mu.Lock()
-	var slots []uint32
+	if p.pendingLost != nil {
+		defer p.mu.Unlock()
+		return 0, 0, p.pendingLost
+	}
+	read := map[uint32]*sample{}
 	for slot, e := range p.pending {
 		if !e.own {
-			slots = append(slots, slot)
+			read[slot] = &sample{e: e}
 		}
 	}
 	p.mu.Unlock()
-	read := make(map[uint32]uint64, len(slots))
-	for _, slot := range slots {
-		v, err := p.readPending(slot)
-		if err != nil {
-			return 0, 0, err
-		}
-		read[slot] = v
+	for slot, r := range read {
+		r.v, r.final, r.err = p.readPending(slot)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	node, own = p.pendingDone[0], p.pendingDone[1]
-	for slot, e := range p.pending {
-		if v, ok := read[slot]; ok && !e.own {
-			e.seen = max(e.seen, v)
+	for slot, r := range read {
+		if p.pending[slot] != r.e {
+			continue
 		}
+		if errors.Is(r.err, errSharedPendingSaturated) {
+			p.losePendingLocked(r.err)
+		}
+		if r.err != nil {
+			return 0, 0, r.err
+		}
+		r.e.seen, r.e.final = max(r.e.seen, r.v), r.e.final || r.final
+	}
+	if p.pendingLost != nil {
+		return 0, 0, p.pendingLost
+	}
+	node, own = p.pendingDone[0], p.pendingDone[1]
+	for _, e := range p.pending {
 		if e.own {
 			own += e.seen
 		} else {

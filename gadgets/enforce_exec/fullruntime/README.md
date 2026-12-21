@@ -1969,7 +1969,11 @@ thresholds in `fail_closed_rate.go`):
     unreadable marker, `PublishUnconfirmed`). A route not marked own is read
     again on every poll until its release folds the count (before the
     withdrawal clears it); a failed or saturated read makes the witness
-    Unknown. The count reaches the witness at its first poll after the
+    Unknown. A saturated count, or a release whose last read fails before
+    any good read saw the verdict, can never be known: the witness then
+    stays Unknown until the agent restarts. A poll's read of a slot released
+    (and refused again) during that read is dropped, never added to the new
+    adoption's count. The count reaches the witness at its first poll after the
     verdict (at most `SharedFailClosedPollInterval`, 5 s, later), well within
     the 60 s Degraded window and the 5 min NotReady window. Not counted: the
     last claims of a route that never got a verdict, between the release's
