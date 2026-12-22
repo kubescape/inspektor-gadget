@@ -563,6 +563,8 @@ static void adoption_finish_verdict(void)
 	assert(!se_route_adoption_finish_own(0, 0, 1, 0, 0, 0, 0, 2));
 	assert(!se_route_adoption_finish_own(0, 0, 1, 1, 1, 0, 3, 2));
 	assert(!se_route_adoption_finish_own(0, 0, (__u32)~0U, 0, 1, 0, 0, 2));
+	/* An unproven init identity, root or mount namespace: one bad task. */
+	assert(!se_route_adoption_finish_own(0, 0, 1, 1, 1, 0, 2, 2));
 	/* No refused claim: only exiting threads or an adopted task gone. */
 	assert(se_route_adoption_finish_own(0, 0, 0, 1, 1, 1, 2, 2));
 	assert(se_route_adoption_finish_own(0, 0, 0, 1, 0, 0, 1, 2));

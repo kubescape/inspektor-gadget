@@ -1900,6 +1900,11 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 			state->unrooted = nsroot > 0 ? 1 : 2;
 		else if (identity && hostns)
 			state->userns = hostns > 0 ? 1 : 2;
+		else
+			/* No init identity, or its mount namespace changed:
+			 * nothing proven, one bad task (never the
+			 * container's own reason). */
+			state->bad = 1;
 		real_owner_adopt_fail(state);
 		real_owner_adopt_finish_own(slot, cgroup, state, started);
 		return OPAQUE_REAL_CMD_REFUSED;

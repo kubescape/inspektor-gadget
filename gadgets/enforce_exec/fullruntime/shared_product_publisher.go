@@ -148,8 +148,10 @@ type sharedFinishDetail struct {
 	Iterated, Adopted, AdoptingFaults uint64
 	Exiting                           bool
 	// Bad counts the iterated tasks finish refused (exiting, not adopted,
-	// or another TASK), or is 1 for a walk that did not start or a cgroup
-	// gone (no task checked); ExitingCount those of them already exiting.
+	// or another TASK), or is 1 for a walk that did not start, a cgroup
+	// gone (no task checked) or an init whose identity, root or mount
+	// namespace finish could not prove; ExitingCount those of them already
+	// exiting.
 	Bad, ExitingCount uint64
 	// Unrooted: finish refused the init's root (1 not its mount
 	// namespace's root, 2 unprovable); 0 otherwise.
@@ -478,10 +480,12 @@ func (p *productRoutePublisher) fail(slot uint32, cgroup uint64, policy SharedBi
 	// quarantine gave it the node verdict (SE_ROUTE_ADOPTION_NODE): the
 	// route's count of claims refused before the verdict is final, and the
 	// node rate counts it unless the verdict is own. Unreadable: not own
-	// (the rate's side), and the witness reads the count again.
+	// (the rate's side), and the witness reads the count again. An
+	// incomplete quarantine is never own, whatever the marker: its count
+	// and its status go to the node.
 	marker, _, faults, merr := p.cmd.adopting(slot)
-	own := merr == nil && marker == sharedRouteAdoptionOwn
-	final := merr == nil && (own || marker == sharedRouteAdoptionNode)
+	final := merr == nil && (marker == sharedRouteAdoptionOwn || marker == sharedRouteAdoptionNode)
+	own := merr == nil && marker == sharedRouteAdoptionOwn && last.Complete
 	if merr == nil && faults == math.MaxUint32 {
 		merr = errSharedPendingSaturated
 	}

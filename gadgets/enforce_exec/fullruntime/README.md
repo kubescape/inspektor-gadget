@@ -1931,8 +1931,13 @@ thresholds in `fail_closed_rate.go`):
     (`AdoptionCloneRefused`), else only exiting init threads or an adopted
     task gone (`AdoptionThreadExited`). A finish walk that did not start, or
     whose cgroup is gone, checked no task and counts one bad task, so it is
-    never the container's own reason. `ErrSharedAdoptionRefused.Own` and
-    `SharedAdoptionStatus.Own` report the marker. The verdict is the ADMISSION
+    never the container's own reason; so does a finish that could not prove
+    the init's identity, root or mount namespace. `ErrSharedAdoptionRefused.Own`
+    and `SharedAdoptionStatus.Own` report the marker, except after an
+    incomplete quarantine (`AdoptionQuarantineIncomplete`), which is never
+    own: the claims refused before the verdict then count in the node rate,
+    while the kernel still counts later claims on that latched route as
+    ADOPTION when it marked them own. The verdict is the ADMISSION
     fault's: Strict denies, Audit allows. It is not an engine fault, so it is
     no attempt and in no rate: one container's own adoption refusal neither
     makes the node NotReady nor dilutes a real fault of its neighbours. The
@@ -1953,7 +1958,7 @@ thresholds in `fail_closed_rate.go`):
     witness's reads (`sharedLiveFailClosed.withAdoptionPending`): ADOPTION for
     a verdict the kernel marked own, ADMISSION plus as many attempts for any
     other (a node reason, a route the quarantine could not mark, an
-    unreadable marker, `PublishUnconfirmed`). A route not marked own is read
+    incomplete quarantine, an unreadable marker, `PublishUnconfirmed`). A route not marked own is read
     again on every poll until its release folds the count (before the
     withdrawal clears it); a failed or saturated read makes the witness
     Unknown. A saturated count, or a release whose last read fails before

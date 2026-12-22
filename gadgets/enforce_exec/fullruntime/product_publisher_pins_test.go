@@ -141,6 +141,8 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		// A walk that did not start, or a cgroup gone, checked no task:
 		// one bad task, so the agent never reports an own reason.
 		{"unstarted walk is bad", product, "if (!started)\n state->bad = 1;\n if (!started || state->bad || !state->iterated ||"},
+		{"unproven root is bad", product, "else if (identity && hostns)\n state->userns = hostns > 0 ? 1 : 2;\n else\n" +
+			"/* No init identity, or its mount namespace changed:\n * nothing proven, one bad task (never the\n * container's own reason). */\n state->bad = 1;\n real_owner_adopt_fail(state);"},
 		{"gone cgroup is bad", product, "if (!group) {\n /* No task checked: one bad task, so the agent, like the\n * kernel, never reports the container's own reason. */\n state->bad = 1;\n real_owner_adopt_fail(state);"},
 		{"walk refusal classified", product, "state->iterated != state->adopted || !state->scope) {\n real_owner_adopt_fail(state);\n" +
 			"real_owner_adopt_finish_own(slot, cgroup, state, started);\n return OPAQUE_REAL_CMD_REFUSED;"},

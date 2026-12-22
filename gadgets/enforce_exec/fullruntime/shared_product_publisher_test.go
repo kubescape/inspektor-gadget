@@ -492,6 +492,7 @@ func TestProductPublisherRefusalReasons(t *testing.T) {
 		// task, none iterated), or the cgroup was gone.
 		{"clone refused and a task appeared", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 3, Adopted: 2, AdoptingFaults: 1, Bad: 1}}, AdoptionRefusedFinish},
 		{"clone refused, walk not started", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Adopted: 2, AdoptingFaults: 1, Bad: 1}}, AdoptionRefusedFinish},
+		{"clone refused, root unproven", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 2, Adopted: 2, AdoptingFaults: 1, Bad: 1}}, AdoptionRefusedFinish},
 		{"clone refused and an exiting thread", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 2, Adopted: 2, AdoptingFaults: 1, Exiting: true, Bad: 1, ExitingCount: 1}}, AdoptionCloneRefused},
 		{"thread exited", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 1, Adopted: 2}}, AdoptionThreadExited},
 		{"exiting", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 2, Adopted: 2, Exiting: true, Bad: 1, ExitingCount: 1}}, AdoptionThreadExited},
@@ -549,6 +550,30 @@ func TestProductPublisherStrictStaysLatchedUntilEmpty(t *testing.T) {
 	waitFor(t, "release", func() bool { _, reported := p.adoptionStatus(0); return !reported })
 	if log := strings.Join(cmd.log(), ","); !strings.HasSuffix(log, "withdraw,recycle,recycle") {
 		t.Fatalf("release %s", log)
+	}
+}
+
+// TestProductPublisherQuarantineIncompleteNeverOwn: an incomplete quarantine
+// is a node reason even when the kernel marked the refusal own: the claims
+// refused before the verdict count in the node rate, and neither the error
+// nor the status reports it own.
+func TestProductPublisherQuarantineIncompleteNeverOwn(t *testing.T) {
+	cmd := &sharedFakeCommander{verifyCode: sharedProductRefused, quarantineMisses: 1 << 20, routeAdopting: true, routeOwn: true, routeFaults: 7}
+	threads := &sharedFakeThreads{tids: []uint32{7}}
+	p, _ := newTestProductPublisher(cmd, threads)
+	_, err := p.Publish(t.Context(), 0, 11, SharedBindingPolicy{Class: 2, Fallback: 2, Rules: 1}, true, sharedTestInit)
+	var refused *ErrSharedAdoptionRefused
+	if !errors.As(err, &refused) || refused.Reason != AdoptionRefusedQuarantined || refused.Own {
+		t.Fatalf("refusal %+v", err)
+	}
+	if st, reported := p.adoptionStatus(0); !reported || st.Own || !st.Failed {
+		t.Fatalf("status %+v %v", st, reported)
+	}
+	if node, own, err := p.adoptionPendingRate(); err != nil || node != 7 || own != 0 {
+		t.Fatalf("pending node %d own %d (%v), want node 7 own 0", node, own, err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
