@@ -236,6 +236,9 @@ NAMES=$(for p in $PRODUCT_LOAD_ALL_PROFILES; do enforce_names "$B/objects/$(prod
 printf '%s\n' "$NAMES" >"$EV/enforce-program-names.txt"
 
 # ---- step 1: raw load (every product object) --------------------------------------
+# OBJECT_REFUSED: the profiles whose object is not the recorded one; steps 2-4
+# never attach them.
+declare -A OBJECT_REFUSED=()
 S=$(stream raw-load -)
 for p in $PRODUCT_LOAD_ALL_PROFILES; do
 	o=$(product_object "$p")
@@ -244,6 +247,7 @@ for p in $PRODUCT_LOAD_ALL_PROFILES; do
 	sum=$(sha256sum "$B/objects/$o" | cut -d' ' -f1)
 	if [[ $sum != "${OBJECT_SHA256[g19pkg$p]:-}" ]]; then
 		row "$S" "verdict_load/g19pkg$p" fail "object sha256 $sum is not the pin ${OBJECT_SHA256[g19pkg$p]:-none}; not loaded"
+		OBJECT_REFUSED[$p]=1
 		continue
 	fi
 	"$B/bin/verdict-load" -run-isolated -object "$B/objects/$o" >"$EV/verdict-load-$o.log" 2>&1
@@ -261,8 +265,14 @@ wait_no_progs 10 || echo "guest.sh: enforce programs still loaded after the raw 
 # ---- steps 2-4 per profile ---------------------------------------------------------------
 for p in $PRODUCT_LOAD_PROFILES; do
 	image=$(product_image "$p") object=$B/objects/$(product_object "$p")
-	common=(IG_SHARED_PRODUCT_LAYOUT="$B/layout" IG_SHARED_PRODUCT_IMAGE="$image" IG_SHARED_PRODUCT_OBJECT="$object" IG_SHARED_PRODUCT_PROFILE="$p")
+	common=(IG_SHARED_PRODUCT_LAYOUT="$B/layout" IG_SHARED_PRODUCT_IMAGE="$image" IG_SHARED_PRODUCT_OBJECT="$object" IG_SHARED_PRODUCT_OBJECT_SHA256="${OBJECT_SHA256[g19pkg$p]:-}" IG_SHARED_PRODUCT_PROFILE="$p")
 	E=$(stream evidence "$p")
+	if [[ -n ${OBJECT_REFUSED[$p]:-} ]]; then
+		# The missing rows of steps 2-4 fail the run too.
+		row "$E" "attached/g19pkg$p" fail "object is not the recorded one (raw load); steps 2-4 not run"
+		end "$E"
+		continue
+	fi
 
 	# Step 2: the Ready path (never toggles ftrace; it must stop clean).
 	cga=$CG_ROOT/$CG_PREFIX-p$p-a cgb=$CG_ROOT/$CG_PREFIX-p$p-b
@@ -324,19 +334,26 @@ done
 # the test requires StopNode to report the latched witness and at most stale
 # exit credit.
 p=$PRODUCT_LOAD_FTRACE_PROFILE
-cga=$CG_ROOT/$CG_PREFIX-ftrace-a
-mkdir "$cga" || die "cannot create the ftrace cgroup"
-gotest ftrace "$p" TestSharedProductNodeFtraceNegativeAttached IG_SHARED_PRODUCT_LAYOUT="$B/layout" \
-	IG_SHARED_PRODUCT_IMAGE="$(product_image "$p")" IG_SHARED_PRODUCT_OBJECT="$B/objects/$(product_object "$p")" \
-	IG_SHARED_PRODUCT_PROFILE="$p" IG_SHARED_PRODUCT_CGROUP_A="$cga" IG_SHARED_PRODUCT_FTRACE_NEG=1
-rmdir "$cga" 2>>"$EV/cgroup-rmdir.log" || echo "guest.sh: cgroup rmdir failed (hygiene row)"
-s=$(stream ftrace "$p") E=$(stream ftrace-evidence "$p")
-check "$E" ftrace_notready "Ready went NotReady naming ftrace" -- grep -q 'product-ftrace-neg: Ready ' "$s"
-check "$E" ftrace_restore_126 "enforcement back after restore: r1000=126" -- grep -q 'product-ftrace-restore: r1000=126 ready=' "$s"
-outcome=$(grep -o 'product-ftrace-outcome: [a-z-]*' "$s" | head -n1)
-check "$E" ftrace_outcome "${outcome:-no outcome logged}" -- grep -qE 'product-ftrace-outcome: witness-latched' "$s"
-end "$E"
-wait_no_progs 10 || echo "guest.sh: enforce programs still loaded after the ftrace negative"
+if [[ -n ${OBJECT_REFUSED[$p]:-} ]]; then
+	E=$(stream ftrace-evidence "$p")
+	row "$E" "attached/g19pkg$p" fail "object is not the recorded one (raw load); the ftrace negative not run"
+	end "$E"
+else
+	cga=$CG_ROOT/$CG_PREFIX-ftrace-a
+	mkdir "$cga" || die "cannot create the ftrace cgroup"
+	gotest ftrace "$p" TestSharedProductNodeFtraceNegativeAttached IG_SHARED_PRODUCT_LAYOUT="$B/layout" \
+		IG_SHARED_PRODUCT_IMAGE="$(product_image "$p")" IG_SHARED_PRODUCT_OBJECT="$B/objects/$(product_object "$p")" \
+		IG_SHARED_PRODUCT_OBJECT_SHA256="${OBJECT_SHA256[g19pkg$p]:-}" \
+		IG_SHARED_PRODUCT_PROFILE="$p" IG_SHARED_PRODUCT_CGROUP_A="$cga" IG_SHARED_PRODUCT_FTRACE_NEG=1
+	rmdir "$cga" 2>>"$EV/cgroup-rmdir.log" || echo "guest.sh: cgroup rmdir failed (hygiene row)"
+	s=$(stream ftrace "$p") E=$(stream ftrace-evidence "$p")
+	check "$E" ftrace_notready "Ready went NotReady naming ftrace" -- grep -q 'product-ftrace-neg: Ready ' "$s"
+	check "$E" ftrace_restore_126 "enforcement back after restore: r1000=126" -- grep -q 'product-ftrace-restore: r1000=126 ready=' "$s"
+	outcome=$(grep -o 'product-ftrace-outcome: [a-z-]*' "$s" | head -n1)
+	check "$E" ftrace_outcome "${outcome:-no outcome logged}" -- grep -qE 'product-ftrace-outcome: witness-latched' "$s"
+	end "$E"
+	wait_no_progs 10 || echo "guest.sh: enforce programs still loaded after the ftrace negative"
+fi
 
 # ---- step 6: hygiene -------------------------------------------------------------------------
 S=$(stream hygiene -)

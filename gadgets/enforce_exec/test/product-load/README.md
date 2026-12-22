@@ -80,7 +80,11 @@ design without `IG_ENFORCE_EXEC_PRODUCT_OBJECTS` and
   `ftrace_enabled` and no livepatch taint are required, as the product
   kernel gate requires them. An identity failure stops the run. Then
   `verdict-load` on the object (it must first match its sha256 in
-  `objects.tsv`), and for each profile in `PRODUCT_LOAD_PROFILES`:
+  `objects.tsv`; a profile whose object does not match gets a failed
+  `attached/g19pkg<N>` row and none of the attached tests below), and for
+  each profile in `PRODUCT_LOAD_PROFILES` (each attached test gets the
+  object and its `objects.tsv` sha256, `IG_SHARED_PRODUCT_OBJECT` and
+  `IG_SHARED_PRODUCT_OBJECT_SHA256`, and refuses another object):
   - `TestSharedProductNodeReadyAttached` with two fresh cgroups (Strict 126
     in A, Audit 0 in B, an in-test restart); it never toggles ftrace and its
     node must stop clean. It logs the identity the product gate admitted

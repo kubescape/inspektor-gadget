@@ -42,6 +42,9 @@ import (
 //                              images (built by the tag-only builder)
 //   IG_SHARED_PRODUCT_IMAGE    the image reference of this kernel's product image
 //   IG_SHARED_PRODUCT_OBJECT   the product object that image carries
+//   IG_SHARED_PRODUCT_OBJECT_SHA256
+//                              its recorded sha256 (the bundle's objects.tsv);
+//                              the tests refuse any other object
 //   IG_SHARED_PRODUCT_PROFILE  128 (the default and the only product profile)
 //   IG_SHARED_PRODUCT_CGROUP_A, IG_SHARED_PRODUCT_CGROUP_B
 //                              two dedicated ig-product-load-* cgroups
@@ -131,15 +134,33 @@ func sharedProductAttachedEnv(t *testing.T) (string, string, SharedProfile) {
 // sharedProductAttachedObject is the hex sha256 of IG_SHARED_PRODUCT_OBJECT,
 // the product object the image carries: the attached tests' expected object
 // (SharedNodeConfig.ProductObjectSHA256), as the consumer reads it from the
-// manifest it verified.
+// manifest it verified. The file must be the recorded object
+// (IG_SHARED_PRODUCT_OBJECT_SHA256): the digest does not come from the file
+// alone.
 func sharedProductAttachedObject(t *testing.T) string {
 	t.Helper()
-	object, err := os.ReadFile(os.Getenv("IG_SHARED_PRODUCT_OBJECT"))
+	sum, err := recordedProductObject(os.Getenv("IG_SHARED_PRODUCT_OBJECT"), os.Getenv("IG_SHARED_PRODUCT_OBJECT_SHA256"))
 	if err != nil {
-		t.Fatalf("IG_SHARED_PRODUCT_OBJECT: %v", err)
+		t.Fatal(err)
+	}
+	return sum
+}
+
+// recordedProductObject is the hex sha256 of the object at path when it is
+// recorded, a non-empty value.
+func recordedProductObject(path, recorded string) (string, error) {
+	if recorded == "" {
+		return "", errors.New("IG_SHARED_PRODUCT_OBJECT_SHA256: no recorded product object sha256")
+	}
+	object, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("IG_SHARED_PRODUCT_OBJECT: %w", err)
 	}
 	sum := sha256.Sum256(object)
-	return hex.EncodeToString(sum[:])
+	if got := hex.EncodeToString(sum[:]); got != recorded {
+		return "", fmt.Errorf("IG_SHARED_PRODUCT_OBJECT %s: sha256 %s is not the recorded %s", path, got, recorded)
+	}
+	return recorded, nil
 }
 
 // TestSharedProductNodeReadyAttached (plan section 5, steps 1-8): the

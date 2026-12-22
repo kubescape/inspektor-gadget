@@ -58,7 +58,8 @@ import (
 //
 // Environment:
 //
-//   IG_SHARED_PRODUCT_LAYOUT, IG_SHARED_PRODUCT_IMAGE, IG_SHARED_PRODUCT_PROFILE
+//   IG_SHARED_PRODUCT_LAYOUT, IG_SHARED_PRODUCT_IMAGE, IG_SHARED_PRODUCT_OBJECT,
+//   IG_SHARED_PRODUCT_OBJECT_SHA256, IG_SHARED_PRODUCT_PROFILE
 //                     as for TestSharedProductNodeReadyAttached
 //   IG_ANCHOR_ROOT_IMAGE
 //                     the local docker image (make enforce-exec-anchor-root-image):
