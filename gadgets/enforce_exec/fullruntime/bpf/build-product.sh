@@ -186,6 +186,9 @@ fi
 for profile in "${PROFILES[@]}"; do
 	read -r name task work <<<"$profile"
 	obj=$out/$name.bpf.o
+	# A rebuilt object left by an earlier failed check would sit beside this
+	# run's object; it is kept only when this run fails.
+	rm -f -- "$out/$name.rebuilt.bpf.o"
 	build() {
 		# shellcheck disable=SC2046 # q prints separate flags
 		setarch -R "$clang" -target bpf -O2 -g -D"__TARGET_ARCH_$TARGET_ARCH" \
