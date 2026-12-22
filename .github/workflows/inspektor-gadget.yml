@@ -1564,6 +1564,7 @@ jobs:
           ./gadgets/enforce_exec/runtime
           ./gadgets/enforce_exec/fullruntime
           ./gadgets/enforce_exec/test/enterprise
+          ./gadgets/enforce_exec/test/product-load
           ./gadgets/enforce_exec/test/product-load/judge
         )
         go test -race -count=1 -timeout=20m "${packages[@]}"
@@ -1621,7 +1622,12 @@ jobs:
     # attaches them, and the images are never pushed (node-agent rebuilds
     # them into tracers.tar).
     runs-on: ubuntu-22.04
-    container: debian@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6 # trixie
+    # seccomp=unconfined: build-product.sh runs clang under setarch -R
+    # (personality ADDR_NO_RANDOMIZE, refused by the default seccomp
+    # profile), so the BTF FWD type order does not depend on addresses.
+    container:
+      image: debian@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6 # trixie
+      options: --security-opt seccomp=unconfined
     permissions:
       contents: read
     env:
