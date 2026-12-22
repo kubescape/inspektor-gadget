@@ -1923,18 +1923,69 @@ thresholds in `fail_closed_rate.go`):
     re-admission (ADMISSION against the birth attempt the source counted;
     a non-fault target re-admission stays CONSTRUCT). One class per attempt.
   - cell 13 is **ADOPTION**: an exec or a fork refused only because the
-    adoption of its route was refused as `AdoptionIdentity`: a container that
-    outlived its agent and whose tasks are no longer only its init's
-    (`opaque_real_adopt_verify` sets the route's `adopting` to
-    `SE_ROUTE_ADOPTION_IDENTITY`). The verdict is the ADMISSION fault's: Strict
-    denies, Audit allows. It is not an engine fault, so it is no attempt and
-    in no rate: one busy container that waits for its restart neither makes
-    the node NotReady nor dilutes a real fault of its neighbours. The node is
-    Degraded while it happens. A capsule or frozen-class fault on such a route
-    stays ADMISSION, and so does every other adoption refusal, and one that
-    only the agent found (the kernel's verify did not see it).
+    adoption of its route was refused for the container's own condition. The
+    kernel decides it where it refuses and sets the route's `adopting` to
+    `SE_ROUTE_ADOPTION_OWN`: `opaque_real_adopt_verify` for a walk that saw
+    the cgroup's tasks (`AdoptionIdentity`: a container that outlived its
+    agent and whose tasks are no longer only its init's; `AdoptionThreadExited`:
+    only exiting init threads), only when every field it read of those
+    tasks was read (a failed read proves no mismatch, so that refusal keeps
+    no own marker and counts in the node rate), and `opaque_real_adopt_finish`
+    (`real_owner_adopt_finish_own`, `se_route_adoption_finish_own`, in the
+    agent's reporting order) for a proven root
+    (`AdoptionRootNotNamespaceRoot`, code 1), else a proven user namespace
+    (`AdoptionUserNamespaceNotHost`, code 1), else, in a walk that started
+    and refused only exiting tasks, a fork or exec refused while adopting
+    (`AdoptionCloneRefused`), else only exiting init threads or an adopted
+    task gone (`AdoptionThreadExited`). A finish walk that did not start, or
+    whose cgroup is gone, checked no task and counts one bad task, so it is
+    never the container's own reason; so does a finish that could not prove
+    the init's identity, root or mount namespace. `ErrSharedAdoptionRefused.Own`
+    and `SharedAdoptionStatus.Own` report the marker, except after an
+    incomplete quarantine (`AdoptionQuarantineIncomplete`), which is never
+    own: the claims refused before the verdict then count in the node rate,
+    while the kernel still counts later claims on that latched route as
+    ADOPTION when it marked them own. The verdict is the ADMISSION
+    fault's: Strict denies, Audit allows. It is not an engine fault, so it is
+    no attempt and in no rate: one container's own adoption refusal neither
+    makes the node NotReady nor dilutes a real fault of its neighbours. The
+    node is Degraded while it happens. A capsule or frozen-class fault on such
+    a route stays ADMISSION, and so does every other adoption refusal (an
+    unprovable root or user namespace, `AdoptionTaskRefused`,
+    `AdoptionFinishRefused`, `AdoptionAuthentication`, `AdoptionDeadline`,
+    `AdoptionUnverified`, `AdoptionQuarantineIncomplete`).
     A frozen exec admitted a second time whose route was not recorded with an
     identity token also stays ADMISSION.
+    A claim refused while the adoption still runs (`SE_ROUTE_ADOPTING`, no
+    verdict yet) is counted in no cell: only in the route's `adopting_faults`
+    (`se_route_claim_adoption_pending`). Every refused adoption runs
+    `opaque_real_adopt_quarantine`, which gives a route with no verdict the node
+    verdict (`SE_ROUTE_ADOPTION_NODE`), so later claims count ADMISSION and
+    `adopting_faults` holds only the claims before the verdict. The agent then
+    adds that count (`productRoutePublisher.adoptionPendingRate`) to the
+    witness's reads (`sharedLiveFailClosed.withAdoptionPending`): ADOPTION for
+    a verdict the kernel marked own, ADMISSION plus as many attempts for any
+    other (a node reason, a route the quarantine could not mark, an
+    incomplete quarantine, an unreadable marker, `PublishUnconfirmed`). A route not marked own is read
+    again on every poll until its release folds the count (before the
+    withdrawal clears it); a failed or saturated read makes the witness
+    Unknown. A saturated count, or a release whose last read fails before
+    any good read saw the verdict, can never be known: the witness then
+    stays Unknown until the agent restarts. A poll's read of a slot released
+    (and refused again) during that read is dropped, never added to the new
+    adoption's count. The count reaches the witness at its first poll after
+    the agent reads the verdict, which it does after the quarantine (at most
+    `sharedQuarantineAttempts`, 3, quarantine commands run back to back on
+    the admin thread, with no sleep between them): at most one
+    `SharedNodeConfig.FailClosedPollInterval` later (default
+    `SharedFailClosedPollInterval`, 5 s; configurable from
+    `SharedFailClosedPollMin`, 100 ms, to `SharedFailClosedPollMax`, 30 s,
+    half the 60 s Degraded window), so within the Degraded and the 5 min
+    NotReady windows. A poll during the quarantine does not count it yet;
+    the next poll does. Not counted: the
+    last claims of a route that never got a verdict, between the release's
+    read and its withdrawal; and nothing survives an agent restart, which
+    starts a new witness.
   - cell 14 is **QUOTA**: a fork or exec refused only because the container's
     own share of the slot pool is full (`SE_OL_QUOTA`), not a node fault. It is
     one attempt the engine did not fault, so it is out of Total and its
@@ -1961,6 +2012,8 @@ is counted and reported with the container identity:
 
 - `AdoptionIdentity`: the init identity, its tasks or the cgroup do not
   match.
+- `AdoptionUnverified`: pass 1 could not run or be read (a command error,
+  the cgroup's thread list, a tid 0). Not the container's own condition.
 - `AdoptionTaskRefused`: a present task was refused.
 - `AdoptionThreadExited`: an adopted thread exited mid-adoption.
 - `AdoptionCloneRefused`: a fork or clone was refused while adopting, for
@@ -2508,7 +2561,9 @@ per attempt with QUOTA and UNSUPPORTED taken out; ENTRY and ADMISSION stay in
 that denominator. QUOTA and UNSUPPORTED keep the node Degraded while they
 happen and never make it NotReady.
 ENTRY never degrades. ADOPTION [13] is no attempt and in no rate: it keeps the
-node Degraded and never makes it NotReady. The root barrier class (`FailClosedRootBarrier`,
+node Degraded and never makes it NotReady. A claim refused before its
+adoption's verdict is added by the agent at the verdict, to ADOPTION or to
+ADMISSION and the attempts (cell 13 above). The root barrier class (`FailClosedRootBarrier`,
 `root_barrier_faults`, both cells) is outside Total too and degrades by its
 own rate per attempt; a barrier fault is judged on a root or mount operation,
 not on an attempt, so with no attempt in the window each fault counts as a

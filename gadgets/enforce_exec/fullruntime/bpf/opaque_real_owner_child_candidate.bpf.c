@@ -3352,11 +3352,14 @@ real_owner_child_prepare_claimed(struct task_struct *child,
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 		/* G019 M4: a fork admission fault (adopting, reserved,
 		 * saturated or invariant route) is a counted attempt and a
-		 * counted ADMISSION, Audit too; outside Total. */
+		 * counted ADMISSION, Audit too; outside Total. One before
+		 * its route's adoption verdict is counted on the route
+		 * (adopting_faults) and added by the agent at the verdict. */
 		if (admission == SE_ROUTE_STRICT_FAULT ||
 		    admission == SE_ROUTE_AUDIT_FAULT ||
 		    admission == SE_ROUTE_INVARIANT_FAULT) {
-			if (se_route_claim_refused_adoption(&claim)) {
+			if (se_route_claim_adoption_pending(&claim)) {
+			} else if (se_route_claim_refused_adoption(&claim)) {
 				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);
 			} else {
 				SE_RATE_ATTEMPT(0);
@@ -7191,12 +7194,16 @@ real_owner_reader_begin_core(struct linux_binprm *bprm, int terminal_fault,
 	if (admission != SE_ROUTE_OWNED) {
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 		/* G019 M4: every admission fault is a counted attempt and a
-		 * counted ADMISSION; Audit faults too (never silent). */
+		 * counted ADMISSION; Audit faults too (never silent). One
+		 * before its route's adoption verdict is counted on the route
+		 * (adopting_faults) and added by the agent at the verdict. */
 		if (admission == SE_ROUTE_STRICT_FAULT ||
 		    admission == SE_ROUTE_AUDIT_FAULT ||
 		    admission == SE_ROUTE_INVARIANT_FAULT) {
 			if (admission != SE_ROUTE_INVARIANT_FAULT &&
-			    se_route_claim_refused_adoption(&claim)) {
+			    se_route_claim_adoption_pending(&claim)) {
+			} else if (admission != SE_ROUTE_INVARIANT_FAULT &&
+				   se_route_claim_refused_adoption(&claim)) {
 				SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);
 			} else {
 				SE_RATE_ATTEMPT(1);

@@ -295,6 +295,30 @@ func newSharedLiveFailClosed(read sharedFailClosedRead, barrier, execMap sharedR
 	return f, nil
 }
 
+// withAdoptionPending adds the claims refused before their adoption's
+// verdict, which no kernel cell holds (the route's adopting_faults), to every
+// later read: node ones (any verdict but the container's own) as ADMISSION
+// and as attempts, own ones as ADOPTION. Called before start, when the
+// pending totals are still 0 (the baseline was read without them); a failed
+// read of them fails the witness read (Unknown). They reach the witness at
+// its next poll after the verdict, at most one interval late.
+func (f *sharedLiveFailClosed) withAdoptionPending(pending func() (node, own uint64, err error)) {
+	read := f.read
+	f.read = func() (r [FailClosedRateCounters]uint64, a [FailClosedRateAttempts]uint64, err error) {
+		if r, a, err = read(); err != nil {
+			return r, a, err
+		}
+		node, own, err := pending()
+		if err != nil {
+			return r, a, fmt.Errorf("adoption claims before the verdict: %w", err)
+		}
+		r[FailClosedRateAdmission] += node
+		a[0] += node
+		r[FailClosedRateAdoption] += own
+		return r, a, nil
+	}
+}
+
 func (f *sharedLiveFailClosed) now() time.Time {
 	if f.clock != nil {
 		return f.clock()

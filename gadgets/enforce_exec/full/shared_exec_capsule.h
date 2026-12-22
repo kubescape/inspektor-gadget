@@ -757,16 +757,24 @@ se_cap_admit(__u32 tgid, __u32 pid, __u64 task, __u64 bprm, __u64 cgroup,
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 			else {
 				/* A fault freeze on the route whose adoption
-				 * was refused as AdoptionIdentity keeps that
+				 * was refused for the container's own
+				 * condition (SE_ROUTE_ADOPTION_OWN) keeps that
 				 * cause for the later admissions of the exec,
-				 * as the first admission reported it. */
+				 * as the first admission reported it; one
+				 * before the verdict (SE_ROUTE_ADOPTING) is
+				 * counted on the route, as a claim is. */
+				int same = c->owner.token.incarnation &&
+					   c->owner.token.incarnation ==
+						   ia->incarnation &&
+					   c->owner.token.slot ==
+						   ia->payload_slot;
 				claim->reserved =
-					ia->adopting ==
-						SE_ROUTE_ADOPTION_IDENTITY &&
-					c->owner.token.incarnation &&
-					c->owner.token.incarnation ==
-						ia->incarnation &&
-					c->owner.token.slot == ia->payload_slot;
+					same ? se_route_adoption_cause(
+						       ia->adopting) :
+					       0;
+				if (claim->reserved == 2 &&
+				    ia->adopting_faults != (__u32)~0U)
+					ia->adopting_faults++;
 			}
 #endif
 			if (ir == SE_ROUTE_AUDIT_FAULT &&

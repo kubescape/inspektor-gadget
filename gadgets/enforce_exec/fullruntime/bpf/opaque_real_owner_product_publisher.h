@@ -1336,7 +1336,8 @@ static __attribute__((noinline)) int real_owner_adopt_live(__u32 slot,
 
 /* Pass-1/2 predicate on one task whose reference the caller holds (or
  * under bpf_rcu_read_lock in the iterator). 0 matches; *leader set for the
- * thread-group leader. */
+ * thread-group leader. 1 is a proven mismatch (or an exiting task), 2 a
+ * failed read (or no task): nothing proven. */
 static __always_inline int
 real_owner_adopt_identity(struct task_struct *task,
 			  const struct opaque_real_adopt_state *state,
@@ -1351,28 +1352,33 @@ real_owner_adopt_identity(struct task_struct *task,
 	__u64 cgroup = 0, start = 0;
 	if (!task || BPF_CORE_READ_INTO(&tgid, task, tgid) ||
 	    BPF_CORE_READ_INTO(&pid, task, pid) ||
-	    BPF_CORE_READ_INTO(&flags, task, flags) ||
-	    (flags & OPAQUE_REAL_PF_EXITING) ||
-	    BPF_CORE_READ_INTO(&cgroup, task, cgroups, dfl_cgrp, kn, id) ||
-	    BPF_CORE_READ_INTO(&inum, task, nsproxy, mnt_ns, ns.inum))
+	    BPF_CORE_READ_INTO(&flags, task, flags))
+		return 2;
+	if (flags & OPAQUE_REAL_PF_EXITING)
 		return 1;
+	if (BPF_CORE_READ_INTO(&cgroup, task, cgroups, dfl_cgrp, kn, id) ||
+	    BPF_CORE_READ_INTO(&inum, task, nsproxy, mnt_ns, ns.inum))
+		return 2;
 	if (tgid != state->init_tgid || cgroup != state->cgroup || !inum ||
 	    (__u64)inum != state->init_mntns)
 		return 1;
 	if (pid == tgid) {
-		if (BPF_CORE_READ_INTO(&start, task, start_boottime) ||
-		    start / OPAQUE_REAL_TICK_NS != state->init_start_ticks)
+		if (BPF_CORE_READ_INTO(&start, task, start_boottime))
+			return 2;
+		if (start / OPAQUE_REAL_TICK_NS != state->init_start_ticks)
 			return 1;
 		*leader = 1;
 	}
 	return 0;
 }
 
-/* Pass 1 refused: the cgroup's tasks are not (only) the published init's,
- * as after an agent restart. The route stays refused; its claims are told
- * apart from an engine fault (REAL_OWNER_RATE_ADOPTION). */
+/* An adoption refused for the container's own condition (pass 1: the
+ * cgroup's tasks are not only the published init's live threads, as after an
+ * agent restart, or one of them is exiting; finish: real_owner_adopt_finish_own).
+ * The route stays refused (every claim faults); its claims are told apart
+ * from an engine fault (REAL_OWNER_RATE_ADOPTION, outside the node rate). */
 static __attribute__((noinline)) int
-real_owner_adopt_mark_identity(__u32 slot, __u64 cgroup)
+real_owner_adopt_mark_own(__u32 slot, __u64 cgroup)
 {
 	struct se_route_anchor *route = SE_ROUTE_LOOKUP(&slot);
 	if (!route)
@@ -1381,7 +1387,7 @@ real_owner_adopt_mark_identity(__u32 slot, __u64 cgroup)
 	if (route->phase == SE_ROUTE_ACTIVE &&
 	    route->adopting == SE_ROUTE_ADOPTING &&
 	    route->cgroup_identity == cgroup && route->payload_slot == slot)
-		route->adopting = SE_ROUTE_ADOPTION_IDENTITY;
+		route->adopting = SE_ROUTE_ADOPTION_OWN;
 	bpf_spin_unlock(&route->lock);
 	return 0;
 }
@@ -1415,6 +1421,9 @@ int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 	struct bpf_iter_css_task it;
 	struct task_struct *task;
 	int started = bpf_iter_css_task_new(&it, &group->self, 0) == 0;
+	/* A failed read proves no mismatch: the refusal is then never the
+	 * container's own. */
+	int unread = 0;
 	bpf_rcu_read_lock();
 	while (started && (task = bpf_iter_css_task_next(&it))) {
 		__u32 leader = 0, flags = 0;
@@ -1422,19 +1431,29 @@ int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 		/* A task already exiting is a mismatch (refused) and is also
 		 * counted apart, as finish does: the agent reports a refusal
 		 * whose every mismatch is an exiting task (bad == exiting) as
-		 * AdoptionThreadExited, any other as AdoptionIdentity. */
-		if (!BPF_CORE_READ_INTO(&flags, task, flags) &&
-		    (flags & OPAQUE_REAL_PF_EXITING)) {
+		 * AdoptionThreadExited, any other as AdoptionIdentity. A
+		 * failed flags read is a bad task with nothing proven, never
+		 * retried by the identity check. */
+		int unreadable = BPF_CORE_READ_INTO(&flags, task, flags);
+		if (unreadable) {
+			unread = 1;
+			__sync_fetch_and_add(&state->bad, 1);
+		} else if (flags & OPAQUE_REAL_PF_EXITING) {
 			/* Only a thread of the init's own process counts as
 			 * exiting; a foreign exiting task is a plain mismatch
 			 * (reported as Identity, review L1). */
 			__u32 tgid = 0;
-			if (!BPF_CORE_READ_INTO(&tgid, task, tgid) &&
-			    tgid == state->init_tgid)
+			if (BPF_CORE_READ_INTO(&tgid, task, tgid))
+				unread = 1;
+			else if (tgid == state->init_tgid)
 				__sync_fetch_and_add(&state->exiting, 1);
 			__sync_fetch_and_add(&state->bad, 1);
-		} else if (real_owner_adopt_identity(task, state, &leader)) {
-			__sync_fetch_and_add(&state->bad, 1);
+		} else {
+			int id = real_owner_adopt_identity(task, state, &leader);
+			if (id == 2)
+				unread = 1;
+			if (id)
+				__sync_fetch_and_add(&state->bad, 1);
 		}
 		if (leader)
 			__sync_fetch_and_add(&state->leaders, 1);
@@ -1445,13 +1464,11 @@ int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 	if (!started || state->bad || !state->iterated ||
 	    state->iterated > SE_PROFILE_TASK_QUOTA || state->leaders != 1) {
 		real_owner_adopt_fail(state);
-		/* Not the iterator's own failure, nor only exiting tasks
-		 * within the TASK quota (AdoptionThreadExited), as the agent
-		 * reports it. */
-		if (started && state->iterated &&
-		    (state->iterated > SE_PROFILE_TASK_QUOTA ||
-		     !(state->bad && state->bad == state->exiting)))
-			real_owner_adopt_mark_identity(slot, r->cgroup);
+		/* The container's own condition (AdoptionIdentity, or
+		 * AdoptionThreadExited: only exiting init threads within the
+		 * TASK quota), not the iterator's own failure nor a failed read. */
+		if (started && state->iterated && !unread)
+			real_owner_adopt_mark_own(slot, r->cgroup);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}
 	return OPAQUE_REAL_CMD_OK;
@@ -1762,6 +1779,40 @@ static __always_inline int real_owner_task_host_userns(struct task_struct *task)
 	return result;
 }
 
+/* A refused finish run, classified as the agent reports it
+ * (productRoutePublisher.adopt), in the same order
+ * (se_route_adoption_finish_own): a root refusal
+ * (AdoptionRootNotNamespaceRoot) or else a user namespace refusal
+ * (AdoptionUserNamespaceNotHost) is the container's own only when proven
+ * (1), not unprovable (2); else, in a walk that started and refused only
+ * exiting tasks, a fork or exec refused while adopting
+ * (AdoptionCloneRefused), or else only exiting init threads or an adopted
+ * task gone (AdoptionThreadExited). Those mark the route
+ * SE_ROUTE_ADOPTION_OWN; any other refusal keeps SE_ROUTE_ADOPTING until
+ * the agent's quarantine gives it its verdict (SE_ROUTE_ADOPTION_NODE), an
+ * engine fault in the node rate. */
+static __attribute__((noinline)) int
+real_owner_adopt_finish_own(__u32 slot, __u64 cgroup,
+			    struct opaque_real_adopt_state *state, int started)
+{
+	struct se_route_anchor *route = SE_ROUTE_LOOKUP(&slot);
+	if (!route)
+		return 0;
+	__u32 unrooted = state->unrooted, userns = state->userns;
+	__u32 bad = state->bad, exiting = state->exiting;
+	__u32 iterated = state->iterated, adopted = state->adopted;
+	bpf_spin_lock(&route->lock);
+	int own = se_route_adoption_finish_own(unrooted, userns,
+					       route->adopting_faults, started,
+					       bad, exiting, iterated, adopted);
+	if (own && route->phase == SE_ROUTE_ACTIVE &&
+	    route->adopting == SE_ROUTE_ADOPTING &&
+	    route->cgroup_identity == cgroup && route->payload_slot == slot)
+		route->adopting = SE_ROUTE_ADOPTION_OWN;
+	bpf_spin_unlock(&route->lock);
+	return 0;
+}
+
 SEC("syscall.s")
 int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 {
@@ -1789,6 +1840,9 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 	state->userns = 0;
 	struct cgroup *group = bpf_cgroup_from_id(cgroup);
 	if (!group) {
+		/* No task checked: one bad task, so the agent, like the
+		 * kernel, never reports the container's own reason. */
+		state->bad = 1;
 		real_owner_adopt_fail(state);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}
@@ -1822,9 +1876,14 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 	bpf_rcu_read_unlock();
 	bpf_iter_css_task_destroy(&it);
 	bpf_cgroup_release(group);
+	/* A walk that did not start checked no task: one bad task, so the
+	 * agent, like the kernel, never reports the container's own reason. */
+	if (!started)
+		state->bad = 1;
 	if (!started || state->bad || !state->iterated ||
 	    state->iterated != state->adopted || !state->scope) {
 		real_owner_adopt_fail(state);
+		real_owner_adopt_finish_own(slot, cgroup, state, started);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}
 	/* H1: the binding's root anchor, read from the init leader (looked
@@ -1858,7 +1917,13 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 			state->unrooted = nsroot > 0 ? 1 : 2;
 		else if (identity && hostns)
 			state->userns = hostns > 0 ? 1 : 2;
+		else
+			/* No init identity, or its mount namespace changed:
+			 * nothing proven, one bad task (never the
+			 * container's own reason). */
+			state->bad = 1;
 		real_owner_adopt_fail(state);
+		real_owner_adopt_finish_own(slot, cgroup, state, started);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}
 	/* H1: record the anchor before the adopting word clears (no claim
@@ -1918,6 +1983,8 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 	else
 		state->adopt_failed = 1;
 	bpf_spin_unlock(&state->lock);
+	if (!cleared)
+		real_owner_adopt_finish_own(slot, cgroup, state, started);
 	return cleared ? OPAQUE_REAL_CMD_OK : OPAQUE_REAL_CMD_REFUSED;
 }
 
@@ -2098,6 +2165,20 @@ int opaque_real_adopt_quarantine(struct opaque_real_adopt_request *r)
 	__u32 slot = r->slot;
 	if (slot >= SE_PROFILE_BINDINGS)
 		return OPAQUE_REAL_CMD_RETRY;
+	/* The agent quarantines every refused adoption: a route with no
+	 * verdict yet (SE_ROUTE_ADOPTING, not the container's own) is refused
+	 * otherwise from here, so its later claims count ADMISSION and
+	 * adopting_faults holds only the claims before the verdict, which the
+	 * agent adds to the node rate. */
+	struct se_route_anchor *route = SE_ROUTE_LOOKUP(&slot);
+	if (!route)
+		return OPAQUE_REAL_CMD_INVARIANT;
+	bpf_spin_lock(&route->lock);
+	if (route->phase == SE_ROUTE_ACTIVE &&
+	    route->adopting == SE_ROUTE_ADOPTING &&
+	    route->cgroup_identity == r->cgroup && route->payload_slot == slot)
+		route->adopting = SE_ROUTE_ADOPTION_NODE;
+	bpf_spin_unlock(&route->lock);
 	struct opaque_real_adopt_state *state =
 		bpf_map_lookup_elem(&opaque_real_adopt_state, &slot);
 	if (!state)

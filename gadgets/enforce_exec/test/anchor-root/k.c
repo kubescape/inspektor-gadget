@@ -96,6 +96,77 @@ int main(int argc, char **argv)
 			spin(j);
 		}
 	}
+	if (!strcmp(op, "forks") && argc >= 4) {
+		// Own adoption refusal (shared_product_own_adoption_attached_test.go):
+		// "child" keeps a child alive through the adoption, "userns" enters
+		// a user namespace of its own first, "busy" forks from the start.
+		// Once the go file (argv[2]) exists, it forks argv[3] times (a
+		// refused fork never ends the loop), reports "FORKS ok=N fail=M",
+		// then idles.
+		const char *how = argc >= 5 ? argv[4] : "";
+		int busy = !strcmp(how, "busy"), n = atoi(argv[3]), ok = 0,
+		    fail = 0;
+		if (!strcmp(how, "child") && fork() == 0)
+			for (;;)
+				pause();
+		if (!strcmp(how, "userns"))
+			res("unshare_user", unshare(CLONE_NEWUSER));
+		printf("READY\n");
+		fflush(stdout);
+		while (access(argv[2], F_OK)) {
+			pid_t p = busy ? fork() : -1;
+			if (p == 0)
+				_exit(0);
+			if (p > 0)
+				waitpid(p, NULL, 0);
+			if (!busy)
+				spin(1000000);
+		}
+		for (int i = 0; i < n; i++) {
+			pid_t p = fork();
+			if (p == 0)
+				_exit(0);
+			if (p < 0) {
+				fail++;
+				continue;
+			}
+			ok++;
+			waitpid(p, NULL, 0);
+		}
+		printf("FORKS ok=%d fail=%d\n", ok, fail);
+		fflush(stdout);
+		for (;;)
+			pause();
+	}
+	if (!strcmp(op, "execs") && argc >= 4) {
+		// Once the go file (argv[2]) exists, fork and exec /bin/true until
+		// the stop file (argv[3]) exists, then report "EXECS ok=N fail=M"
+		// (fail: a refused fork or exec, or a nonzero exit) and idle; about one
+		// exec a millisecond.
+		int ok = 0, fail = 0;
+		printf("READY\n");
+		fflush(stdout);
+		while (access(argv[2], F_OK))
+			spin(1000000);
+		while (access(argv[3], F_OK)) {
+			int st = 0;
+			pid_t p = fork();
+			if (p == 0) {
+				execl("/bin/true", "true", (char *)NULL);
+				_exit(127);
+			}
+			if (p < 0 || waitpid(p, &st, 0) != p || !WIFEXITED(st) ||
+			    WEXITSTATUS(st))
+				fail++;
+			else
+				ok++;
+			spin(1000000);
+		}
+		printf("EXECS ok=%d fail=%d\n", ok, fail);
+		fflush(stdout);
+		for (;;)
+			pause();
+	}
 	if (!strcmp(op, "sleep")) {
 		printf("READY\n");
 		fflush(stdout);

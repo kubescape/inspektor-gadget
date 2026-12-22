@@ -177,7 +177,7 @@ func TestProductFinishRootRuleSourcePins(t *testing.T) {
 		"result = inum == REAL_OWNER_INIT_USER_NS_INUM ? 0 : 1;",
 		"#define REAL_OWNER_INIT_USER_NS_INUM 0xEFFFFFFDU",
 		"state->userns = 0;",
-		"if (identity && nsroot)\n\t\t\tstate->unrooted = nsroot > 0 ? 1 : 2;\n\t\telse if (identity && hostns)\n\t\t\tstate->userns = hostns > 0 ? 1 : 2;\n\t\treal_owner_adopt_fail(state);\n\t\treturn OPAQUE_REAL_CMD_REFUSED;",
+		"if (identity && nsroot)\n\t\t\tstate->unrooted = nsroot > 0 ? 1 : 2;\n\t\telse if (identity && hostns)\n\t\t\tstate->userns = hostns > 0 ? 1 : 2;\n\t\telse\n\t\t\t/* No init identity, or its mount namespace changed:\n\t\t\t * nothing proven, one bad task (never the\n\t\t\t * container's own reason). */\n\t\t\tstate->bad = 1;\n\t\treal_owner_adopt_fail(state);\n\t\treal_owner_adopt_finish_own(slot, cgroup, state, started);\n\t\treturn OPAQUE_REAL_CMD_REFUSED;",
 		"if (dentry != mnt_root) {\n\t\tresult = 1;\n\t\tgoto out;\n\t}",
 		"if (m == ns_root) {\n\t\t\tresult = 0;\n\t\t\tgoto out;\n\t\t}",
 		"if (mountpoint != parent_root) {\n\t\t\tresult = 1;\n\t\t\tgoto out;\n\t\t}",

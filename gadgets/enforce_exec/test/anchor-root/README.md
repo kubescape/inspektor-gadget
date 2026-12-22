@@ -10,7 +10,7 @@ namespace rule at the adoption finish, the root barrier after adoption
 
 | File | Role |
 |---|---|
-| `k.c` | The helper: one probe per subcommand (`toggle`, `chroot_exec`, `pivot`, `unshare`, `mount_tmpfs`, `setns_mnt`, `clone_newns`, `prctl_exe`, `userns_sleep`, `sig_unshare`, `hops`, `sleep`; i386 build: `chroot32`, `chroot32_exec`, `unshare32`). Each probe prints `RES <name> <errno>` (0: the call succeeded) |
+| `k.c` | The helper: one probe per subcommand (`toggle`, `chroot_exec`, `pivot`, `unshare`, `mount_tmpfs`, `setns_mnt`, `clone_newns`, `prctl_exe`, `userns_sleep`, `sig_unshare`, `hops`, `sleep`, `forks`, `execs`; i386 build: `chroot32`, `chroot32_exec`, `unshare32`). Each probe prints `RES <name> <errno>` (0: the call succeeded) |
 | `Dockerfile` | The image: static busybox at `/bin/busybox` with its applets, the helper at `/h/k`, its i386 build at `/h/k32` |
 
 ## Build the image

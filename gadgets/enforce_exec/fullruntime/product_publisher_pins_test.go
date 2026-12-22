@@ -73,10 +73,11 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
 				"\tif (kind == SE_COMMAND_RELEASE && s->claims)\n\t\treturn -1;\n#endif\n\ts->commands = 1;",
 		},
-		{"route marker fields", route, "finish requires to be 0. Both under the route lock. */\n" +
+		{"route marker fields", route, "ADMISSION for NODE). Both under the route lock. */\n" +
 			"\t__u32 adopting, adopting_faults;\n" +
-			"#define SE_ROUTE_ADOPTING 1 /* the adoption runs, or was refused otherwise */\n" +
-			"#define SE_ROUTE_ADOPTION_IDENTITY 2 /* refused: the tasks are not the init's */\n\t/* G019 gap 3: holders per snapshot record (se_route_rec). */\n" +
+			"#define SE_ROUTE_ADOPTING 1 /* the adoption runs (no verdict yet) */\n" +
+			"#define SE_ROUTE_ADOPTION_OWN 2 /* refused for the container's own condition */\n" +
+			"#define SE_ROUTE_ADOPTION_NODE 3 /* refused otherwise (opaque_real_adopt_quarantine) */\n\t/* G019 gap 3: holders per snapshot record (se_route_rec). */\n" +
 			"\tstruct se_route_rec rec[2];\n#endif\n};"},
 		{
 			"marker only on the source-pinned route", route,
@@ -88,31 +89,74 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"claim faults while adopting", route,
 			"return SE_ROUTE_INVARIANT_FAULT; /* inadmissible class invariant violation */\n" +
 				"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-				"\t/* Adoption in progress: no fork or exec of this cgroup is admitted, and\n" +
-				"\t * each attempt fails the adoption (saturating: it never wraps to 0). */\n" +
-				"\tif (a->adopting) {\n\t\tif (a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
-				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;\n" +
+				"\t/* Adopting: no fork or exec of this cgroup is admitted, and each\n" +
+				"\t * attempt before the verdict fails the adoption (saturating: it never\n\t * wraps to 0). */\n" +
+				"\tif (a->adopting) {\n\t\tif (a->adopting == SE_ROUTE_ADOPTING &&\n\t\t    a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
+				"\t\tc->reserved = se_route_adoption_cause(a->adopting);\n" +
 				"\t\treturn a->execution_class == 1 ? SE_ROUTE_AUDIT_FAULT :\n\t\t\t\t\t\t SE_ROUTE_STRICT_FAULT;\n\t}\n#endif\n" +
 				"\tif (c->owned || a->reserved",
 		},
 		{
 			"source claim faults while adopting", route,
 			"\t * pins); a pinned claim during adoption is a fault all the same. */\n" +
-				"\tif (a->adopting) {\n\t\tif (a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
-				"\t\tc->reserved = a->adopting == SE_ROUTE_ADOPTION_IDENTITY;\n" +
+				"\tif (a->adopting) {\n\t\tif (a->adopting == SE_ROUTE_ADOPTING &&\n\t\t    a->adopting_faults != (__u32)~0U)\n\t\t\ta->adopting_faults++;\n" +
+				"\t\tc->reserved = se_route_adoption_cause(a->adopting);\n" +
 				"\t\treturn frozen_class == 1 ? SE_ROUTE_AUDIT_FAULT :\n\t\t\t\t\t   SE_ROUTE_STRICT_FAULT;\n\t}\n#endif\n" +
 				"\tconst struct se_source_mode_token *t = &owner->token;",
 		},
-		// Only a verify that saw the tasks (not the iterator's
-		// failure, not exiting tasks alone within the TASK quota) marks
-		// the refusal AdoptionIdentity, only on the route it verified,
-		// and exactly when productCommander.verify reports it.
-		{"identity refusal marks the route", product, "real_owner_adopt_fail(state);\n" +
-			"/* Not the iterator's own failure, nor only exiting tasks\n * within the TASK quota (AdoptionThreadExited), as the agent\n * reports it. */\n" +
-			"if (started && state->iterated &&\n (state->iterated > SE_PROFILE_TASK_QUOTA ||\n !(state->bad && state->bad == state->exiting)))\n" +
-			"real_owner_adopt_mark_identity(slot, r->cgroup);\n return OPAQUE_REAL_CMD_REFUSED;"},
+		// A claim before the verdict is counted on the route only; after
+		// it, in ADOPTION (own) or ADMISSION (any other verdict).
+		{
+			"adoption cause by verdict", route,
+			"return adopting == SE_ROUTE_ADOPTION_OWN ? 1 :\n\t       adopting == SE_ROUTE_ADOPTING\t ? 2 :\n\t\t\t\t\t\t   0;",
+		},
+		{"pending claim", route, "return !c->owned && c->reserved == 2;"},
+		// The quarantine every refusal runs gives a route with no verdict
+		// the node verdict.
+		{
+			"quarantine sets the node verdict", product,
+			"bpf_spin_lock(&route->lock);\n\tif (route->phase == SE_ROUTE_ACTIVE &&\n\t    route->adopting == SE_ROUTE_ADOPTING &&\n" +
+				"\t    route->cgroup_identity == r->cgroup && route->payload_slot == slot)\n\t\troute->adopting = SE_ROUTE_ADOPTION_NODE;\n\tbpf_spin_unlock(&route->lock);",
+		},
+		// A verify that saw the tasks (not the iterator's failure)
+		// marks the refusal the container's own (AdoptionIdentity or
+		// AdoptionThreadExited, as productCommander.verify tells them
+		// apart), only on the route it verified.
+		{"own pass 1 refusal marks the route", product, "real_owner_adopt_fail(state);\n" +
+			"/* The container's own condition (AdoptionIdentity, or\n * AdoptionThreadExited: only exiting init threads within the\n * TASK quota), not the iterator's own failure nor a failed read. */\n" +
+			"if (started && state->iterated && !unread)\n" +
+			"real_owner_adopt_mark_own(slot, r->cgroup);\n return OPAQUE_REAL_CMD_REFUSED;"},
+		// finish marks the container's own refusals in the agent's
+		// reporting order (productRoutePublisher.adopt): a proven root,
+		// else a proven user namespace, else a refused fork or exec, else
+		// exiting threads only; unprovable (2) and others stay engine
+		// faults.
+		{"own finish refusal order", route, "if (unrooted)\n return unrooted == 1;\n if (userns)\n return userns == 1;\n" +
+			"int walked = started && bad == exiting;\n if (adopting_faults)\n return walked;\n" +
+			"return walked && (exiting || iterated < adopted);"},
+		{"own finish refusal", product, "bpf_spin_lock(&route->lock);\n int own = se_route_adoption_finish_own(unrooted, userns,\n" +
+			"route->adopting_faults, started,\n bad, exiting, iterated, adopted);\n" +
+			"if (own && route->phase == SE_ROUTE_ACTIVE &&\n route->adopting == SE_ROUTE_ADOPTING &&\n" +
+			"route->cgroup_identity == cgroup && route->payload_slot == slot)\n route->adopting = SE_ROUTE_ADOPTION_OWN;"},
+		// A walk that did not start, or a cgroup gone, checked no task:
+		// one bad task, so the agent never reports an own reason.
+		{"unstarted walk is bad", product, "if (!started)\n state->bad = 1;\n if (!started || state->bad || !state->iterated ||"},
+		// A failed first flags read is unread and bad, with no identity
+		// retry: a retry that read an exiting task would return 1 and
+		// leave the refusal own.
+		{"verify first flags read failure", product, "int unreadable = BPF_CORE_READ_INTO(&flags, task, flags);\n if (unreadable) {\n unread = 1;\n __sync_fetch_and_add(&state->bad, 1);\n } else if (flags & OPAQUE_REAL_PF_EXITING) {"},
+		{"verify own only when read", product, "if (started && state->iterated && !unread)\n real_owner_adopt_mark_own(slot, r->cgroup);"},
+		{"verify failed read", product, "int id = real_owner_adopt_identity(task, state, &leader);\n if (id == 2)\n unread = 1;\n if (id)\n __sync_fetch_and_add(&state->bad, 1);"},
+		{"identity read is not a mismatch", product, "BPF_CORE_READ_INTO(&flags, task, flags))\n return 2;\n if (flags & OPAQUE_REAL_PF_EXITING)\n return 1;"},
+		{"unproven root is bad", product, "else if (identity && hostns)\n state->userns = hostns > 0 ? 1 : 2;\n else\n" +
+			"/* No init identity, or its mount namespace changed:\n * nothing proven, one bad task (never the\n * container's own reason). */\n state->bad = 1;\n real_owner_adopt_fail(state);"},
+		{"gone cgroup is bad", product, "if (!group) {\n /* No task checked: one bad task, so the agent, like the\n * kernel, never reports the container's own reason. */\n state->bad = 1;\n real_owner_adopt_fail(state);"},
+		{"walk refusal classified", product, "state->iterated != state->adopted || !state->scope) {\n real_owner_adopt_fail(state);\n" +
+			"real_owner_adopt_finish_own(slot, cgroup, state, started);\n return OPAQUE_REAL_CMD_REFUSED;"},
+		{"last refusal classified", product, "if (!cleared)\n real_owner_adopt_finish_own(slot, cgroup, state, started);\n" +
+			"return cleared ? OPAQUE_REAL_CMD_OK : OPAQUE_REAL_CMD_REFUSED;"},
 		{"identity mark", product, "if (route->phase == SE_ROUTE_ACTIVE &&\n route->adopting == SE_ROUTE_ADOPTING &&\n" +
-			"route->cgroup_identity == cgroup && route->payload_slot == slot)\n route->adopting = SE_ROUTE_ADOPTION_IDENTITY;"},
+			"route->cgroup_identity == cgroup && route->payload_slot == slot)\n route->adopting = SE_ROUTE_ADOPTION_OWN;"},
 		{
 			"product composition", verdict,
 			"#if defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE) && \\\n" +
@@ -194,8 +238,8 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		{"cleanup uses the publication's scope", "scope = state->scope;"},
 		{"css iterator flags 0", "bpf_iter_css_task_new(&it, &group->self, 0) == 0;"},
 		{"identity in clock ticks", "#define OPAQUE_REAL_TICK_NS (1000000000ULL / 100) /* USER_HZ */"},
-		{"identity refuses exiting tasks", "(flags & OPAQUE_REAL_PF_EXITING) ||\n" +
-			"\t    BPF_CORE_READ_INTO(&cgroup, task, cgroups, dfl_cgrp, kn, id) ||"},
+		{"identity refuses exiting tasks", "if (flags & OPAQUE_REAL_PF_EXITING)\n\t\treturn 1;\n" +
+			"\tif (BPF_CORE_READ_INTO(&cgroup, task, cgroups, dfl_cgrp, kn, id) ||"},
 		{"leader start ticks", "start / OPAQUE_REAL_TICK_NS != state->init_start_ticks)"},
 		{"the adoption claim requires the marker", "if (a->phase == SE_ROUTE_ACTIVE && a->adopting == 1 &&"},
 		{"qualify mirrors the birth checks", "if (!owner.lease.meta->cleanup_error && directory &&\n" +
@@ -250,10 +294,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		// Verify: an exiting task is refused and counted apart (the agent
 		// maps bad == exiting to AdoptionThreadExited); any other mismatch
 		// is still bad and refused.
-		{"verify counts exiting tasks of the init only", "__u32 tgid = 0;\n\t\t\tif (!BPF_CORE_READ_INTO(&tgid, task, tgid) &&\n" +
-			"\t\t\t    tgid == state->init_tgid)\n\t\t\t\t__sync_fetch_and_add(&state->exiting, 1);\n" +
-			"\t\t\t__sync_fetch_and_add(&state->bad, 1);\n" +
-			"\t\t} else if (real_owner_adopt_identity(task, state, &leader)) {\n\t\t\t__sync_fetch_and_add(&state->bad, 1);\n\t\t}"},
+		{"verify counts exiting tasks of the init only", "__u32 tgid = 0;\n\t\t\tif (BPF_CORE_READ_INTO(&tgid, task, tgid))\n" +
+			"\t\t\t\tunread = 1;\n\t\t\telse if (tgid == state->init_tgid)\n\t\t\t\t__sync_fetch_and_add(&state->exiting, 1);\n" +
+			"\t\t\t__sync_fetch_and_add(&state->bad, 1);\n\t\t} else {"},
 		{"finish counts exiting tasks of the init only", "if (!unreadable && (flags & OPAQUE_REAL_PF_EXITING)) {\n" +
 			"\t\t\t/* As in verify: only the init's own exiting threads\n\t\t\t * count as exiting; any exiting task is bad. */\n" +
 			"\t\t\t__u32 tgid = 0;\n\t\t\tif (!BPF_CORE_READ_INTO(&tgid, task, tgid) &&\n" +
@@ -348,9 +391,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 			"\t\tSE_RATE_ATTEMPT(1);\n\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n#endif\n" +
 			"\t\t/* 128: an Audit pass no policy program decides (K3 trace in\n\t\t * the probe). */\n\t\treturn frozen_class == 2 ? 1 : 128;\n\t}",
 		"if (admission != SE_ROUTE_OWNED) {\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-			"/* G019 M4: every admission fault is a counted attempt and a\n\t\t * counted ADMISSION; Audit faults too (never silent). */\n" +
+			"/* G019 M4: every admission fault is a counted attempt and a\n\t\t * counted ADMISSION; Audit faults too (never silent). One\n\t\t * before its route's adoption verdict is counted on the route\n\t\t * (adopting_faults) and added by the agent at the verdict. */\n" +
 			"if (admission == SE_ROUTE_STRICT_FAULT ||\n\t\t    admission == SE_ROUTE_AUDIT_FAULT ||\n\t\t    admission == SE_ROUTE_INVARIANT_FAULT) {\n" +
-			"if (admission != SE_ROUTE_INVARIANT_FAULT &&\n se_route_claim_refused_adoption(&claim)) {\n" +
+			"if (admission != SE_ROUTE_INVARIANT_FAULT &&\n se_route_claim_adoption_pending(&claim)) {\n} else if (admission != SE_ROUTE_INVARIANT_FAULT &&\n se_route_claim_refused_adoption(&claim)) {\n" +
 			"SE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);\n} else {\n" +
 			"\t\t\tSE_RATE_ATTEMPT(1);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n}\n\t\t}\n#endif\n" +
 			"\t\treturn admission == SE_ROUTE_STRICT_FAULT ||\n\t\t\t\t       admission == SE_ROUTE_INVARIANT_FAULT ?\n\t\t\t       1 :\n\t\t\t       0;\n\t}",
@@ -372,9 +415,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		"\t\tadmission = claim.execution_class == 2 ? SE_ROUTE_STRICT_FAULT :\n\t\t\t\t\t\t\t SE_ROUTE_AUDIT_FAULT;\n\t}\n" +
 		"\tif (admission != SE_ROUTE_OWNED) {\n" +
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE\n" +
-		"/* G019 M4: a fork admission fault (adopting, reserved,\n\t\t * saturated or invariant route) is a counted attempt and a\n\t\t * counted ADMISSION, Audit too; outside Total. */\n" +
+		"/* G019 M4: a fork admission fault (adopting, reserved,\n\t\t * saturated or invariant route) is a counted attempt and a\n\t\t * counted ADMISSION, Audit too; outside Total. One before\n\t\t * its route's adoption verdict is counted on the route\n\t\t * (adopting_faults) and added by the agent at the verdict. */\n" +
 		"if (admission == SE_ROUTE_STRICT_FAULT ||\n\t\t    admission == SE_ROUTE_AUDIT_FAULT ||\n\t\t    admission == SE_ROUTE_INVARIANT_FAULT) {\n" +
-		"if (se_route_claim_refused_adoption(&claim)) {\nSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);\n} else {\n" +
+		"if (se_route_claim_adoption_pending(&claim)) {\n} else if (se_route_claim_refused_adoption(&claim)) {\nSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADOPTION);\n} else {\n" +
 		"\t\t\tSE_RATE_ATTEMPT(0);\n\t\t\tSE_FAIL_CLOSED_RATE(REAL_OWNER_RATE_ADMISSION);\n}\n\t\t}\n#endif\n" +
 		"\t\t*mode_out = admission == SE_ROUTE_STRICT_FAULT ||"; !strings.Contains(verdict, squashSpace(pin)) {
 		t.Errorf("fork ADMISSION pin missing: %q", pin)
@@ -645,11 +688,14 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	if n := strings.Count(verdict, "SE_GRAPH_MISS();"); n != 5 {
 		t.Errorf("SE_GRAPH_MISS at %d sites, want the 5 verdict-graph sites", n)
 	}
-	// The init-tgid filter on exiting tasks exists exactly twice (verify and
-	// finish), so removing either copy fails even if the other's text
-	// still matches.
-	if n := strings.Count(product, squashSpace("if (!BPF_CORE_READ_INTO(&tgid, task, tgid) &&\n\t    tgid == state->init_tgid)\n\t\t__sync_fetch_and_add(&state->exiting, 1);")); n != 2 {
-		t.Errorf("init-tgid exiting filter present %d times, want 2 (verify and finish)", n)
+	// The init-tgid filter on exiting tasks: finish's form exists exactly
+	// once, verify's (which also flags a failed tgid read) once, so removing
+	// either copy fails.
+	if n := strings.Count(product, squashSpace("if (!BPF_CORE_READ_INTO(&tgid, task, tgid) &&\n\t    tgid == state->init_tgid)\n\t\t__sync_fetch_and_add(&state->exiting, 1);")); n != 1 {
+		t.Errorf("finish init-tgid exiting filter present %d times, want 1", n)
+	}
+	if n := strings.Count(product, squashSpace("if (BPF_CORE_READ_INTO(&tgid, task, tgid))\n\tunread = 1;\n\telse if (tgid == state->init_tgid)\n\t\t__sync_fetch_and_add(&state->exiting, 1);")); n != 1 {
+		t.Errorf("verify init-tgid exiting filter present %d times, want 1", n)
 	}
 	// The protocol and test-host layouts keep the 88-byte route.
 	for _, path := range []string{"testdata/shared_control.c", "../full/test/host/pool_work_core_candidate.c"} {
