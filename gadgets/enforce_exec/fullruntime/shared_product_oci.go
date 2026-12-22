@@ -161,7 +161,7 @@ func pushSharedImage(ctx context.Context, store oras.Target, elf, metadata []byt
 // default domain (oci.SplitIGDomain).
 const sharedProductImageRepository = "enforce-exec-shared"
 
-// sharedProductProfiles are the product object geometries, in pin order
+// sharedProductProfiles are the product object geometries, in build order
 // (build-product.sh PROFILES): name, per-binding TASK and WORK quota.
 var sharedProductProfiles = []struct {
 	Name       string
@@ -196,107 +196,76 @@ func sharedProductImageName(profile string) string {
 	return sharedProductImageRepository + ":" + profile
 }
 
-// sharedProductImagePin is one product image of
-// testdata/shared_product_images.tsv: its platforms (one row each, in arch
-// order) and the index over them.
-type sharedProductImagePin struct {
-	Profile   string
-	Platforms []SharedProductImagePlatform
-	Index     string
-}
-
-// sharedProductImagePins are the product images built from the pinned
-// objects (neutral build paths), one per profile, in profile order, each an
-// index over one manifest per architecture (sharedProductArches order).
-// TestSharedProductImagePinsMatchTestdata requires them to equal
-// testdata/shared_product_images.tsv; the product-objects CI job rebuilds
-// the objects and the images and requires these digests. The image
-// reference (its tag) is not part of any digest.
-var sharedProductImagePins = []sharedProductImagePin{
-	{Profile: "g19pkg128", Index: "sha256:5e3b405c767eab4bc8890b533b4bcc5120bd8bdd712ee4fc469ea650351e959e", Platforms: []SharedProductImagePlatform{
-		{Arch: "amd64", ObjectSHA256: "f60797fe935057d1855d342062ffc775891a633c64a74f87f704bc0508ff74f2", ManifestDigest: "sha256:adc6abb132796176ef55613a35d2e0f2a217bf66897ceef1ee84cdbe17180325"},
-		{Arch: "arm64", ObjectSHA256: "29d5c8d6ed5715a916524e1c27541fbe2d0e9ec346b078f41399b2500de04822", ManifestDigest: "sha256:7d64e46ec4b99e0746e22491616bf60fce1f9647d6a108b1b945e142ce45c913"},
-	}},
-}
-
-// SharedProductImagePlatform is one platform (linux/Arch) of a product
-// image: the pinned product object of that architecture and the manifest
-// holding it.
-type SharedProductImagePlatform struct {
-	// Arch is the Go architecture name (amd64, arm64).
-	Arch string
-	// ObjectSHA256 is the sha256 of the pinned product object of Arch.
-	ObjectSHA256 string
-	// ManifestDigest is the linux/Arch manifest. IG does not check it at run
-	// time (its runtime binding is the product object digest of the running
-	// architecture and the geometry annotations); the consumer (node-agent)
-	// pins the manifest of the architecture it checks.
-	ManifestDigest string
-}
-
-// SharedProductImagePin is one product gadget image: the image built by
-// BuildSharedProductImage from the pinned product objects of Profile, one
+// SharedProductImage is one product gadget image: the image
+// BuildSharedProductImage builds from the product objects of Profile, one
 // per architecture. It is kernel-neutral: the same image runs on every
 // kernel the product kernel gate (SharedProductKernel) admits, each kernel
-// pulling the manifest of its architecture.
-type SharedProductImagePin struct {
+// pulling the manifest of its architecture. No digest is part of it: the
+// objects and the image are built from source with every build, and the
+// consumer records the digests of the image it ships.
+type SharedProductImage struct {
 	// Profile names the object geometry (g19pkg128).
 	Profile string
 	// Image is the local image reference in an image archive (tracers.tar):
 	// enforce-exec-shared:<profile>.
 	Image string
-	// Platforms are the image's manifests, one per product architecture, in
-	// arch order (amd64, arm64).
-	Platforms []SharedProductImagePlatform
-	// IndexDigest is the image index over the Platforms manifests, in that
-	// order. IG does not check it at run time.
-	IndexDigest string
 	// SharedProfile is the object's profile: the geometry compiled into the
 	// object, and the qualification sizes of the host-side runtime budgets
 	// (sharedProductImageProfile).
 	SharedProfile SharedProfile
 }
 
-// SharedProductImagePins returns every pinned product image, one per
-// profile, in profile order (g19pkg128 only). The slice and its
-// Platforms are copies.
-func SharedProductImagePins() []SharedProductImagePin {
-	out := make([]SharedProductImagePin, 0, len(sharedProductImagePins))
-	for _, p := range sharedProductImagePins {
-		pin := SharedProductImagePin{
-			Profile: p.Profile, Image: sharedProductImageName(p.Profile),
-			Platforms: slices.Clone(p.Platforms), IndexDigest: p.Index,
-		}
-		for _, q := range sharedProductProfiles {
-			if q.Name == p.Profile {
-				pin.SharedProfile = sharedProductImageProfile(q.Task, q.Work)
-			}
-		}
-		out = append(out, pin)
+// SharedProductImagePlatform is one platform (linux/Arch) of a built
+// product image: the sha256 of its product object and the manifest holding
+// it.
+type SharedProductImagePlatform struct {
+	// Arch is the Go architecture name (amd64, arm64).
+	Arch string
+	// ObjectSHA256 is the hex sha256 of the product object of Arch (the
+	// manifest's program layer digest).
+	ObjectSHA256 string
+	// ManifestDigest is the linux/Arch manifest.
+	ManifestDigest string
+}
+
+// BuiltSharedProductImage is a product image as BuildSharedProductImage
+// built it, with its digests.
+type BuiltSharedProductImage struct {
+	SharedProductImage
+	// Platforms are the image's manifests, one per product architecture, in
+	// arch order (amd64, arm64).
+	Platforms []SharedProductImagePlatform
+	// IndexDigest is the image index over the Platforms manifests, in that
+	// order.
+	IndexDigest string
+}
+
+// SharedProductImages returns every product image, one per profile, in
+// profile order (g19pkg128 only).
+func SharedProductImages() []SharedProductImage {
+	out := make([]SharedProductImage, 0, len(sharedProductProfiles))
+	for _, q := range sharedProductProfiles {
+		out = append(out, SharedProductImage{Profile: q.Name, Image: sharedProductImageName(q.Name), SharedProfile: sharedProductImageProfile(q.Task, q.Work)})
 	}
 	return out
 }
 
-// buildSharedProductImage pushes the product image of the product profile
-// into store, one manifest per architecture of sharedProductArches (objects
-// holds each one's object, keyed by arch, and nothing else), and tags its
-// index with the normalized local reference. It checks neither the objects
-// nor the digests against the pins (tests use it on non-product objects).
-func buildSharedProductImage(ctx context.Context, store oras.Target, objects map[string][]byte, profile string) (SharedProductImagePin, error) {
-	var none SharedProductImagePin
+// BuildSharedProductImage pushes the product image of profile into store,
+// one manifest per architecture of sharedProductArches (objects holds each
+// one's object, keyed by arch, and nothing else), tags its index with the
+// normalized local reference (SharedProductImage.Image, under the IG default
+// domain) and returns its digests. It checks no digest: the same objects
+// build the same image, and the caller records what it built.
+func BuildSharedProductImage(ctx context.Context, store oras.Target, objects map[string][]byte, profile string) (BuiltSharedProductImage, error) {
+	var none BuiltSharedProductImage
 	if store == nil {
 		return none, fmt.Errorf("missing image store")
 	}
-	out := SharedProductImagePin{Profile: profile, Image: sharedProductImageName(profile)}
-	found := false
-	for _, q := range sharedProductProfiles {
-		if q.Name == profile {
-			out.SharedProfile, found = sharedProductImageProfile(q.Task, q.Work), true
-		}
-	}
-	if !found {
+	i := slices.IndexFunc(SharedProductImages(), func(p SharedProductImage) bool { return p.Profile == profile })
+	if i < 0 {
 		return none, fmt.Errorf("unknown product profile %q", profile)
 	}
+	out := BuiltSharedProductImage{SharedProductImage: SharedProductImages()[i]}
 	if len(objects) != len(sharedProductArches) {
 		return none, fmt.Errorf("%s: %d objects, want one per architecture %v", profile, len(objects), sharedProductArches)
 	}
@@ -328,46 +297,4 @@ func buildSharedProductImage(ctx context.Context, store oras.Target, objects map
 	}
 	out.IndexDigest = index.Digest.String()
 	return out, nil
-}
-
-// ErrSharedProductImageMismatch reports a built product image whose
-// manifest or index digest differs from its pin: the metadata, packaging,
-// emitter switch, profile or a dependency that encodes the metadata (viper,
-// yaml.v3, oras, image-spec as resolved by the building module) changed.
-var ErrSharedProductImageMismatch = errors.New("product image digest differs from its pin")
-
-// BuildSharedProductImage builds the product image of profile from objects,
-// the pinned product object of each architecture keyed by arch (amd64 and
-// arm64, both required), into store, tagged with its local reference
-// (SharedProductImagePin.Image, normalized under the IG default domain), and
-// checks it against SharedProductImagePins. It refuses an object whose
-// sha256 is not its architecture's pin. When a built manifest or the index
-// digest differs from the pin it returns the built image (with its digests)
-// and an error wrapping ErrSharedProductImageMismatch; the image is still in
-// store, so the caller must not ship it.
-func BuildSharedProductImage(ctx context.Context, store oras.Target, objects map[string][]byte, profile string) (SharedProductImagePin, error) {
-	var pin *sharedProductImagePin
-	for i, p := range sharedProductImagePins {
-		if p.Profile == profile {
-			pin = &sharedProductImagePins[i]
-		}
-	}
-	if pin == nil {
-		return SharedProductImagePin{}, fmt.Errorf("unknown product profile %q", profile)
-	}
-	for arch, elf := range objects {
-		sum := sha256.Sum256(elf)
-		object := hex.EncodeToString(sum[:])
-		if !slices.ContainsFunc(pin.Platforms, func(p SharedProductImagePlatform) bool { return p.Arch == arch && p.ObjectSHA256 == object }) {
-			return SharedProductImagePin{}, fmt.Errorf("object sha256 %s is not the pinned %s %s object", object, arch, profile)
-		}
-	}
-	built, err := buildSharedProductImage(ctx, store, objects, profile)
-	if err != nil {
-		return SharedProductImagePin{}, err
-	}
-	if !slices.Equal(built.Platforms, pin.Platforms) || built.IndexDigest != pin.Index {
-		return built, fmt.Errorf("%s: built %v index %s, pinned %v %s: %w", built.Image, built.Platforms, built.IndexDigest, pin.Platforms, pin.Index, ErrSharedProductImageMismatch)
-	}
-	return built, nil
 }

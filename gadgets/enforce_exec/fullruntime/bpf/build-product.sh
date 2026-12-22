@@ -5,16 +5,19 @@
 # Builds the shared product object g19pkg128.bpf.o: ONE CO-RE
 # object per profile for every kernel (compiled against one vmlinux.h,
 # relocated at load), with the LSM-only exec outcome
-# (ENFORCE_EXEC_D1_LSM_ONLY). With --check it compares each sha256 with
-# fullruntime/testdata/shared_product_objects.tsv (sharedProductObjects).
+# (ENFORCE_EXEC_D1_LSM_ONLY). With --check it compiles each object a second
+# time and fails unless both builds are byte-identical (reproducible). No
+# sha256 is recorded in the repository: consumers record the digests of the
+# objects they ship.
 #
 # Usage: build-product.sh [--check] [OUTDIR]     (default OUTDIR: a temp dir)
 #   ENFORCE_EXEC_PRODUCT_ARCH  amd64 (default) or arm64: the target of the
-#           objects, its CO-RE header and its pins. The BPF bytecode does not
+#           objects and its CO-RE header. The BPF bytecode does not
 #           depend on the build host, so both are built on the same runner.
 #   CLANG   the compiler (default clang-21). It must be the Debian package
 #           clang-21 1:21.1.8-3~bpo13+2: its version string is in the
-#           object (DW_AT_producer), so any other build changes the bytes.
+#           object (DW_AT_producer), so the objects of one commit are the
+#           same wherever they are built.
 #
 # Run it in the pinned Debian trixie container, as the CI job
 # test-enforce-exec-product-objects does (`make enforce-exec-product-objects`
@@ -45,7 +48,7 @@ if [[ ! -e /.dockerenv && -z ${CI:-} && ${ENFORCE_EXEC_PRODUCT_CONTAINER:-} != 1
 fi
 
 # ---------------------------------------------------------------------------
-# Neutral build paths (pinset p1). The objects carry, in DWARF and BTF, the
+# Neutral build paths. The objects carry, in DWARF and BTF, the
 # absolute paths of the build: the repository (also the working directory)
 # and the directory of the vmlinux.h. The BPF backend also copies
 # each source line's text into .BTF, reading the file at that path, and the
@@ -74,7 +77,6 @@ fi
 bpf=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$bpf/../../../.." && pwd)
 testdata=$repo/gadgets/enforce_exec/fullruntime/testdata
-pins=$testdata/shared_product_objects.tsv
 out=${1:-$(mktemp -d)}
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd)
@@ -82,13 +84,13 @@ out=$(cd -- "$out" && pwd)
 clang=${CLANG:-clang-21}
 version=$("$clang" --version | head -n1)
 if [[ $version != "$CLANG_VERSION" ]]; then
-	echo "$clang reports '$version'; the pinned objects need '$CLANG_VERSION' (install-product-toolchain.sh)" >&2
+	echo "$clang reports '$version'; the product objects need '$CLANG_VERSION' (install-product-toolchain.sh)" >&2
 	exit 1
 fi
 # The libbpf headers (/usr/include/bpf) are part of the input.
 libbpf=$(dpkg-query -W -f='${Version}' libbpf-dev 2>/dev/null) || libbpf=none
 if [[ $libbpf != "$LIBBPF_VERSION" ]]; then
-	echo "libbpf-dev is '$libbpf'; the pinned objects need the Debian package libbpf-dev $LIBBPF_VERSION headers (install-product-toolchain.sh)" >&2
+	echo "libbpf-dev is '$libbpf'; the product objects need the Debian package libbpf-dev $LIBBPF_VERSION headers (install-product-toolchain.sh)" >&2
 	exit 1
 fi
 
@@ -140,7 +142,7 @@ q() {
 		"-USE_PROFILE_SCRATCH -DSE_PROFILE_SCRATCH=$((2 * $2)) -USE_PROFILE_SCRATCH_QUOTA -DSE_PROFILE_SCRATCH_QUOTA=$2" \
 		"-DSE_PROFILE_WORK_RETRIES=$(($2 < 16 ? $2 : 16))"
 }
-# The product profiles, in pin order: name TASK WORK.
+# The product profiles, in build order: name TASK WORK.
 PROFILES=("g19pkg128 128 32")
 
 # gadgets/common/root_barrier.h: the root barrier, included by the product
@@ -174,19 +176,17 @@ got=$(sha256sum "$CANON_BTF/$kernel/vmlinux.h" | cut -d' ' -f1)
 [[ $got == "$HEADER_SHA256" ]] || { echo "$CANON_BTF/$kernel/vmlinux.h sha256 $got, want $HEADER_SHA256" >&2; exit 1; }
 for profile in "${PROFILES[@]}"; do
 	read -r name task work <<<"$profile"
-	want=
-	if [[ $check == 1 ]]; then
-		want=$(awk -F'\t' -v n="$name" -v a="$arch" '$1 == n && $2 == a { print $3 }' "$pins")
-		[[ -n $want ]] || { echo "no $arch pin for $name in $pins" >&2; exit 1; }
-	fi
 	obj=$out/$name.bpf.o
-	# shellcheck disable=SC2046 # q prints separate flags
-	"$clang" -target bpf -O2 -g -D"__TARGET_ARCH_$TARGET_ARCH" \
-		"${BASE[@]}" "${PKG[@]}" $(q "$task" "$work") \
-		-Wno-missing-declarations -I "$CANON_BTF/$kernel" -I "$CANON_REPO/include" -I "$CANON_REPO/gadgets/enforce_exec/full" \
-		-I "$CANON_REPO/gadgets/enforce_exec/fullpolicy/bpf" \
-		-c "$CANON_REPO/gadgets/enforce_exec/fullruntime/bpf/opaque_real_owner_child_candidate.bpf.c" -o "$obj" 2>"$obj.log" ||
-		{ cat "$obj.log" >&2; echo "BUILD FAIL $name" >&2; exit 1; }
+	build() {
+		# shellcheck disable=SC2046 # q prints separate flags
+		"$clang" -target bpf -O2 -g -D"__TARGET_ARCH_$TARGET_ARCH" \
+			"${BASE[@]}" "${PKG[@]}" $(q "$task" "$work") \
+			-Wno-missing-declarations -I "$CANON_BTF/$kernel" -I "$CANON_REPO/include" -I "$CANON_REPO/gadgets/enforce_exec/full" \
+			-I "$CANON_REPO/gadgets/enforce_exec/fullpolicy/bpf" \
+			-c "$CANON_REPO/gadgets/enforce_exec/fullruntime/bpf/opaque_real_owner_child_candidate.bpf.c" -o "$1" 2>"$obj.log" ||
+			{ cat "$obj.log" >&2; echo "BUILD FAIL $name" >&2; exit 1; }
+	}
+	build "$obj"
 	# No build-host path may reach a published object.
 	for path in /home/ /root/ "$repo/"; do
 		[[ $path == "$CANON_REPO/" ]] && continue
@@ -202,10 +202,16 @@ for profile in "${PROFILES[@]}"; do
 	sum=$(sha256sum "$obj" | cut -d' ' -f1)
 	if [[ $check == 0 ]]; then
 		echo "$sum  $obj"
-	elif [[ $sum == "$want" ]]; then
+		continue
+	fi
+	rebuild=$(mktemp -d)
+	build "$rebuild/$name.bpf.o"
+	again=$(sha256sum "$rebuild/$name.bpf.o" | cut -d' ' -f1)
+	rm -rf -- "$rebuild"
+	if [[ $sum == "$again" ]]; then
 		echo "OK   $name $arch $sum"
 	else
-		echo "FAIL $name $arch $sum, pinned $want"
+		echo "FAIL $name $arch $sum, rebuilt $again"
 		fail=1
 	fi
 done

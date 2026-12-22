@@ -93,29 +93,36 @@ cmd_build() {
 	J=$b/bin/judge-host
 	[[ $rc == 0 ]] || return 1
 
-	# The object pins of the run's architecture (profile, sha256), from the
-	# source of truth (profile, arch, sha256).
-	awk -F'\t' -v a="$PRODUCT_LOAD_ARCH" 'BEGIN { OFS = "\t"; print "# profile\tsha256 (" a ")" } /^#/ { next } $2 == a { print $1, $3; n++ } END { exit n != 4 }' \
-		"$REPO/gadgets/enforce_exec/fullruntime/testdata/shared_product_objects.tsv" >"$b/objects.tsv"
-	rc=$?
-	infra pins "$rc" "objects.tsv: the $PRODUCT_LOAD_ARCH rows of testdata/shared_product_objects.tsv"
 	# The bundle's architecture, for guest.sh (also when run by hand).
 	printf '%s\n' "$PRODUCT_LOAD_ARCH" >"$b/arch"
-	[[ $rc == 0 ]] || return 1
-	cp -- "$b/objects.tsv" "$R/evidence/"
 
-	log "product objects (pinned container)"
-	make -C "$REPO" enforce-exec-product-objects ENFORCE_EXEC_PRODUCT_OUT="$rd/build/objects" >"$R/evidence/build-product.log" 2>&1
+	log "product objects and images (pinned container, each built twice)"
+	make -C "$REPO" enforce-exec-product-images ENFORCE_EXEC_PRODUCT_OUT="$rd/build/objects" >"$R/evidence/build-product.log" 2>&1
 	rc=$?
-	infra objects "$rc" "make enforce-exec-product-objects (build-product.sh --check)"
+	infra objects "$rc" "make enforce-exec-product-images (build-product.sh --check, cmd/productimages)"
 	local S=$R/objects__-.json name status
-	# Both architectures are built and checked (the objects row); the pin
-	# rows are the run's architecture.
+	# Both architectures are built twice and compared (the objects row); the
+	# rebuild rows are the run's architecture.
 	while read -r status name arch sum _; do
 		[[ ($status == OK || $status == FAIL) && $arch == "$PRODUCT_LOAD_ARCH" ]] || continue
-		"$J" row -stream "$S" -test "pin/$name" -status "$([[ $status == OK ]] && echo pass || echo fail)" -detail "$status $name $arch ${sum%,}"
+		"$J" row -stream "$S" -test "rebuild/$name" -status "$([[ $status == OK ]] && echo pass || echo fail)" -detail "$status $name $arch ${sum%,}"
 	done <"$R/evidence/build-product.log"
 	[[ -s $S ]] && "$J" end -stream "$S"
+	[[ $rc == 0 ]] || return 1
+	# The objects of the run's architecture (profile, sha256), as the images
+	# of this build record them (product-images.json).
+	(
+		printf '# profile\tsha256 (%s)\n' "$PRODUCT_LOAD_ARCH"
+		for p in $PRODUCT_LOAD_ALL_PROFILES; do
+			sum=$(images_object_sha256 "$rd/build/objects/product-images.json" "g19pkg$p" "$PRODUCT_LOAD_ARCH")
+			[[ -n $sum ]] || exit 1
+			printf 'g19pkg%s\t%s\n' "$p" "$sum"
+		done
+	) >"$b/objects.tsv"
+	rc=$?
+	infra objects-tsv "$rc" "objects.tsv: the $PRODUCT_LOAD_ARCH objects of product-images.json"
+	[[ $rc == 0 ]] || return 1
+	cp -- "$b/objects.tsv" "$rd/build/objects/product-images.json" "$R/evidence/"
 	objs=()
 	# One CO-RE object per profile, for every kernel.
 	for p in $PRODUCT_LOAD_ALL_PROFILES; do

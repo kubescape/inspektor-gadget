@@ -53,7 +53,7 @@ func TestSharedProductUnpublishedSlotReuseAttached(t *testing.T) {
 	host, gcOf := sharedProductHost(t, layout, image)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
-	node, err := StartNode(WithSharedNodeHost(ctx, host), SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image})
+	node, err := StartNode(WithSharedNodeHost(ctx, host), SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image, ProductObjectSHA256: sharedProductAttachedObject(t)})
 	if err != nil {
 		t.Fatalf("StartNode: %v", err)
 	}

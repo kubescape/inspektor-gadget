@@ -43,13 +43,16 @@ runc. They load BPF LSM programs and start and remove containers.
 
    `/path/run-1/bundle` then holds the OCI layout (`layout/`, images
    `local/shared-product:pkg<N>`) and the test binary
-   (`bin/fullruntime.test`, the product build, which contains these tests).
+   (`bin/fullruntime.test`, the product build, which contains these tests),
+   the objects (`objects/`) and their recorded sha256 (`objects.tsv`).
 
 2. Copy the bundle and the image to the machine, then as root:
 
    ```sh
    export IG_SHARED_PRODUCT_LAYOUT=$PWD/bundle/layout
    export IG_SHARED_PRODUCT_IMAGE=local/shared-product:pkg128
+   export IG_SHARED_PRODUCT_OBJECT=$PWD/bundle/objects/g19pkg128.bpf.o
+   export IG_SHARED_PRODUCT_OBJECT_SHA256=$(awk '$1 == "g19pkg128" { print $2 }' bundle/objects.tsv)
    export IG_SHARED_PRODUCT_PROFILE=128
    export IG_ANCHOR_ROOT_IMAGE=enforce-exec-anchor-root:latest
    export IG_ANCHOR_ROOT_HOST_HELPER=/h/k    # optional: K2 mount stack depths

@@ -34,6 +34,10 @@ type SharedNodeConfig struct {
 	ABI3Development     bool
 	RecoveryDevelopment bool
 	Image               string
+	// ProductObjectSHA256 is the hex sha256 of the product eBPF object the
+	// caller verified in Image (the program layer of the manifest it
+	// checked). A product node admits only that object; empty refuses.
+	ProductObjectSHA256 string
 	// FailClosedPollInterval is how often the live node samples its
 	// fail-closed rate witness (0: SharedFailClosedPollInterval; otherwise
 	// within [SharedFailClosedPollMin, SharedFailClosedPollMax]).

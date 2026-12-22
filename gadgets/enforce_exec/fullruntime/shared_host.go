@@ -681,11 +681,10 @@ func sharedSetDiff(a, b []string) []string {
 // the product kernel gate (SharedProductKernel, re-run here, at
 // instantiation); every probe program's effective target (resources, after
 // any attach_to override) is its section's own target; and the loaded eBPF
-// object's sha256 (operators.NativeProgramDigestKey) is one of this
-// release's product objects of the running architecture
-// (sharedProductObjects), on every kernel of it alike.
-// Every refusal wraps ErrSharedNativeUnavailable.
-func admitSharedProductImage(gc operators.GadgetContext, metadata *viper.Viper, resources *operators.NativeResources) error {
+// object's sha256 (operators.NativeProgramDigestKey) is expected, the
+// caller's SharedNodeConfig.ProductObjectSHA256. An empty expected digest
+// refuses. Every refusal wraps ErrSharedNativeUnavailable.
+func admitSharedProductImage(gc operators.GadgetContext, metadata *viper.Viper, resources *operators.NativeResources, expected string) error {
 	kernel, err := sharedProductKernelCheck()
 	if err != nil {
 		return err
@@ -714,8 +713,11 @@ func admitSharedProductImage(gc operators.GadgetContext, metadata *viper.Viper, 
 	if digest == "" {
 		return refuse(fmt.Errorf("eBPF object digest unavailable"))
 	}
-	if !sharedProductObject(digest) {
-		return refuse(fmt.Errorf("eBPF object sha256 %s is not a product object of this release", digest))
+	if expected == "" {
+		return refuse(fmt.Errorf("no expected product object sha256"))
+	}
+	if digest != expected {
+		return refuse(fmt.Errorf("eBPF object sha256 %s is not the expected product object %s", digest, expected))
 	}
 	return nil
 }
@@ -771,7 +773,7 @@ func instantiateSharedNode(gc operators.GadgetContext, metadata *viper.Viper, no
 	// admission, every probe target, the object bytes), before any resource
 	// admission.
 	if node.host.product {
-		if err = admitSharedProductImage(gc, metadata, resources); err != nil {
+		if err = admitSharedProductImage(gc, metadata, resources, node.config.ProductObjectSHA256); err != nil {
 			return nil, err
 		}
 	}

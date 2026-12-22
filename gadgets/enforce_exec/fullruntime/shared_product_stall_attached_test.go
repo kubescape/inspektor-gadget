@@ -201,7 +201,7 @@ func sharedProductStallChild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
 	host, gcOf := sharedProductHost(t, layout, image)
-	node, err := StartNode(WithSharedNodeHost(ctx, host), SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image})
+	node, err := StartNode(WithSharedNodeHost(ctx, host), SharedNodeConfig{Profile: profile, ABI3Development: true, Image: image, ProductObjectSHA256: sharedProductAttachedObject(t)})
 	if err != nil {
 		t.Fatalf("StartNode: %v", err)
 	}

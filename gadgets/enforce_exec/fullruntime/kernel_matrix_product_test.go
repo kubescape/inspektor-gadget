@@ -9,71 +9,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 )
-
-// TestSharedProductObjectsMatchTestdata (D3): sharedProductObjects equals
-// testdata/shared_product_objects.tsv, one object per profile and
-// architecture for every kernel (bpf/build-product.sh --check rebuilds them),
-// the amd64 lines then the arm64 lines, each in profile order. An object is
-// admitted only on its own architecture.
-func TestSharedProductObjectsMatchTestdata(t *testing.T) {
-	data, err := os.ReadFile("testdata/shared_product_objects.tsv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]map[string]string{}
-	var order []string
-	for _, line := range strings.Split(string(data), "\n") {
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Split(line, "\t")
-		if len(fields) != 3 || !isLowerHex(fields[2], 64) {
-			t.Fatalf("testdata line %q", line)
-		}
-		if got[fields[1]] == nil {
-			got[fields[1]] = map[string]string{}
-		}
-		got[fields[1]][fields[0]] = fields[2]
-		order = append(order, fields[1]+" "+fields[0])
-	}
-	var want []string
-	for _, arch := range sharedProductArches {
-		for _, q := range sharedProductProfiles {
-			want = append(want, arch+" "+q.Name)
-		}
-	}
-	if !slices.Equal(order, want) {
-		t.Fatalf("testdata order %v, want %v", order, want)
-	}
-	if !maps.EqualFunc(got, sharedProductObjects, maps.Equal) || len(got) != 2 || !slices.Equal(sharedProductArches, []string{"amd64", "arm64"}) {
-		t.Fatalf("testdata %v, sharedProductObjects %v", got, sharedProductObjects)
-	}
-	for _, arch := range sharedProductArches {
-		for _, other := range sharedProductArches {
-			k := arbitraryProductKernel()
-			k.arch = other
-			useProductKernel(t, k)
-			for profile, sum := range got[arch] {
-				if sharedProductObject(sum) != (arch == other) || sharedProductObject(strings.ToUpper(sum)) || sharedProductObject("") {
-					t.Fatalf("on %s: sharedProductObject(%s %s %s)", other, arch, profile, sum)
-				}
-			}
-		}
-	}
-	k := arbitraryProductKernel()
-	k.arch = "riscv64"
-	useProductKernel(t, k)
-	if sharedProductObject(got["amd64"]["g19pkg128"]) || sharedProductObject(got["arm64"]["g19pkg128"]) {
-		t.Fatal("a product object admitted on riscv64")
-	}
-}
 
 // fakeProductKernel is a kernel identity as the probe reads it.
 type fakeProductKernel struct {
@@ -243,8 +184,10 @@ func TestSharedProductKernelBuildsIdentical(t *testing.T) {
 		bit, err = sharedFmodeBacking(sharedImageOverlayLayoutOvlFile)
 		o.fmodeFail = fmt.Sprintf("%#x %v", bit, err)
 		sharedFmodeBackingValue = 0
-		for _, object := range []string{sharedProductObjects["amd64"]["g19pkg128"], sharedProductObjects["arm64"]["g19pkg128"], strings.Repeat("cd", 32)} {
-			err := admitSharedProductImage(sharedProductImageContext(object), sharedProductImageMetadata(), sharedProductResources())
+		// The expected object, another object, no expected digest.
+		expected := strings.Repeat("ab", 32)
+		for _, c := range [][2]string{{expected, expected}, {strings.Repeat("cd", 32), expected}, {expected, ""}} {
+			err := admitSharedProductImage(sharedProductImageContext(c[0]), sharedProductImageMetadata(), sharedProductResources(), c[1])
 			if err != nil && !errors.Is(err, ErrSharedNativeUnavailable) {
 				t.Fatalf("untyped image refusal: %v", err)
 			}
@@ -272,7 +215,7 @@ func TestSharedProductKernelBuildsIdentical(t *testing.T) {
 			!reflect.DeepEqual(want.images, []string{"ok", "refused", "refused"})) {
 			t.Errorf("healthy kernels: %+v", want)
 		}
-		if name == "arm64" && (want.gate != "ok" || want.admit != "ok" || !reflect.DeepEqual(want.images, []string{"refused", "ok", "refused"})) {
+		if name == "arm64" && (want.gate != "ok" || want.admit != "ok" || !reflect.DeepEqual(want.images, []string{"ok", "refused", "refused"})) {
 			t.Errorf("arm64 kernels: %+v", want)
 		}
 		if name == "riscv64" && (want.gate != "refused arch" || want.admit != "refused arch" || !reflect.DeepEqual(want.images, []string{"refused arch", "refused arch", "refused arch"})) {
