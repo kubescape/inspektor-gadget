@@ -28,38 +28,9 @@ import (
 )
 
 // sharedProductArches are the architectures of the product objects and
-// images, in pin order. The product kernel gate admits a kernel only when the
+// images, in this order. The product kernel gate admits a kernel only when the
 // running architecture is one of them.
 var sharedProductArches = []string{"amd64", "arm64"}
-
-// sharedProductObjects is the sha256 set of the product objects of THIS
-// release, by architecture and profile. D3: one CO-RE object per profile and
-// architecture for every kernel of that architecture (they were one set per
-// kernel build: the per-kernel objects differed only in unrelocated CO-RE
-// placeholders and in the BTF/DWARF copied from each kernel's vmlinux.h).
-// The values are those of bpf/build-product.sh (ENFORCE_EXEC_PRODUCT_ARCH)
-// with the pinned toolchain at the neutral paths;
-// testdata/shared_product_objects.tsv mirrors them.
-var sharedProductObjects = map[string]map[string]string{
-	"amd64": {
-		"g19pkg128": "bdeb250abf9af9f4ac0e59651b88c7ed32189cff3c4ab7bf6ab5e8db45985609",
-	},
-	"arm64": {
-		"g19pkg128": "73b9eb84ed8489788eb5a5ca98b990fc0b0662ea1504691068e920153108865d",
-	},
-}
-
-// sharedProductObject reports whether digest is a product object of this
-// release for the running architecture (sharedProductKernelProbes.arch): an
-// object of another architecture is never admitted.
-func sharedProductObject(digest string) bool {
-	for _, want := range sharedProductObjects[sharedProductKernelProbes.arch()] {
-		if digest != "" && digest == want {
-			return true
-		}
-	}
-	return false
-}
 
 // Overlay exec-file private_data layouts consumed by se_image_classify through
 // the se_image_ovl_layout rodata constant (full/shared_image_classify.h

@@ -346,21 +346,20 @@ Without these secrets, the release job will not be run.
 
 The job `test-enforce-exec-product-objects` needs no secrets and pushes
 nothing. In the pinned Debian trixie container, with the pinned toolchain,
-it rebuilds the shared product object `g19pkg128` of each architecture,
+it builds the shared product object `g19pkg128` of each architecture,
 amd64 and arm64 (stage 1: one CO-RE object per architecture for every
 kernel; `ENFORCE_EXEC_PRODUCT_ARCH=<arch>
 gadgets/enforce_exec/fullruntime/bpf/build-product.sh --check`) at the
-neutral paths `/src/inspektor-gadget` and `/src/btf`, and compares each
-sha256 with `fullruntime/testdata/shared_product_objects.tsv`. It then
-packages the two objects into the product gadget image, an index over the
-`linux/amd64` and `linux/arm64` manifests
-(`go run ./gadgets/enforce_exec/fullruntime/cmd/productimages`), and
-compares the manifest and index digests with
-`fullruntime/testdata/shared_product_images.tsv`
-(`fullruntime.SharedProductImagePins()`). The objects (`objects/<arch>`),
-the OCI layout and `product-images.json` and the check output (`check.log`,
-one OK/FAIL line per image with the built and pinned digests) are uploaded
-as the artifact `enforce-exec-product-images`.
+neutral paths `/src/inspektor-gadget` and `/src/btf`, twice, and fails
+unless both builds are byte-identical. It then packages the two objects into
+the product gadget image, an index over the `linux/amd64` and `linux/arm64`
+manifests (`go run ./gadgets/enforce_exec/fullruntime/cmd/productimages`,
+which also builds twice and requires the same digests), and writes the
+object, manifest and index digests to `product-images.json`. No digest is
+recorded in the repository. The objects (`objects/<arch>`), the OCI layout,
+`product-images.json` and the output (`check.log`, one OK line per image
+with its digests) are uploaded as the artifact
+`enforce-exec-product-images`.
 
 The job `test-enforce-exec-product-load` then loads (never attaches) the
 object of each architecture into real kernels: amd64 6.12 and 6.18 on
@@ -376,16 +375,17 @@ the runner; the emulated load took 246 s). Each go test timeout and load step
 limit sits above it (amd64 8 and 10 minutes, arm64 17 and 20 minutes; the job 35). A
 load needs `CONFIG_BPF_LSM=y` and BTF, which these images have; `bpf` in the
 active LSM list is needed only to attach. Without `/dev/kvm` the VM runs
-emulated (`VIMTO_DISABLE_KVM=1`), which is slower. The job fails when an object does not
-match its pin or the kernel rejects any program, and the step summary
+emulated (`VIMTO_DISABLE_KVM=1`), which is slower. The job fails when an object is not
+the one `product-images.json` of the same run records (`KERNEL_LOAD_IMAGES`)
+or the kernel rejects any program, and the step summary
 reports the verified instruction count of the largest program against the
 verifier limit of 1,000,000.
 The job also fails when that program verifies more than 900,000 instructions (90% of the limit; `KERNEL_LOAD_MAX_INSNS` in `kernel-load.sh`, which the job does not set).
 
 A change to the BPF sources, the image metadata (`candidate/gadget.yaml`,
 the packaged attach declaration, the verdict emitter switch, the geometry
-annotations) or the packager fails this job until both pin tables are
-updated (`make enforce-exec-product-pins` rotates them). New pins need a new manual product-load run
+annotations) or the packager changes the digests and needs no other file
+change. A change of the object's behaviour needs a new manual product-load run
 (`gadgets/enforce_exec/test/product-load`): the CI jobs build and load, but never attach. Locally,
 `make enforce-exec-product-images` (needs docker and Go) runs the build and
 image check of `test-enforce-exec-product-objects` only. To load the objects

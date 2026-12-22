@@ -41,8 +41,8 @@ import (
 //                                    writes for the running architecture,
 //                                    g19pkg128.bpf.o
 //   IG_SHARED_PRODUCT_NEG_OBJECTS    optional: objects that are NOT product
-//                                    objects (a twin, another build of a
-//                                    product object), each imaged as
+//                                    objects (another build of a product
+//                                    object), each imaged as
 //                                    local/shared-product-neg:<basename> for
 //                                    the negatives test; the builder refuses a
 //                                    product object
@@ -51,7 +51,7 @@ import (
 //                                    and layout.sha256sums
 //
 // The layout is built twice and must be byte-identical (reproducible), and
-// every image's program layer must equal the product object of its profile.
+// every image's program layer must equal the object it was built from.
 // Without the env vars the test fails: it is only run on purpose.
 
 var sharedProductObjectName = regexp.MustCompile(`^g19pkg(128)\.bpf\.o$`)
@@ -103,20 +103,16 @@ func buildSharedProductLayout(t *testing.T, dir string, objects map[string]strin
 		if !ok {
 			t.Fatalf("%s: unknown profile %s", path, profile)
 		}
-		// The object must be the product object of its own profile and of
-		// the layout's architecture, not just any product object.
-		if want := sharedProductObjects[arch]["g19pkg"+profile]; digest != want {
-			t.Fatalf("%s: sha256 %s is not the %s product object of profile %s (%s)", path, digest, arch, profile, want)
-		}
 		ref, err := buildSharedLayoutImage(t.Context(), store, elf, p, sharedProductLayoutRef(profile), arch)
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
 		images = append(images, sharedProductLayoutImage{Profile: profile, Ref: ref, Object: filepath.Base(path), ObjectSHA256: digest})
 	}
-	// Negative images: objects that are not product objects of this release,
-	// packaged like a product image (profile 128 geometry) so the product
-	// StartNode must refuse them on their digest.
+	// Negative images: objects that are not the product objects of this
+	// layout, packaged like a product image (profile 128 geometry) so the
+	// product StartNode, which expects the product object's digest, must
+	// refuse them on their digest.
 	for _, path := range negatives {
 		elf, err := os.ReadFile(path)
 		if err != nil {
@@ -124,10 +120,8 @@ func buildSharedProductLayout(t *testing.T, dir string, objects map[string]strin
 		}
 		sum := sha256.Sum256(elf)
 		digest := hex.EncodeToString(sum[:])
-		for _, a := range sharedProductArches {
-			if slices.Contains(slices.Collect(maps.Values(sharedProductObjects[a])), digest) {
-				t.Fatalf("negative %s: sha256 %s is a %s product object of this release", path, digest, a)
-			}
+		if slices.ContainsFunc(images, func(img sharedProductLayoutImage) bool { return img.ObjectSHA256 == digest }) {
+			t.Fatalf("negative %s: sha256 %s is a product object of this layout", path, digest)
 		}
 		p, _, _ := sharedProductProfileNamed("128")
 		name := strings.TrimSuffix(filepath.Base(path), ".bpf.o")

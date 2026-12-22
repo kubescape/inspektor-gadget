@@ -7,15 +7,17 @@
 # largest program. Runs as root on the kernel under test (CI: inside a vimto
 # VM; see test-enforce-exec-product-load in .github/workflows/inspektor-gadget.yml).
 #
-#   kernel-load.sh <objects-dir> <verdict-load> <kernel> [<summary.md>]
+#   kernel-load.sh <objects-dir> <images.json> <verdict-load> <kernel> [<summary.md>]
 #
 #   <objects-dir>   build-product.sh output: <objects-dir>/<arch>/g19pkg<N>.bpf.o
+#   <images.json>   cmd/productimages -json output of the same build: the
+#                   objectSha256 of each profile and architecture
 #   <verdict-load>  the verdict-load binary of this architecture
 #   <kernel>        expected kernel major.minor (e.g. 6.18); uname -r must match
 #   <summary.md>    optional: a Markdown summary is appended to it
 #
-# Red (exit 1) when an object is missing or does not match its pin
-# (fullruntime/testdata/shared_product_objects.tsv), when the kernel rejects
+# Red (exit 1) when an object is missing or is not the one <images.json>
+# records (so the load proves the object the images carry), when the kernel rejects
 # any program, when a loaded program reports no verified instruction count,
 # when the summary cannot be written (exit 2),
 # when the largest program verifies more than KERNEL_LOAD_MAX_INSNS
@@ -27,15 +29,15 @@ set -uo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=common.sh
 . "$HERE/common.sh"
-PINS=$HERE/../../fullruntime/testdata/shared_product_objects.tsv
 # The verifier's per-program limit (BPF_COMPLEXITY_LIMIT_INSNS).
 LIMIT=1000000
 MAX_INSNS=${KERNEL_LOAD_MAX_INSNS:-900000}
 LOAD_TIMEOUT=${KERNEL_LOAD_TIMEOUT:-300}
 
 die() { echo "kernel-load.sh: $*" >&2; exit 2; }
-[[ $# == 3 || $# == 4 ]] || die "usage: kernel-load.sh <objects-dir> <verdict-load> <kernel> [<summary.md>]"
-OBJS=$1 VL=$2 WANT=$3 SUMMARY=${4:-/dev/null}
+[[ $# == 4 || $# == 5 ]] || die "usage: kernel-load.sh <objects-dir> <images.json> <verdict-load> <kernel> [<summary.md>]"
+OBJS=$1 IMAGES=$2 VL=$3 WANT=$4 SUMMARY=${5:-/dev/null}
+[[ -r $IMAGES ]] || die "no images.json at $IMAGES"
 [[ $(id -u) == 0 ]] || die "must run as root"
 [[ -x $VL ]] || die "no verdict-load at $VL"
 [[ $MAX_INSNS =~ ^[1-9][0-9]*$ ]] || die "KERNEL_LOAD_MAX_INSNS must be a positive integer, not '$MAX_INSNS'"
@@ -48,11 +50,11 @@ fail=0 max=0 maxprog='' maxobj='' rows=''
 for p in $PRODUCT_LOAD_ALL_PROFILES; do
 	o=$(product_object "$p")
 	f=$OBJS/$ARCH/$o
-	pin=$(awk -F'\t' -v p="g19pkg$p" -v a="$ARCH" '!/^#/ && $1 == p && $2 == a { print $3 }' "$PINS")
+	pin=$(images_object_sha256 "$IMAGES" "g19pkg$p" "$ARCH")
 	sum=$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)
 	if [[ -z $pin || $sum != "$pin" ]]; then
-		echo "FAIL $o: sha256 '${sum:-missing}' is not the pin '${pin:-none}'; not loaded"
-		rows+="| $o | not loaded: object does not match its pin | |"$'\n'
+		echo "FAIL $o: sha256 '${sum:-missing}' is not the recorded '${pin:-none}' of $IMAGES; not loaded"
+		rows+="| $o | not loaded: object is not the one the images carry | |"$'\n'
 		fail=1
 		continue
 	fi

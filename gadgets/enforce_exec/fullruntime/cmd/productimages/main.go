@@ -7,13 +7,13 @@
 // object per profile and architecture for every kernel), into an OCI image
 // layout: one kernel-neutral image per profile
 // (fullruntime.BuildSharedProductImage), an index over one manifest per
-// architecture, tagged with its local reference enforce-exec-shared:<profile>,
-// and fails unless every manifest and index digest equals
-// fullruntime.SharedProductImagePins. It prints one OK or FAIL line per
-// image with the built digests (a FAIL line also the pinned ones), so a pin
-// rotation reads the new digests from its output. With -json it writes one
-// entry per built image: {profile, image, platforms: [{arch, objectSha256,
-// manifestDigest}], indexDigest}.
+// architecture, tagged with its local reference enforce-exec-shared:<profile>.
+// It builds every image twice (the second time into a scratch store) and
+// fails unless both builds have the same digests. It prints one OK line per
+// image with its digests. With -json it writes one entry per built image:
+// {profile, image, platforms: [{arch, objectSha256, manifestDigest}],
+// indexDigest}. No digest is compared with a recorded one: the consumer
+// records the digests of the image it ships.
 //
 // Usage: productimages [-json FILE] -objects DIR -layout DIR
 package main
@@ -21,13 +21,14 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
+	"oras.land/oras-go/v2/content/memory"
 	"oras.land/oras-go/v2/content/oci"
 
 	"github.com/inspektor-gadget/inspektor-gadget/gadgets/enforce_exec/fullruntime"
@@ -75,49 +76,44 @@ func run(ctx context.Context, objects, layout, out string) error {
 	if err != nil {
 		return err
 	}
-	pins := fullruntime.SharedProductImagePins()
-	if len(pins) == 0 {
-		return fmt.Errorf("no product image pins")
+	images := fullruntime.SharedProductImages()
+	if len(images) == 0 {
+		return fmt.Errorf("no product images")
 	}
 	var built []entry
-	fail := false
-	for _, pin := range pins {
+	for _, image := range images {
 		elfs := map[string][]byte{}
-		for _, p := range pin.Platforms {
-			path := filepath.Join(objects, p.Arch, pin.Profile+".bpf.o")
-			elf, err := os.ReadFile(path)
+		for _, arch := range []string{"amd64", "arm64"} {
+			elf, err := os.ReadFile(filepath.Join(objects, arch, image.Profile+".bpf.o"))
 			if err != nil {
 				return err
 			}
-			elfs[p.Arch] = elf
+			elfs[arch] = elf
 		}
-		got, err := fullruntime.BuildSharedProductImage(ctx, store, elfs, pin.Profile)
-		switch {
-		case errors.Is(err, fullruntime.ErrSharedProductImageMismatch):
-			fmt.Printf("FAIL %s manifests %s index %s, pinned %s %s\n", got.Image, manifests(got.Platforms), got.IndexDigest, manifests(pin.Platforms), pin.IndexDigest)
-			fail = true
-		case err != nil:
-			return fmt.Errorf("%s: %w", pin.Profile, err)
-		default:
-			fmt.Printf("OK   %s manifests %s index %s\n", got.Image, manifests(got.Platforms), got.IndexDigest)
+		got, err := fullruntime.BuildSharedProductImage(ctx, store, elfs, image.Profile)
+		if err != nil {
+			return fmt.Errorf("%s: %w", image.Profile, err)
 		}
+		again, err := fullruntime.BuildSharedProductImage(ctx, memory.New(), elfs, image.Profile)
+		if err != nil {
+			return fmt.Errorf("%s rebuild: %w", image.Profile, err)
+		}
+		if !reflect.DeepEqual(got, again) {
+			return fmt.Errorf("%s: rebuild differs: manifests %s index %s, then %s %s", got.Image, manifests(got.Platforms), got.IndexDigest, manifests(again.Platforms), again.IndexDigest)
+		}
+		fmt.Printf("OK   %s manifests %s index %s\n", got.Image, manifests(got.Platforms), got.IndexDigest)
 		e := entry{Profile: got.Profile, Image: got.Image, IndexDigest: got.IndexDigest}
 		for _, p := range got.Platforms {
 			e.Platforms = append(e.Platforms, platform{p.Arch, p.ObjectSHA256, p.ManifestDigest})
 		}
 		built = append(built, e)
 	}
-	if out != "" {
-		data, err := json.MarshalIndent(built, "", "  ")
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(out, append(data, '\n'), 0o644); err != nil {
-			return err
-		}
+	if out == "" {
+		return nil
 	}
-	if fail {
-		return fmt.Errorf("built image digests differ from fullruntime.SharedProductImagePins")
+	data, err := json.MarshalIndent(built, "", "  ")
+	if err != nil {
+		return err
 	}
-	return nil
+	return os.WriteFile(out, append(data, '\n'), 0o644)
 }
