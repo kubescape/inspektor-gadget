@@ -370,6 +370,12 @@ Build it in the pinned Debian trixie container: the CI job
 `test-enforce-exec-product-objects` does, for both architectures, and
 `make enforce-exec-product-objects` runs the same image and scripts with
 docker (objects in `enforce-exec-product-objects/amd64` and `/arm64`).
+Clang runs under `setarch -R` (no address space randomization): the BPF
+backend orders the BTF FWD types by the addresses of their debug metadata,
+so with randomization the bytes can differ from one build to the next. The
+container therefore needs `--security-opt seccomp=unconfined` (the CI job
+and the make target pass it); without it the script fails, and it never
+builds with randomization on.
 A change that adds, removes or renames a map or a program regenerates
 `shared_product_manifest.go` by hand (`internal/genproductmanifest`, which
 requires the same map and program name sets on both architectures).

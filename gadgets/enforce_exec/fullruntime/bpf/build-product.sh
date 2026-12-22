@@ -174,12 +174,21 @@ if [[ ! -e $CANON_BTF/$kernel/vmlinux.h ]]; then
 fi
 got=$(sha256sum "$CANON_BTF/$kernel/vmlinux.h" | cut -d' ' -f1)
 [[ $got == "$HEADER_SHA256" ]] || { echo "$CANON_BTF/$kernel/vmlinux.h sha256 $got, want $HEADER_SHA256" >&2; exit 1; }
+# Clang runs with address space randomization off (setarch -R): the BPF
+# backend emits the BTF FWD types in the order of their metadata addresses
+# (BTFDebug FixupDerivedTypes is keyed by pointer), so with randomization the
+# FWD order, and the object bytes, can change from one build to the next.
+# No fallback: without setarch -R the bytes are random again.
+if ! setarch -R true 2>/dev/null; then
+	echo "setarch -R fails (personality(ADDR_NO_RANDOMIZE) refused); run the container with --security-opt seccomp=unconfined" >&2
+	exit 1
+fi
 for profile in "${PROFILES[@]}"; do
 	read -r name task work <<<"$profile"
 	obj=$out/$name.bpf.o
 	build() {
 		# shellcheck disable=SC2046 # q prints separate flags
-		"$clang" -target bpf -O2 -g -D"__TARGET_ARCH_$TARGET_ARCH" \
+		setarch -R "$clang" -target bpf -O2 -g -D"__TARGET_ARCH_$TARGET_ARCH" \
 			"${BASE[@]}" "${PKG[@]}" $(q "$task" "$work") \
 			-Wno-missing-declarations -I "$CANON_BTF/$kernel" -I "$CANON_REPO/include" -I "$CANON_REPO/gadgets/enforce_exec/full" \
 			-I "$CANON_REPO/gadgets/enforce_exec/fullpolicy/bpf" \
@@ -207,11 +216,13 @@ for profile in "${PROFILES[@]}"; do
 	rebuild=$(mktemp -d)
 	build "$rebuild/$name.bpf.o"
 	again=$(sha256sum "$rebuild/$name.bpf.o" | cut -d' ' -f1)
-	rm -rf -- "$rebuild"
 	if [[ $sum == "$again" ]]; then
+		rm -rf -- "$rebuild"
 		echo "OK   $name $arch $sum"
 	else
-		echo "FAIL $name $arch $sum, rebuilt $again"
+		# Kept next to the first object for a section diff.
+		mv -- "$rebuild/$name.bpf.o" "$out/$name.rebuilt.bpf.o" && rm -rf -- "$rebuild"
+		echo "FAIL $name $arch $sum, rebuilt $again (kept as $out/$name.rebuilt.bpf.o)"
 		fail=1
 	fi
 done
