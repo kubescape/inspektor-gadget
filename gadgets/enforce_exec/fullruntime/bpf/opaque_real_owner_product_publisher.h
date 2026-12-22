@@ -1431,9 +1431,14 @@ int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 		/* A task already exiting is a mismatch (refused) and is also
 		 * counted apart, as finish does: the agent reports a refusal
 		 * whose every mismatch is an exiting task (bad == exiting) as
-		 * AdoptionThreadExited, any other as AdoptionIdentity. */
-		if (!BPF_CORE_READ_INTO(&flags, task, flags) &&
-		    (flags & OPAQUE_REAL_PF_EXITING)) {
+		 * AdoptionThreadExited, any other as AdoptionIdentity. A
+		 * failed flags read is a bad task with nothing proven, never
+		 * retried by the identity check. */
+		int unreadable = BPF_CORE_READ_INTO(&flags, task, flags);
+		if (unreadable) {
+			unread = 1;
+			__sync_fetch_and_add(&state->bad, 1);
+		} else if (flags & OPAQUE_REAL_PF_EXITING) {
 			/* Only a thread of the init's own process counts as
 			 * exiting; a foreign exiting task is a plain mismatch
 			 * (reported as Identity, review L1). */

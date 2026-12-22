@@ -141,6 +141,10 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		// A walk that did not start, or a cgroup gone, checked no task:
 		// one bad task, so the agent never reports an own reason.
 		{"unstarted walk is bad", product, "if (!started)\n state->bad = 1;\n if (!started || state->bad || !state->iterated ||"},
+		// A failed first flags read is unread and bad, with no identity
+		// retry: a retry that read an exiting task would return 1 and
+		// leave the refusal own.
+		{"verify first flags read failure", product, "int unreadable = BPF_CORE_READ_INTO(&flags, task, flags);\n if (unreadable) {\n unread = 1;\n __sync_fetch_and_add(&state->bad, 1);\n } else if (flags & OPAQUE_REAL_PF_EXITING) {"},
 		{"verify own only when read", product, "if (started && state->iterated && !unread)\n real_owner_adopt_mark_own(slot, r->cgroup);"},
 		{"verify failed read", product, "int id = real_owner_adopt_identity(task, state, &leader);\n if (id == 2)\n unread = 1;\n if (id)\n __sync_fetch_and_add(&state->bad, 1);"},
 		{"identity read is not a mismatch", product, "BPF_CORE_READ_INTO(&flags, task, flags))\n return 2;\n if (flags & OPAQUE_REAL_PF_EXITING)\n return 1;"},
