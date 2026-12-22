@@ -1564,6 +1564,7 @@ jobs:
           ./gadgets/enforce_exec/runtime
           ./gadgets/enforce_exec/fullruntime
           ./gadgets/enforce_exec/test/enterprise
+          ./gadgets/enforce_exec/test/product-load
           ./gadgets/enforce_exec/test/product-load/judge
         )
         go test -race -count=1 -timeout=20m "${packages[@]}"
