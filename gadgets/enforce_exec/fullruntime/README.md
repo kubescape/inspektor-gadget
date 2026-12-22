@@ -419,8 +419,8 @@ manifest of its architecture.
 
 | Profile | Image (local reference) | Arch | Manifest digest | Index digest |
 |---|---|---|---|---|
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:e31171b14713e7efef9a19a9b24d9d2eddb91c1c6289a8973c3640b423fa383e` | `sha256:604ab30be8a316d7e2b6a73b9f34897a3f8cc94055cb66ca67f60d18d594aaa9` |
-| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:6ce8e3d8251ca5227cb8b4a121737426f3627a6caf08cc2804281007c6b0169c` | `sha256:604ab30be8a316d7e2b6a73b9f34897a3f8cc94055cb66ca67f60d18d594aaa9` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `amd64` | `sha256:adc6abb132796176ef55613a35d2e0f2a217bf66897ceef1ee84cdbe17180325` | `sha256:5e3b405c767eab4bc8890b533b4bcc5120bd8bdd712ee4fc469ea650351e959e` |
+| `g19pkg128` | `enforce-exec-shared:g19pkg128` | `arm64` | `sha256:7d64e46ec4b99e0746e22491616bf60fce1f9647d6a108b1b945e142ce45c913` | `sha256:5e3b405c767eab4bc8890b533b4bcc5120bd8bdd712ee4fc469ea650351e959e` |
 
 The reference (tag) is not part of any digest.
 
@@ -1939,12 +1939,15 @@ thresholds in `fail_closed_rate.go`):
     the cgroup's tasks (`AdoptionIdentity`: a container that outlived its
     agent and whose tasks are no longer only its init's; `AdoptionThreadExited`:
     only exiting init threads), and `opaque_real_adopt_finish`
-    (`real_owner_adopt_finish_own`, in the agent's reporting order) for a
-    proven root (`AdoptionRootNotNamespaceRoot`, code 1), else a proven user
-    namespace (`AdoptionUserNamespaceNotHost`, code 1), else a fork or exec
-    refused while adopting (`AdoptionCloneRefused`), else only exiting init
-    threads or an adopted task gone in a walk that started
-    (`AdoptionThreadExited`). `ErrSharedAdoptionRefused.Own` and
+    (`real_owner_adopt_finish_own`, `se_route_adoption_finish_own`, in the
+    agent's reporting order) for a proven root
+    (`AdoptionRootNotNamespaceRoot`, code 1), else a proven user namespace
+    (`AdoptionUserNamespaceNotHost`, code 1), else, in a walk that started
+    and refused only exiting tasks, a fork or exec refused while adopting
+    (`AdoptionCloneRefused`), else only exiting init threads or an adopted
+    task gone (`AdoptionThreadExited`). A finish walk that did not start, or
+    whose cgroup is gone, checked no task and counts one bad task, so it is
+    never the container's own reason. `ErrSharedAdoptionRefused.Own` and
     `SharedAdoptionStatus.Own` report the marker. The verdict is the ADMISSION
     fault's: Strict denies, Audit allows. It is not an engine fault, so it is
     no attempt and in no rate: one container's own adoption refusal neither
@@ -1973,9 +1976,16 @@ thresholds in `fail_closed_rate.go`):
     any good read saw the verdict, can never be known: the witness then
     stays Unknown until the agent restarts. A poll's read of a slot released
     (and refused again) during that read is dropped, never added to the new
-    adoption's count. The count reaches the witness at its first poll after the
-    verdict (at most `SharedFailClosedPollInterval`, 5 s, later), well within
-    the 60 s Degraded window and the 5 min NotReady window. Not counted: the
+    adoption's count. The count reaches the witness at its first poll after
+    the agent reads the verdict, which it does after the quarantine (at most
+    `sharedQuarantineAttempts`, 3, quarantine commands run back to back on
+    the admin thread, with no sleep between them): at most one
+    `SharedNodeConfig.FailClosedPollInterval` later (default
+    `SharedFailClosedPollInterval`, 5 s; configurable from
+    `SharedFailClosedPollMin`, 100 ms, to `SharedFailClosedPollMax`, 30 s,
+    half the 60 s Degraded window), so within the Degraded and the 5 min
+    NotReady windows. A poll during the quarantine does not count it yet;
+    the next poll does. Not counted: the
     last claims of a route that never got a verdict, between the release's
     read and its withdrawal; and nothing survives an agent restart, which
     starts a new witness.

@@ -1763,12 +1763,14 @@ static __always_inline int real_owner_task_host_userns(struct task_struct *task)
 }
 
 /* A refused finish run, classified as the agent reports it
- * (productRoutePublisher.adopt), in the same order: a root refusal
+ * (productRoutePublisher.adopt), in the same order
+ * (se_route_adoption_finish_own): a root refusal
  * (AdoptionRootNotNamespaceRoot) or else a user namespace refusal
  * (AdoptionUserNamespaceNotHost) is the container's own only when proven
- * (1), not unprovable (2); else a fork or exec refused while adopting
- * (AdoptionCloneRefused); else only exiting init threads, or an adopted task
- * gone, in a walk that started (AdoptionThreadExited). Those mark the route
+ * (1), not unprovable (2); else, in a walk that started and refused only
+ * exiting tasks, a fork or exec refused while adopting
+ * (AdoptionCloneRefused), or else only exiting init threads or an adopted
+ * task gone (AdoptionThreadExited). Those mark the route
  * SE_ROUTE_ADOPTION_OWN; any other refusal keeps SE_ROUTE_ADOPTING until
  * the agent's quarantine gives it its verdict (SE_ROUTE_ADOPTION_NODE), an
  * engine fault in the node rate. */
@@ -1783,16 +1785,9 @@ real_owner_adopt_finish_own(__u32 slot, __u64 cgroup,
 	__u32 bad = state->bad, exiting = state->exiting;
 	__u32 iterated = state->iterated, adopted = state->adopted;
 	bpf_spin_lock(&route->lock);
-	int own;
-	if (unrooted)
-		own = unrooted == 1;
-	else if (userns)
-		own = userns == 1;
-	else if (route->adopting_faults)
-		own = 1;
-	else
-		own = started && bad == exiting &&
-		      (exiting || iterated < adopted);
+	int own = se_route_adoption_finish_own(unrooted, userns,
+					       route->adopting_faults, started,
+					       bad, exiting, iterated, adopted);
 	if (own && route->phase == SE_ROUTE_ACTIVE &&
 	    route->adopting == SE_ROUTE_ADOPTING &&
 	    route->cgroup_identity == cgroup && route->payload_slot == slot)
@@ -1828,6 +1823,9 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 	state->userns = 0;
 	struct cgroup *group = bpf_cgroup_from_id(cgroup);
 	if (!group) {
+		/* No task checked: one bad task, so the agent, like the
+		 * kernel, never reports the container's own reason. */
+		state->bad = 1;
 		real_owner_adopt_fail(state);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}
@@ -1861,6 +1859,10 @@ int opaque_real_adopt_finish(struct opaque_real_adopt_request *r)
 	bpf_rcu_read_unlock();
 	bpf_iter_css_task_destroy(&it);
 	bpf_cgroup_release(group);
+	/* A walk that did not start checked no task: one bad task, so the
+	 * agent, like the kernel, never reports the container's own reason. */
+	if (!started)
+		state->bad = 1;
 	if (!started || state->bad || !state->iterated ||
 	    state->iterated != state->adopted || !state->scope) {
 		real_owner_adopt_fail(state);

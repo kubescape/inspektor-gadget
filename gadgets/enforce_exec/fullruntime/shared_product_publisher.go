@@ -148,7 +148,8 @@ type sharedFinishDetail struct {
 	Iterated, Adopted, AdoptingFaults uint64
 	Exiting                           bool
 	// Bad counts the iterated tasks finish refused (exiting, not adopted,
-	// or another TASK); ExitingCount those of them already exiting.
+	// or another TASK), or is 1 for a walk that did not start or a cgroup
+	// gone (no task checked); ExitingCount those of them already exiting.
 	Bad, ExitingCount uint64
 	// Unrooted: finish refused the init's root (1 not its mount
 	// namespace's root, 2 unprovable); 0 otherwise.
@@ -415,7 +416,10 @@ func (p *productRoutePublisher) adopt(ctx context.Context, slot uint32, cgroup u
 			return AdoptionRootRefused, fmt.Errorf("init %d fs root is not its mount namespace root (code %d)", init.TGID, detail.Unrooted)
 		case detail.UserNS != 0:
 			return AdoptionUserNamespaceNotHost, fmt.Errorf("init %d is not in the initial user namespace (code %d)", init.TGID, detail.UserNS)
-		case detail.AdoptingFaults > 0:
+		// As the kernel (se_route_adoption_finish_own): the container's own
+		// only in a walk that started (one that did not counts one bad
+		// task) and refused only exiting tasks.
+		case detail.AdoptingFaults > 0 && detail.Bad == detail.ExitingCount:
 			return AdoptionCloneRefused, fmt.Errorf("%d fork/exec attempts refused while adopting", detail.AdoptingFaults)
 		// A thread that exited mid-adoption: every refused task is an
 		// exiting one, and something exited (an exiting task, or an adopted

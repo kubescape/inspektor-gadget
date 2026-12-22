@@ -487,6 +487,12 @@ func TestProductPublisherRefusalReasons(t *testing.T) {
 		{"task refused", &sharedFakeCommander{taskCodes: map[uint32]uint32{9: sharedProductRefused}}, AdoptionRefusedTask},
 		{"authentication", &sharedFakeCommander{taskCodes: map[uint32]uint32{7: sharedProductAuthFailed}}, AdoptionRefusedAuth},
 		{"clone refused", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 2, Adopted: 2, AdoptingFaults: 1}}, AdoptionCloneRefused},
+		// A claim refused while adopting is not the container's own reason
+		// when the walk refused another task, or did not start (one bad
+		// task, none iterated), or the cgroup was gone.
+		{"clone refused and a task appeared", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 3, Adopted: 2, AdoptingFaults: 1, Bad: 1}}, AdoptionRefusedFinish},
+		{"clone refused, walk not started", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Adopted: 2, AdoptingFaults: 1, Bad: 1}}, AdoptionRefusedFinish},
+		{"clone refused and an exiting thread", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 2, Adopted: 2, AdoptingFaults: 1, Exiting: true, Bad: 1, ExitingCount: 1}}, AdoptionCloneRefused},
 		{"thread exited", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 1, Adopted: 2}}, AdoptionThreadExited},
 		{"exiting", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 2, Adopted: 2, Exiting: true, Bad: 1, ExitingCount: 1}}, AdoptionThreadExited},
 		{"task appeared", &sharedFakeCommander{finishCode: sharedProductRefused, finishDetail: sharedFinishDetail{Iterated: 3, Adopted: 2, Bad: 1}}, AdoptionRefusedFinish},

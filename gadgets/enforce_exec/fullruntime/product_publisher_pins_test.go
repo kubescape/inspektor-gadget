@@ -131,11 +131,17 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		// else a proven user namespace, else a refused fork or exec, else
 		// exiting threads only; unprovable (2) and others stay engine
 		// faults.
-		{"own finish refusal order", product, "bpf_spin_lock(&route->lock);\n int own;\n" +
-			"if (unrooted)\n own = unrooted == 1;\n else if (userns)\n own = userns == 1;\n" +
-			"else if (route->adopting_faults)\n own = 1;\n else\n own = started && bad == exiting &&\n (exiting || iterated < adopted);\n" +
+		{"own finish refusal order", route, "if (unrooted)\n return unrooted == 1;\n if (userns)\n return userns == 1;\n" +
+			"int walked = started && bad == exiting;\n if (adopting_faults)\n return walked;\n" +
+			"return walked && (exiting || iterated < adopted);"},
+		{"own finish refusal", product, "bpf_spin_lock(&route->lock);\n int own = se_route_adoption_finish_own(unrooted, userns,\n" +
+			"route->adopting_faults, started,\n bad, exiting, iterated, adopted);\n" +
 			"if (own && route->phase == SE_ROUTE_ACTIVE &&\n route->adopting == SE_ROUTE_ADOPTING &&\n" +
 			"route->cgroup_identity == cgroup && route->payload_slot == slot)\n route->adopting = SE_ROUTE_ADOPTION_OWN;"},
+		// A walk that did not start, or a cgroup gone, checked no task:
+		// one bad task, so the agent never reports an own reason.
+		{"unstarted walk is bad", product, "if (!started)\n state->bad = 1;\n if (!started || state->bad || !state->iterated ||"},
+		{"gone cgroup is bad", product, "if (!group) {\n /* No task checked: one bad task, so the agent, like the\n * kernel, never reports the container's own reason. */\n state->bad = 1;\n real_owner_adopt_fail(state);"},
 		{"walk refusal classified", product, "state->iterated != state->adopted || !state->scope) {\n real_owner_adopt_fail(state);\n" +
 			"real_owner_adopt_finish_own(slot, cgroup, state, started);\n return OPAQUE_REAL_CMD_REFUSED;"},
 		{"last refusal classified", product, "if (!cleared)\n real_owner_adopt_finish_own(slot, cgroup, state, started);\n" +

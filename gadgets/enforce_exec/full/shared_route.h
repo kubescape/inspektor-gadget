@@ -87,6 +87,28 @@ se_route_adoption_cause(__u32 adopting)
 	       adopting == SE_ROUTE_ADOPTING	 ? 2 :
 						   0;
 }
+/* The verdict of a refused finish run (real_owner_adopt_finish_own), in the
+ * agent's reporting order (productRoutePublisher.adopt): a root refusal,
+ * else a user namespace refusal, is the container's own only when proven
+ * (1); else a fork or exec refused while adopting, or else only exiting
+ * init threads or an adopted task gone, is the container's own only in a
+ * walk that started and refused no task but exiting ones. Any other
+ * refusal (a walk that did not start, a task that appeared unadopted) is a
+ * node verdict. */
+static __attribute__((always_inline)) inline int
+se_route_adoption_finish_own(__u32 unrooted, __u32 userns,
+			     __u32 adopting_faults, int started, __u32 bad,
+			     __u32 exiting, __u32 iterated, __u32 adopted)
+{
+	if (unrooted)
+		return unrooted == 1;
+	if (userns)
+		return userns == 1;
+	int walked = started && bad == exiting;
+	if (adopting_faults)
+		return walked;
+	return walked && (exiting || iterated < adopted);
+}
 #endif
 /* This is a publication barrier, not evaluation, role or cleanup authority.
  * The adapter selects owner from protected, source-owned physical-exec state;

@@ -550,6 +550,33 @@ static void adoption_identity(void)
 	quiescent();
 }
 
+/* A refused finish run's verdict (se_route_adoption_finish_own): a claim
+ * refused while adopting is the container's own only in a walk that
+ * started and refused only exiting tasks; a walk that did not start (one
+ * bad task, none iterated) or refused another task stays a node verdict. */
+static void adoption_finish_verdict(void)
+{
+	/* unrooted, userns, faults, started, bad, exiting, iterated, adopted */
+	assert(se_route_adoption_finish_own(0, 0, 1, 1, 0, 0, 2, 2));
+	assert(se_route_adoption_finish_own(0, 0, 1, 1, 1, 1, 2, 2));
+	assert(!se_route_adoption_finish_own(0, 0, 1, 0, 1, 0, 0, 2));
+	assert(!se_route_adoption_finish_own(0, 0, 1, 0, 0, 0, 0, 2));
+	assert(!se_route_adoption_finish_own(0, 0, 1, 1, 1, 0, 3, 2));
+	assert(!se_route_adoption_finish_own(0, 0, (__u32)~0U, 0, 1, 0, 0, 2));
+	/* No refused claim: only exiting threads or an adopted task gone. */
+	assert(se_route_adoption_finish_own(0, 0, 0, 1, 1, 1, 2, 2));
+	assert(se_route_adoption_finish_own(0, 0, 0, 1, 0, 0, 1, 2));
+	assert(!se_route_adoption_finish_own(0, 0, 0, 0, 1, 0, 0, 2));
+	assert(!se_route_adoption_finish_own(0, 0, 0, 1, 0, 0, 2, 2));
+	assert(!se_route_adoption_finish_own(0, 0, 0, 1, 1, 0, 3, 2));
+	/* Root, then user namespace: own only when proven (1), ahead of the
+	 * walk. */
+	assert(se_route_adoption_finish_own(1, 0, 1, 0, 1, 0, 0, 2));
+	assert(!se_route_adoption_finish_own(2, 0, 1, 1, 0, 0, 2, 2));
+	assert(se_route_adoption_finish_own(0, 1, 0, 1, 1, 0, 3, 2));
+	assert(!se_route_adoption_finish_own(0, 2, 1, 1, 0, 0, 2, 2));
+}
+
 /* K3: Audit -> Strict refuses when the taint sequence moved since the
  * census (token), and commits with the current token. Nothing changes on
  * a refusal. */
@@ -650,6 +677,7 @@ int main(int argc, char **argv)
 		  class_change_drain_backstops },
 		{ "class-change-verdict", class_change_verdict },
 		{ "adoption-identity", adoption_identity },
+		{ "adoption-finish-verdict", adoption_finish_verdict },
 		{ "k3-sequence-moved", k3_sequence_moved },
 		{ "k3-sticky", k3_sticky },
 		{ "k3-strict-to-audit-and-stale",
