@@ -351,7 +351,10 @@ amd64 and arm64 (stage 1: one CO-RE object per architecture for every
 kernel; `ENFORCE_EXEC_PRODUCT_ARCH=<arch>
 gadgets/enforce_exec/fullruntime/bpf/build-product.sh --check`) at the
 neutral paths `/src/inspektor-gadget` and `/src/btf`, twice, and fails
-unless both builds are byte-identical. It then packages the two objects into
+unless both builds are byte-identical (clang runs under `setarch -R`, so
+the job container has `--security-opt seccomp=unconfined`; on a mismatch
+the second object is kept as `objects/<arch>/g19pkg128.rebuilt.bpf.o` in the
+artifact). It then packages the two objects into
 the product gadget image, an index over the `linux/amd64` and `linux/arm64`
 manifests (`go run ./gadgets/enforce_exec/fullruntime/cmd/productimages`,
 which also builds twice and requires the same digests), and writes the
