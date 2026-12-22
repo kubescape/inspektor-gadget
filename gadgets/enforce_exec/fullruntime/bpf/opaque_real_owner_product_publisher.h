@@ -1336,7 +1336,8 @@ static __attribute__((noinline)) int real_owner_adopt_live(__u32 slot,
 
 /* Pass-1/2 predicate on one task whose reference the caller holds (or
  * under bpf_rcu_read_lock in the iterator). 0 matches; *leader set for the
- * thread-group leader. */
+ * thread-group leader. 1 is a proven mismatch (or an exiting task), 2 a
+ * failed read (or no task): nothing proven. */
 static __always_inline int
 real_owner_adopt_identity(struct task_struct *task,
 			  const struct opaque_real_adopt_state *state,
@@ -1351,17 +1352,20 @@ real_owner_adopt_identity(struct task_struct *task,
 	__u64 cgroup = 0, start = 0;
 	if (!task || BPF_CORE_READ_INTO(&tgid, task, tgid) ||
 	    BPF_CORE_READ_INTO(&pid, task, pid) ||
-	    BPF_CORE_READ_INTO(&flags, task, flags) ||
-	    (flags & OPAQUE_REAL_PF_EXITING) ||
-	    BPF_CORE_READ_INTO(&cgroup, task, cgroups, dfl_cgrp, kn, id) ||
-	    BPF_CORE_READ_INTO(&inum, task, nsproxy, mnt_ns, ns.inum))
+	    BPF_CORE_READ_INTO(&flags, task, flags))
+		return 2;
+	if (flags & OPAQUE_REAL_PF_EXITING)
 		return 1;
+	if (BPF_CORE_READ_INTO(&cgroup, task, cgroups, dfl_cgrp, kn, id) ||
+	    BPF_CORE_READ_INTO(&inum, task, nsproxy, mnt_ns, ns.inum))
+		return 2;
 	if (tgid != state->init_tgid || cgroup != state->cgroup || !inum ||
 	    (__u64)inum != state->init_mntns)
 		return 1;
 	if (pid == tgid) {
-		if (BPF_CORE_READ_INTO(&start, task, start_boottime) ||
-		    start / OPAQUE_REAL_TICK_NS != state->init_start_ticks)
+		if (BPF_CORE_READ_INTO(&start, task, start_boottime))
+			return 2;
+		if (start / OPAQUE_REAL_TICK_NS != state->init_start_ticks)
 			return 1;
 		*leader = 1;
 	}
@@ -1417,6 +1421,9 @@ int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 	struct bpf_iter_css_task it;
 	struct task_struct *task;
 	int started = bpf_iter_css_task_new(&it, &group->self, 0) == 0;
+	/* A failed read proves no mismatch: the refusal is then never the
+	 * container's own. */
+	int unread = 0;
 	bpf_rcu_read_lock();
 	while (started && (task = bpf_iter_css_task_next(&it))) {
 		__u32 leader = 0, flags = 0;
@@ -1431,12 +1438,17 @@ int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 			 * exiting; a foreign exiting task is a plain mismatch
 			 * (reported as Identity, review L1). */
 			__u32 tgid = 0;
-			if (!BPF_CORE_READ_INTO(&tgid, task, tgid) &&
-			    tgid == state->init_tgid)
+			if (BPF_CORE_READ_INTO(&tgid, task, tgid))
+				unread = 1;
+			else if (tgid == state->init_tgid)
 				__sync_fetch_and_add(&state->exiting, 1);
 			__sync_fetch_and_add(&state->bad, 1);
-		} else if (real_owner_adopt_identity(task, state, &leader)) {
-			__sync_fetch_and_add(&state->bad, 1);
+		} else {
+			int id = real_owner_adopt_identity(task, state, &leader);
+			if (id == 2)
+				unread = 1;
+			if (id)
+				__sync_fetch_and_add(&state->bad, 1);
 		}
 		if (leader)
 			__sync_fetch_and_add(&state->leaders, 1);
@@ -1449,8 +1461,8 @@ int opaque_real_adopt_verify(struct opaque_real_adopt_request *r)
 		real_owner_adopt_fail(state);
 		/* The container's own condition (AdoptionIdentity, or
 		 * AdoptionThreadExited: only exiting init threads within the
-		 * TASK quota), not the iterator's own failure. */
-		if (started && state->iterated)
+		 * TASK quota), not the iterator's own failure nor a failed read. */
+		if (started && state->iterated && !unread)
 			real_owner_adopt_mark_own(slot, r->cgroup);
 		return OPAQUE_REAL_CMD_REFUSED;
 	}

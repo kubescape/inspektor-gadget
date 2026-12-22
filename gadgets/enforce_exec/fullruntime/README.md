@@ -1922,7 +1922,9 @@ thresholds in `fail_closed_rate.go`):
     `SE_ROUTE_ADOPTION_OWN`: `opaque_real_adopt_verify` for a walk that saw
     the cgroup's tasks (`AdoptionIdentity`: a container that outlived its
     agent and whose tasks are no longer only its init's; `AdoptionThreadExited`:
-    only exiting init threads), and `opaque_real_adopt_finish`
+    only exiting init threads), only when every field it read of those
+    tasks was read (a failed read proves no mismatch, so that refusal keeps
+    no own marker and counts in the node rate), and `opaque_real_adopt_finish`
     (`real_owner_adopt_finish_own`, `se_route_adoption_finish_own`, in the
     agent's reporting order) for a proven root
     (`AdoptionRootNotNamespaceRoot`, code 1), else a proven user namespace

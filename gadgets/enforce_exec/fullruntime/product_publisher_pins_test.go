@@ -123,8 +123,8 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		// AdoptionThreadExited, as productCommander.verify tells them
 		// apart), only on the route it verified.
 		{"own pass 1 refusal marks the route", product, "real_owner_adopt_fail(state);\n" +
-			"/* The container's own condition (AdoptionIdentity, or\n * AdoptionThreadExited: only exiting init threads within the\n * TASK quota), not the iterator's own failure. */\n" +
-			"if (started && state->iterated)\n" +
+			"/* The container's own condition (AdoptionIdentity, or\n * AdoptionThreadExited: only exiting init threads within the\n * TASK quota), not the iterator's own failure nor a failed read. */\n" +
+			"if (started && state->iterated && !unread)\n" +
 			"real_owner_adopt_mark_own(slot, r->cgroup);\n return OPAQUE_REAL_CMD_REFUSED;"},
 		// finish marks the container's own refusals in the agent's
 		// reporting order (productRoutePublisher.adopt): a proven root,
@@ -141,6 +141,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		// A walk that did not start, or a cgroup gone, checked no task:
 		// one bad task, so the agent never reports an own reason.
 		{"unstarted walk is bad", product, "if (!started)\n state->bad = 1;\n if (!started || state->bad || !state->iterated ||"},
+		{"verify own only when read", product, "if (started && state->iterated && !unread)\n real_owner_adopt_mark_own(slot, r->cgroup);"},
+		{"verify failed read", product, "int id = real_owner_adopt_identity(task, state, &leader);\n if (id == 2)\n unread = 1;\n if (id)\n __sync_fetch_and_add(&state->bad, 1);"},
+		{"identity read is not a mismatch", product, "BPF_CORE_READ_INTO(&flags, task, flags))\n return 2;\n if (flags & OPAQUE_REAL_PF_EXITING)\n return 1;"},
 		{"unproven root is bad", product, "else if (identity && hostns)\n state->userns = hostns > 0 ? 1 : 2;\n else\n" +
 			"/* No init identity, or its mount namespace changed:\n * nothing proven, one bad task (never the\n * container's own reason). */\n state->bad = 1;\n real_owner_adopt_fail(state);"},
 		{"gone cgroup is bad", product, "if (!group) {\n /* No task checked: one bad task, so the agent, like the\n * kernel, never reports the container's own reason. */\n state->bad = 1;\n real_owner_adopt_fail(state);"},
@@ -231,8 +234,8 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		{"cleanup uses the publication's scope", "scope = state->scope;"},
 		{"css iterator flags 0", "bpf_iter_css_task_new(&it, &group->self, 0) == 0;"},
 		{"identity in clock ticks", "#define OPAQUE_REAL_TICK_NS (1000000000ULL / 100) /* USER_HZ */"},
-		{"identity refuses exiting tasks", "(flags & OPAQUE_REAL_PF_EXITING) ||\n" +
-			"\t    BPF_CORE_READ_INTO(&cgroup, task, cgroups, dfl_cgrp, kn, id) ||"},
+		{"identity refuses exiting tasks", "if (flags & OPAQUE_REAL_PF_EXITING)\n\t\treturn 1;\n" +
+			"\tif (BPF_CORE_READ_INTO(&cgroup, task, cgroups, dfl_cgrp, kn, id) ||"},
 		{"leader start ticks", "start / OPAQUE_REAL_TICK_NS != state->init_start_ticks)"},
 		{"the adoption claim requires the marker", "if (a->phase == SE_ROUTE_ACTIVE && a->adopting == 1 &&"},
 		{"qualify mirrors the birth checks", "if (!owner.lease.meta->cleanup_error && directory &&\n" +
@@ -287,10 +290,9 @@ func TestProductPublisherSourcePins(t *testing.T) {
 		// Verify: an exiting task is refused and counted apart (the agent
 		// maps bad == exiting to AdoptionThreadExited); any other mismatch
 		// is still bad and refused.
-		{"verify counts exiting tasks of the init only", "__u32 tgid = 0;\n\t\t\tif (!BPF_CORE_READ_INTO(&tgid, task, tgid) &&\n" +
-			"\t\t\t    tgid == state->init_tgid)\n\t\t\t\t__sync_fetch_and_add(&state->exiting, 1);\n" +
-			"\t\t\t__sync_fetch_and_add(&state->bad, 1);\n" +
-			"\t\t} else if (real_owner_adopt_identity(task, state, &leader)) {\n\t\t\t__sync_fetch_and_add(&state->bad, 1);\n\t\t}"},
+		{"verify counts exiting tasks of the init only", "__u32 tgid = 0;\n\t\t\tif (BPF_CORE_READ_INTO(&tgid, task, tgid))\n" +
+			"\t\t\t\tunread = 1;\n\t\t\telse if (tgid == state->init_tgid)\n\t\t\t\t__sync_fetch_and_add(&state->exiting, 1);\n" +
+			"\t\t\t__sync_fetch_and_add(&state->bad, 1);\n\t\t} else {"},
 		{"finish counts exiting tasks of the init only", "if (!unreadable && (flags & OPAQUE_REAL_PF_EXITING)) {\n" +
 			"\t\t\t/* As in verify: only the init's own exiting threads\n\t\t\t * count as exiting; any exiting task is bad. */\n" +
 			"\t\t\t__u32 tgid = 0;\n\t\t\tif (!BPF_CORE_READ_INTO(&tgid, task, tgid) &&\n" +
@@ -682,11 +684,14 @@ func TestProductPublisherSourcePins(t *testing.T) {
 	if n := strings.Count(verdict, "SE_GRAPH_MISS();"); n != 5 {
 		t.Errorf("SE_GRAPH_MISS at %d sites, want the 5 verdict-graph sites", n)
 	}
-	// The init-tgid filter on exiting tasks exists exactly twice (verify and
-	// finish), so removing either copy fails even if the other's text
-	// still matches.
-	if n := strings.Count(product, squashSpace("if (!BPF_CORE_READ_INTO(&tgid, task, tgid) &&\n\t    tgid == state->init_tgid)\n\t\t__sync_fetch_and_add(&state->exiting, 1);")); n != 2 {
-		t.Errorf("init-tgid exiting filter present %d times, want 2 (verify and finish)", n)
+	// The init-tgid filter on exiting tasks: finish's form exists exactly
+	// once, verify's (which also flags a failed tgid read) once, so removing
+	// either copy fails.
+	if n := strings.Count(product, squashSpace("if (!BPF_CORE_READ_INTO(&tgid, task, tgid) &&\n\t    tgid == state->init_tgid)\n\t\t__sync_fetch_and_add(&state->exiting, 1);")); n != 1 {
+		t.Errorf("finish init-tgid exiting filter present %d times, want 1", n)
+	}
+	if n := strings.Count(product, squashSpace("if (BPF_CORE_READ_INTO(&tgid, task, tgid))\n\tunread = 1;\n\telse if (tgid == state->init_tgid)\n\t\t__sync_fetch_and_add(&state->exiting, 1);")); n != 1 {
+		t.Errorf("verify init-tgid exiting filter present %d times, want 1", n)
 	}
 	// The protocol and test-host layouts keep the 88-byte route.
 	for _, path := range []string{"testdata/shared_control.c", "../full/test/host/pool_work_core_candidate.c"} {
