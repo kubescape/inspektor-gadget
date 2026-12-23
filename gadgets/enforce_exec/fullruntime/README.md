@@ -375,7 +375,25 @@ backend orders the BTF FWD types by the addresses of their debug metadata,
 so with randomization the bytes can differ from one build to the next. The
 container therefore needs `--security-opt seccomp=unconfined` (the CI job
 and the make target pass it); without it the script fails, and it never
-builds with randomization on.
+builds with randomization on. With randomization off the order still follows
+the heap layout, so the script also fixes what moves the heap before the
+metadata is allocated. Every compile writes to one fixed path (`/src/out`)
+and the object is then moved into place, because the length of the `-o` path
+changed the order. Clang runs under `env -i` with a fixed environment in the
+canonical repository root. And the CPU is kept out: at start LLVM allocates
+its alternate signal stack with `MINSIGSTKSZ` + 64 KiB, where `MINSIGSTKSZ`
+is `sysconf(_SC_MINSIGSTKSZ)`, the kernel's `AT_MINSIGSTKSZ`, which grows
+with the CPU's xsave state (AVX-512, AMX); the same build gave other FWD
+orders on CI runners with other CPUs. The script builds a small preload
+(`/src/preload/sigstack.so`, from source in the script, never committed as a
+binary) that pins `sysconf(_SC_MINSIGSTKSZ)` to 16384 and
+`sysconf(_SC_SIGSTKSZ)` to 65536 for clang. These are larger than the
+`AT_MINSIGSTKSZ` of any current CPU, so the signal stack is never smaller
+than the kernel needs. The script fails unless the loader binds libLLVM's
+`sysconf` to the preload. Both `/src/out` and `/src/preload` are private to
+one run: the script creates them with an exclusive `mkdir`, refuses to build
+when one exists or when OUTDIR lies inside one, and at exit removes only the
+files it wrote and then the empty directories.
 A change that adds, removes or renames a map or a program regenerates
 `shared_product_manifest.go` by hand (`internal/genproductmanifest`, which
 requires the same map and program name sets on both architectures).
