@@ -6,6 +6,7 @@ package fullruntime
 import (
 	"bytes"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,13 +86,25 @@ func TestFsmountSettleTarget(t *testing.T) {
 	}
 }
 
+// kfuncsExcept returns the product kfuncs as kernel BTF functions, without
+// the ones named.
+func kfuncsExcept(skip ...string) []btf.Type {
+	var out []btf.Type
+	for _, name := range productKfuncs {
+		if !slices.Contains(skip, name) {
+			out = append(out, &btf.Func{Name: name, Type: &btf.FuncProto{Return: (*btf.Void)(nil)}, Linkage: btf.GlobalFunc})
+		}
+	}
+	return out
+}
+
 // TestKernelTraceTargets: the gate admits exactly
-// bool proc_ns_file(const struct file *) (#83: a kernel without it is
-// refused up front, not by a failed load).
+// bool proc_ns_file(const struct file *) with every product kfunc (#83: a
+// kernel without them is refused up front, not by a failed load).
 func TestKernelTraceTargets(t *testing.T) {
 	boolean := &btf.Int{Name: "_Bool", Size: 1, Encoding: btf.Bool}
 	file := btf.FuncParam{Name: "file", Type: &btf.Pointer{Target: &btf.Const{Type: &btf.Struct{Name: "file"}}}}
-	if err := checkTraceTargets(traceTargetSpec(t, "proc_ns_file", []btf.FuncParam{file}, boolean)); err != nil {
+	if err := checkTraceTargets(traceTargetSpec(t, "proc_ns_file", []btf.FuncParam{file}, boolean, kfuncsExcept()...)); err != nil {
 		t.Fatalf("proc_ns_file(file): %v", err)
 	}
 	for name, c := range map[string]struct {
@@ -105,9 +118,21 @@ func TestKernelTraceTargets(t *testing.T) {
 		"other struct":   {"proc_ns_file", []btf.FuncParam{{Name: "inode", Type: &btf.Pointer{Target: &btf.Struct{Name: "inode"}}}}, boolean, "is not a struct file"},
 		"int":            {"proc_ns_file", []btf.FuncParam{file}, &btf.Int{Name: "int", Size: 4, Encoding: btf.Signed}, "does not return bool"},
 	} {
-		err := checkTraceTargets(traceTargetSpec(t, c.fn, c.params, c.ret))
+		err := checkTraceTargets(traceTargetSpec(t, c.fn, c.params, c.ret, kfuncsExcept()...))
 		if err == nil || !strings.Contains(err.Error(), c.reason) {
 			t.Errorf("%s: %v, want %q", name, err, c.reason)
 		}
+	}
+	// Each missing kfunc refuses, and the error names it.
+	for _, kfunc := range productKfuncs {
+		err := checkTraceTargets(traceTargetSpec(t, "proc_ns_file", []btf.FuncParam{file}, boolean, kfuncsExcept(kfunc)...))
+		if want := "kfunc " + kfunc + " missing from vmlinux BTF"; err == nil || err.Error() != want {
+			t.Errorf("without %s: %v, want %q", kfunc, err, want)
+		}
+	}
+	// A 6.11 kernel BTF: the three kfuncs of 6.12, all named.
+	err := checkTraceTargets(traceTargetSpec(t, "proc_ns_file", []btf.FuncParam{file}, boolean, kfuncsExcept("bpf_path_d_path", "bpf_get_task_exe_file", "bpf_put_file")...))
+	if want := "kfunc bpf_get_task_exe_file, bpf_path_d_path, bpf_put_file missing from vmlinux BTF"; err == nil || err.Error() != want {
+		t.Errorf("6.11: %v, want %q", err, want)
 	}
 }

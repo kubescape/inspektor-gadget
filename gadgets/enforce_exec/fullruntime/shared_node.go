@@ -184,11 +184,34 @@ type SharedBindingStatus struct {
 	// RefusedWork moved within the refusal window (sharedRefusalWindow, 60s):
 	// the container is at its TASK / WORK own-limit now. The node-agent status
 	// reports ExecTaskLimit / ExecWorkLimit while active (Strict stays Ready
-	// with that Degraded reason, Audit is Ready False with the same reason) and
-	// clears it 60s after the last refusal. Set only when RefusalsKnown; when
-	// RefusalsKnown is false the counts are unavailable, so neither active nor
-	// cleared is asserted. A report only, never a Fault.
+	// with that Degraded reason, Audit is Ready False with the same reason).
+	// For Strict it clears 60s after the last refusal. For Audit,
+	// RefusedTaskActive also stays true while OverLimitHeld: processes still
+	// run unchecked, started over the limit or by a runtime exec. Set only
+	// when RefusalsKnown; when RefusalsKnown is false the counts are
+	// unavailable, so neither active nor cleared is asserted. A report only,
+	// never a Fault.
 	RefusedTaskActive, RefusedWorkActive bool
+	// OverLimitHeld is true when a TASK refusal was observed while the route
+	// is Audit (a refusal already observed under Strict never sets it after a
+	// switch to Audit; a Strict refusal counted between two leak polls can be
+	// first observed after the switch, and then it sets it) and the class-change census has not yet read 0 processes running
+	// unchecked in its cgroup with the refusal window known to have run out. Under Audit a fork over the limit
+	// runs unchecked, with every process it starts; the census cannot tell
+	// these from a runtime exec entry (kubectl exec) and its processes, which
+	// also run unchecked, so it counts both: "N processes running unchecked
+	// (started over the limit or by a runtime exec)". OverLimitRunning is that
+	// N, valid only with OverLimitKnown; OverLimitKnown is false when the
+	// census could not be read (an error, the route's Audit history unknown,
+	// or an image without the census), and the hold then stays. The hold
+	// clears, with the refusal latch, at the first readable census of 0 on a
+	// tick whose refusal counter reads with the window run out, so a later
+	// runtime exec alone does not set it again; a counter that cannot be read
+	// keeps it. It is reported independent of RefusalsKnown. Strict bindings
+	// never hold.
+	OverLimitHeld    bool
+	OverLimitRunning uint64
+	OverLimitKnown   bool
 	// StalledActive is true when StalledTask + StalledWork moved within the
 	// same refusal window: this container was refused while the node reaper
 	// was stalled, so the stall may be the cause. It is set with
@@ -778,6 +801,8 @@ func (s *BindingSession) Inspect() SharedBindingStatus {
 					status.RefusedTaskActive, status.RefusedWorkActive = rep.refusedTaskActive, rep.refusedWorkActive
 					status.StalledActive = rep.stalledActive
 				}
+				status.OverLimitHeld = rep.overLimitHeld
+				status.OverLimitRunning, status.OverLimitKnown = rep.overLimitRunning, rep.overLimitKnown
 				status.TaskUsed, status.WorkUsed, status.Unreaped = rep.taskUsed, rep.workUsed, rep.unreapedTotal()
 				status.TaskLimit, status.WorkLimit = n.config.Profile.PerBinding.Tasks, n.config.Profile.PerBinding.Scratch
 				status.LeakState, status.SuspectedLeaks = rep.state, rep.suspected

@@ -5,6 +5,12 @@
 // candidate objects on a disposable test machine (any amd64 or arm64 kernel). It loads (never
 // attaches) the collection and reports per-program verifier statistics. It
 // never runs a program and never pins a map.
+//
+// Exit status: 0 when every program loaded, exitVerifierReject (3, with a
+// VERIFIER-REJECT line on stdout) when the kernel verifier rejected the
+// object (*ebpf.VerifierError: a program, or the object's BTF), and 1 for
+// any other failure, such as an unreadable object or a failed memlock or
+// map setup, where the kernel judged nothing.
 package main
 
 import (
@@ -172,9 +178,23 @@ func run() error {
 	return nil
 }
 
+// exitVerifierReject is the exit status of a load the kernel rejected.
+const exitVerifierReject = 3
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if verifierRejected(err) {
+			fmt.Println("VERIFIER-REJECT the kernel verifier rejected the object")
+			os.Exit(exitVerifierReject)
+		}
 		os.Exit(1)
 	}
+}
+
+// verifierRejected reports whether err is an *ebpf.VerifierError: the kernel
+// verifier rejected the object (a program, or the object's BTF).
+func verifierRejected(err error) bool {
+	var ve *ebpf.VerifierError
+	return errors.As(err, &ve)
 }

@@ -12,11 +12,10 @@ mkdir -p "$tmp/context/gadgets/enforce_exec" "$tmp/output"
 cp "$root/Dockerfiles/ig.Dockerfile.dockerignore" "$tmp/context/.dockerignore"
 printf 'FROM scratch\nCOPY . /\n' > "$tmp/context/Dockerfile"
 
-for package in policy runtime fullpolicy; do
-    cp -R "$root/gadgets/enforce_exec/$package" "$tmp/context/gadgets/enforce_exec/"
-done
+# cmd/ig imports no gadget package: nothing under gadgets/ may enter the context.
+cp -R "$root/gadgets/enforce_exec/fullpolicy" "$tmp/context/gadgets/enforce_exec/"
 
-# These inputs must not enter the context when allowing the Go packages.
+# These inputs must not enter the context.
 excluded=(
     .git/context-sentinel
     .omx/context-sentinel
@@ -24,8 +23,8 @@ excluded=(
     gadgets/trace_exec/program.bpf.c
     gadgets/enforce_exec/full/program.bpf.c
     gadgets/enforce_exec/test/abi3-gatea/context-sentinel
-    gadgets/enforce_exec/runtime/generated.o
-    gadgets/enforce_exec/runtime/credentials.env
+    gadgets/enforce_exec/fullruntime/generated.o
+    gadgets/enforce_exec/fullruntime/credentials.env
 )
 for path in "${excluded[@]}"; do
     mkdir -p "$tmp/context/$(dirname "$path")"
@@ -34,17 +33,8 @@ done
 
 docker buildx build --progress=plain --output "type=local,dest=$tmp/output" "$tmp/context"
 
-for package in policy runtime fullpolicy; do
-    for source in "$root/gadgets/enforce_exec/$package/"*.go; do
-        path="${source#"$root/"}"
-        if [[ "$source" == *_test.go ]]; then
-            test ! -e "$tmp/output/$path"
-        else
-            cmp "$source" "$tmp/output/$path"
-        fi
-    done
-done
+test ! -e "$tmp/output/gadgets"
 for path in "${excluded[@]}"; do
     test ! -e "$tmp/output/$path"
 done
-echo "ig Docker context includes enforcement Go sources and excludes unrelated inputs"
+echo "ig Docker context excludes gadget sources and unrelated inputs"

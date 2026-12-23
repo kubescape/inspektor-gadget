@@ -1559,9 +1559,7 @@ jobs:
     - name: Race tests and vet
       run: |
         packages=(
-          ./gadgets/enforce_exec/policy
           ./gadgets/enforce_exec/fullpolicy
-          ./gadgets/enforce_exec/runtime
           ./gadgets/enforce_exec/fullruntime
           ./gadgets/enforce_exec/test/enterprise
           ./gadgets/enforce_exec/test/product-load
@@ -1691,6 +1689,14 @@ jobs:
         go run ./gadgets/enforce_exec/fullruntime/cmd/productimages \
           -objects /tmp/product-images/objects -layout /tmp/product-images/layout \
           -json /tmp/product-images/product-images.json 2>&1 | tee /tmp/product-images/check.log
+    # The product kernel gate requires the kfuncs the objects call
+    # (productKfuncs in gadgets/enforce_exec/fullruntime/kernel_matrix.go):
+    # fails when the objects' BTF extern functions differ from that list.
+    - name: Check the gate's kfunc list against the objects
+      env:
+        CGO_ENABLED: "0"
+        IG_ENFORCE_EXEC_PRODUCT_OBJECTS: /tmp/product-images/objects/amd64/g19pkg128.bpf.o,/tmp/product-images/objects/arm64/g19pkg128.bpf.o
+      run: go test -tags enforce_exec_product_objects -count=1 -run '^TestProductKfuncsMatchObjects$' ./gadgets/enforce_exec/fullruntime/
     # The objects are in the artifact too: test-enforce-exec-product-load
     # loads them, after checking each against product-images.json.
     - name: Upload the product objects, image layout and digests
@@ -1712,6 +1718,11 @@ jobs:
     # reports the verified instruction count of that program. The kernels are
     # ci-kernels images pinned by digest; each has CONFIG_BPF_LSM=y and BTF
     # (a load needs both; bpf in the active LSM list is needed only to attach).
+    # On every row the product kernel gate (SharedProductKernel) runs on the
+    # same kernel and must admit it exactly when every program loads. Rows
+    # with expect: refuse are kernels the product does not support (6.1, and
+    # 6.11, the last release without its kfuncs): there the kernel must
+    # reject the object and the gate must refuse it (check trace-target).
     needs: test-enforce-exec-product-objects
     runs-on: ${{ matrix.runner }}
     # Above setup (about 5 minutes), the boot step (3) and the longest load step (20).
@@ -1727,7 +1738,24 @@ jobs:
       matrix:
         include:
           - arch: amd64
+            kernel: "6.1"
+            expect: refuse
+            runner: ubuntu-22.04
+            image: ghcr.io/inspektor-gadget/ci-kernels@sha256:652b6fb7ad29e0c8ba17f42f0ec0150601155592ef6a5bccb0307c34ff5c5313 # 6.1.188
+            load_timeout: 300
+            go_timeout: 8m
+            load_minutes: 10
+          - arch: amd64
+            kernel: "6.11"
+            expect: refuse
+            runner: ubuntu-22.04
+            image: ghcr.io/inspektor-gadget/ci-kernels@sha256:c1516c5850f76929377cbfac4134b342b7e9bcdb4b14b09dd3146ed6e2a60c78 # 6.11.1 (index; vimto takes the host's platform)
+            load_timeout: 300
+            go_timeout: 8m
+            load_minutes: 10
+          - arch: amd64
             kernel: "6.12"
+            expect: load
             runner: ubuntu-22.04
             image: ghcr.io/inspektor-gadget/ci-kernels@sha256:8f479c8e5e5e4cb5c55fc5586a54cc64fb8f0d4f914d4503cd1121f4fa28fb5e # 6.12.111
             load_timeout: 300
@@ -1735,6 +1763,7 @@ jobs:
             load_minutes: 10
           - arch: amd64
             kernel: "6.18"
+            expect: load
             runner: ubuntu-22.04
             image: ghcr.io/inspektor-gadget/ci-kernels@sha256:d9f83c0271c345821b73a092e77fd2494c6e6ba433158ba6ce401b8da13bbb69 # 6.18.54 (index; vimto takes the host's platform)
             load_timeout: 300
@@ -1744,6 +1773,7 @@ jobs:
           # host architecture, hence the arm64 runner.
           - arch: arm64
             kernel: "6.18"
+            expect: load
             runner: ubuntu-24.04-arm
             image: ghcr.io/inspektor-gadget/ci-kernels@sha256:d9f83c0271c345821b73a092e77fd2494c6e6ba433158ba6ce401b8da13bbb69 # 6.18.54
             load_timeout: 900
@@ -1808,16 +1838,23 @@ jobs:
         KERNEL_LOAD_IMAGES: ${{ github.workspace }}/product-images/product-images.json
         KERNEL_LOAD_VERDICT_LOAD: ${{ github.workspace }}/verdict-load
         KERNEL_LOAD_KERNEL: ${{ matrix.kernel }}
+        KERNEL_LOAD_EXPECT: ${{ matrix.expect }}
       # The VM sees the host root read-only; the test writes the summary to
       # its working directory, which vimto shares writable.
       run: |
         set -o pipefail
         rc=0
         ls -l /proc/$$/fd/0; nproc; ls -l /dev/kvm || true
-        sudo --preserve-env=VIMTO_DISABLE_KVM,KERNEL_LOAD_OBJECTS,KERNEL_LOAD_IMAGES,KERNEL_LOAD_VERDICT_LOAD,KERNEL_LOAD_KERNEL,KERNEL_LOAD_TIMEOUT CGO_ENABLED=0 PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M -- \
-          go test -tags product_load_vm -v -count=1 -timeout "$GO_TIMEOUT" -run '^TestKernelLoad$' ./gadgets/enforce_exec/test/product-load/ |& tee kernel-load.log & wait $! || rc=$?
+        sudo --preserve-env=VIMTO_DISABLE_KVM,KERNEL_LOAD_OBJECTS,KERNEL_LOAD_IMAGES,KERNEL_LOAD_VERDICT_LOAD,KERNEL_LOAD_KERNEL,KERNEL_LOAD_TIMEOUT,KERNEL_LOAD_EXPECT CGO_ENABLED=0 PATH="$PATH" "$(go env GOPATH)/bin/vimto" -kernel "$IMAGE" -memory 4096M -- \
+          go test -tags product_load_vm -v -count=1 -timeout "$GO_TIMEOUT" -run '^(TestKernelLoad|TestKernelLoadLoaderError)$' ./gadgets/enforce_exec/test/product-load/ |& tee kernel-load.log & wait $! || rc=$?
         cat gadgets/enforce_exec/test/product-load/kernel-load.md >>"$GITHUB_STEP_SUMMARY" || rc=1
-        grep -q '^RESULT PASS ' kernel-load.log || rc=1
+        # TestKernelLoad compares the gate with the load; the RESULT line
+        # must also be the expected one. TestKernelLoadLoaderError proves a
+        # loader failure is not taken for a kernel rejection.
+        if [[ $KERNEL_LOAD_EXPECT == load ]]; then want=PASS; else want=FAIL; fi
+        grep -q "^RESULT $want " kernel-load.log || rc=1
+        grep -q '^--- PASS: TestKernelLoad ' kernel-load.log || rc=1
+        grep -q '^--- PASS: TestKernelLoadLoaderError ' kernel-load.log || rc=1
         exit "$rc"
     # The overlay layout the product reads from this kernel's BTF, and the
     # built-in loader path (gadgets/enforce_exec/fullruntime/overlay_vm_test.go).
@@ -1825,6 +1862,8 @@ jobs:
     # (TestSharedImageOverlayAutoloadModule) cannot run here: it is a manual
     # VM test (gadgets/enforce_exec/fullruntime/README.md, "Overlay layout").
     - name: Overlay layout on ${{ matrix.arch }} ${{ matrix.kernel }}
+      # Only on supported kernels: the product does not run on the others.
+      if: matrix.expect == 'load'
       timeout-minutes: 10
       env:
         IMAGE: ${{ matrix.image }}
