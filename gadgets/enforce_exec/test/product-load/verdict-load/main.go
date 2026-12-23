@@ -7,10 +7,10 @@
 // never runs a program and never pins a map.
 //
 // Exit status: 0 when every program loaded, exitVerifierReject (3, with a
-// VERIFIER-REJECT line on stdout) when the kernel rejected a program it
-// was given (the error carries the kernel's verifier log, *ebpf.VerifierError),
-// and 1 for any other failure, such as an unreadable object or a failed
-// memlock or map setup, where the kernel judged no program.
+// VERIFIER-REJECT line on stdout) when the kernel verifier rejected the
+// object (*ebpf.VerifierError: a program, or the object's BTF), and 1 for
+// any other failure, such as an unreadable object or a failed memlock or
+// map setup, where the kernel judged nothing.
 package main
 
 import (
@@ -185,15 +185,15 @@ func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		if verifierRejected(err) {
-			fmt.Println("VERIFIER-REJECT the kernel rejected a program of the object")
+			fmt.Println("VERIFIER-REJECT the kernel verifier rejected the object")
 			os.Exit(exitVerifierReject)
 		}
 		os.Exit(1)
 	}
 }
 
-// verifierRejected reports whether err carries the kernel's verifier log: a
-// program reached the kernel and the kernel refused it.
+// verifierRejected reports whether err is an *ebpf.VerifierError: the kernel
+// verifier rejected the object (a program, or the object's BTF).
 func verifierRejected(err error) bool {
 	var ve *ebpf.VerifierError
 	return errors.As(err, &ve)

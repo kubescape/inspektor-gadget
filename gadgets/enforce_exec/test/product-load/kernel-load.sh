@@ -17,10 +17,11 @@
 #   <summary.md>    optional: a Markdown summary is appended to it
 #
 # Red (exit 1) when an object is missing or is not the one <images.json>
-# records (so the load proves the object the images carry), when the kernel rejects
-# any program ("FAIL <object>: rejected by the kernel verifier": verdict-load
+# records (so the load proves the object the images carry), when the kernel
+# verifier rejects the object, a program or its BTF ("FAIL <object>: rejected
+# by the kernel verifier": verdict-load
 # exits 3 with its VERIFIER-REJECT line), when the load fails for any other
-# reason ("FAIL <object>: load error": the kernel judged no program), when a
+# reason ("FAIL <object>: load error": the kernel judged nothing), when a
 # loaded program reports no verified instruction count,
 # when the summary cannot be written (exit 2),
 # when the largest program verifies more than KERNEL_LOAD_MAX_INSNS
