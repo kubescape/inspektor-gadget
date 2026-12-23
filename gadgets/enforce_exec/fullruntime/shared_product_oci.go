@@ -168,24 +168,29 @@ var sharedProductProfiles = []struct {
 	Task, Work uint64
 }{{"g19pkg128", 128, 32}}
 
+// sharedProductBindings is the binding count of every product object
+// (build-product.sh): at most 32 enforced containers per node.
+const sharedProductBindings = 32
+
 // sharedProductImageProfile is the SharedProfile of the product q(task,
 // work) object. Its geometry is compiled into the object and annotated on
-// the image (two bindings, the product policy objects 4/0/0/0, 8 accepted
-// UIDs, 2/1 inode facts, 128 image roots per binding, 8192 exit tombstones),
-// as the attached product tests run it. The budget fields (CompileBytes 8 MiB,
+// the image (32 bindings; per binding 2 policy objects (64/0/0/0), 4 accepted
+// UIDs, 1 inode fact, 128 image roots and 4096 exit tombstones), as the
+// attached product tests run it. The budget fields (CompileBytes 8 MiB,
 // CompileConcurrency 2, TelemetryBytes 4096, RolloutBytes 4096,
 // CandidateBytes 1 MiB, PossibleCPUs 64) are host-side runtime limits, not in
 // the object or the image digests: these values are the qualification
 // sizes. PossibleCPUs 64 is also the hard limit (Validate): a host with more
 // possible CPUs is refused (ErrSharedNativeUnavailable, fail closed).
 func sharedProductImageProfile(task, work uint64) SharedProfile {
+	const b = sharedProductBindings
 	return SharedProfile{
-		Version: SharedProfileVersion, Bindings: 2, PolicySlots: [4]uint64{4, 0, 0, 0},
-		Tasks: 2 * task, Scratch: 2 * work, InodeFacts: 2, AcceptedUIDs: 8, Images: 2 * sharedImageLayersMax,
+		Version: SharedProfileVersion, Bindings: b, PolicySlots: [4]uint64{2 * b, 0, 0, 0},
+		Tasks: b * task, Scratch: b * work, InodeFacts: b, AcceptedUIDs: 4 * b, Images: b * sharedImageLayersMax,
 		CompileBytes: 8 << 20, CompileConcurrency: 2, TelemetryBytes: 4096, RolloutBytes: 4096, CandidateBytes: 1 << 20,
 		PossibleCPUs:   64,
 		PerBinding:     SharedQuota{Tasks: task, Scratch: work, InodeFacts: 1, AcceptedUIDs: 4, Images: sharedImageLayersMax},
-		ExitTombstones: 8192,
+		ExitTombstones: 4096 * b,
 	}
 }
 

@@ -19,10 +19,16 @@ func TestSharedBindCapacityIsTyped(t *testing.T) {
 		set  func(*NodeEnforcer)
 	}{
 		{"preparations in flight", func(n *NodeEnforcer) {
-			n.preparations = map[*BindingSession]struct{}{{}: {}, {}: {}}
+			n.preparations = map[*BindingSession]struct{}{}
+			for range n.config.Profile.Bindings {
+				n.preparations[&BindingSession{}] = struct{}{}
+			}
 		}},
 		{"scopes retained", func(n *NodeEnforcer) {
-			n.scopes = map[uint64]*sharedPhysicalScope{21: {cgroup: 21}, 22: {cgroup: 22}}
+			n.scopes = map[uint64]*sharedPhysicalScope{}
+			for i := range n.config.Profile.Bindings {
+				n.scopes[21+i] = &sharedPhysicalScope{cgroup: 21 + i}
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -30,8 +36,8 @@ func TestSharedBindCapacityIsTyped(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if n.config.Profile.Bindings != 2 {
-				t.Fatalf("profile binds %d, want the product's 2", n.config.Profile.Bindings)
+			if n.config.Profile.Bindings != sharedProductBindings {
+				t.Fatalf("profile binds %d, want the product's %d", n.config.Profile.Bindings, sharedProductBindings)
 			}
 			installSharedPinTest(n)
 			tc.set(n)

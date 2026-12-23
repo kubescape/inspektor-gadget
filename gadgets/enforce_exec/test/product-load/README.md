@@ -117,6 +117,6 @@ and fetch). A missing record, or any nonzero code in it, is red.
 ## Not covered
 
 - A deny self-test at node startup: a test binding would hold one of the
-  node's two route slots.
+  node's route slots.
 - The diagnostic twins as negatives: they are not buildable from the
   repository.

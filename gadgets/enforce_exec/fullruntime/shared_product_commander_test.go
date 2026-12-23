@@ -617,7 +617,8 @@ func TestProductCommanderStageExhaustion(t *testing.T) {
 	// every stage refuses retryably, never terminally; the slot's recycle
 	// (which drops its records again) frees it and revisions resume.
 	t.Run("stale object pending drain is retryable", func(t *testing.T) {
-		f, k := newFixture(t, 2)
+		// Every binding published: one spare object, as at the floor.
+		f, k := newFixture(t, uint32(floor.Bindings))
 		k.set(func(k *sharedHonestKernel) { k.holdDrop = true })
 		revise(t, f, 0)
 		f.cmd.mu.Lock()
@@ -638,7 +639,7 @@ func TestProductCommanderStageExhaustion(t *testing.T) {
 		revise(t, f, 1)
 		f.cmd.mu.Lock()
 		defer f.cmd.mu.Unlock()
-		if len(f.cmd.used) != 1 || len(f.cmd.orphans) != 0 {
+		if len(f.cmd.used) != int(floor.Bindings)-1 || len(f.cmd.orphans) != 0 {
 			t.Fatalf("after the recycle and revision: used %v orphans %v", f.cmd.used, f.cmd.orphans)
 		}
 	})
@@ -649,7 +650,7 @@ func TestProductCommanderStageExhaustion(t *testing.T) {
 	// in-flight staged object shows a release is coming: B's refusal is
 	// retryable, and B's retry after A commits succeeds.
 	t.Run("concurrent revisions at Bindings+1 objects are retryable", func(t *testing.T) {
-		f, k := newFixture(t, 2)
+		f, k := newFixture(t, uint32(floor.Bindings))
 		// Hold A in its publish (on the admin thread): B's refused stage
 		// runs no command, so it completes meanwhile.
 		inPublish, proceed := make(chan struct{}), make(chan struct{})
@@ -1122,11 +1123,13 @@ func TestProductCommanderRevisionDrain(t *testing.T) {
 func TestProductCommanderObjectStarved(t *testing.T) {
 	policy, _ := sharedCompiledTestPolicy(t)
 	init := SharedInitIdentity{TGID: 1, StartTicks: 1, MountNS: 1}
-	f := newSharedCommanderFixtureFor(t, sharedFloorProfile())
+	floor := sharedFloorProfile()
+	f := newSharedCommanderFixtureFor(t, floor)
 	k := installSharedHonestKernel(f)
 	clock := installSharedDrainClock(f.cmd)
 	f.cmd.revisionDrainTimeout = time.Second
-	for slot := range uint32(2) {
+	// Every binding published: the one spare object is the only one left.
+	for slot := range uint32(floor.Bindings) {
 		if code, err := f.cmd.publishFirst(t.Context(), slot, uint64(100+slot), policy, init); err != nil || code != sharedProductOK {
 			t.Fatalf("slot %d: %d %v", slot, code, err)
 		}
@@ -1172,7 +1175,7 @@ func TestProductCommanderNotStarvedAtDefault(t *testing.T) {
 	}
 	k := installSharedHonestKernel(f)
 	installSharedDrainClock(f.cmd)
-	for slot := range uint32(2) {
+	for slot := range uint32(sharedProductTestProfile().Bindings) {
 		if code, err := f.cmd.publishFirst(t.Context(), slot, uint64(100+slot), policy, init); err != nil || code != sharedProductOK {
 			t.Fatalf("slot %d: %d %v", slot, code, err)
 		}

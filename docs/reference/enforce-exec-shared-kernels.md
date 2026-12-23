@@ -50,7 +50,7 @@ At start and while it runs, the node also proves:
 
 What is not proved: hook ordering and verdict semantics across the exec
 paths on a given kernel. There is no startup self-test of exec verdicts: a
-test binding would hold one of the node's two route slots. The manual product-load run
+test binding would hold one of the node's route slots. The manual product-load run
 (`gadgets/enforce_exec/test/product-load`) checks Strict and Audit verdicts on
 a chosen machine.
 
@@ -90,9 +90,9 @@ limits", "Host contract" and "Accepted residuals: root anchor and mounts"):
   example a 96- or 192-vCPU instance) the shared node is not started and the
   refusal is reported as `ErrSharedNativeUnavailable` (fail closed), so
   there is no shared enforcement on it;
-- at most 2 enforced containers per node, and a fixed TASK quota per
+- at most 32 enforced containers per node, and a fixed TASK quota per
   container (128 in the `g19pkg128` object node-agent uses). Threads count
-  against it. A third binding is refused with `ErrSharedBindingCapacity`;
+  against it. The 33rd binding is refused with `ErrSharedBindingCapacity`;
   TASK exhaustion is reported only node-wide, through the fail-closed rate
   witness;
 - bind and publish before the container's init forks or execs; a Strict

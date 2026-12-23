@@ -482,7 +482,7 @@ func TestSharedGadgetEndsBeforeStopNode(t *testing.T) {
 }
 
 // TestSharedRefusedAdoptionsFreeSlotsWhileBound (IG #44): the product
-// profile has two route slots. A Strict and an Audit adoption are refused
+// other route slots are held by bound containers. A Strict and an Audit adoption are refused
 // (an early fork: AdoptionIdentity) and both sessions stay bound, as the
 // host keeps a binding while its container lives. Once the poller withdrew
 // and recycled each refused route (Audit at once, Strict when its cgroup is
@@ -505,8 +505,8 @@ func TestSharedRefusedAdoptionsFreeSlotsWhileBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	installSharedPinTest(n)
-	if got := n.config.Profile.Bindings; got != 2 {
-		t.Fatalf("profile has %d bindings, the case needs the product's 2", got)
+	if got := n.config.Profile.Bindings; got < 2 {
+		t.Fatalf("profile has %d bindings, the case needs at least 2", got)
 	}
 	lease := func(context.Context) (BindingLease, error) { return &sharedTestLease{}, nil }
 	bind := func(cgroup uint64) *BindingSession {
@@ -537,6 +537,12 @@ func TestSharedRefusedAdoptionsFreeSlotsWhileBound(t *testing.T) {
 	strictSlot := refuse(strict, 2)
 	audit := bind(62)
 	auditSlot := refuse(audit, 1)
+	// Every other slot is held by a bound container, so the third container
+	// below binds only into a slot a refused route freed.
+	var fillers []*BindingSession
+	for i := uint64(2); i < n.config.Profile.Bindings; i++ {
+		fillers = append(fillers, bind(1000+i))
+	}
 	// Audit is withdrawn and recycled at once: its slot is free while the
 	// session is still bound. Strict stays latched while its cgroup has tasks.
 	waitFor(t, "Audit slot free while bound", func() bool { return slotFree(auditSlot) })
@@ -575,6 +581,14 @@ func TestSharedRefusedAdoptionsFreeSlotsWhileBound(t *testing.T) {
 	n.mu.Unlock()
 	if owner != third.account {
 		t.Fatalf("slot %d no longer owned by the third binding after the refused Removes", thirdSlot)
+	}
+	if thirdSlot != strictSlot && thirdSlot != auditSlot {
+		t.Fatalf("the third binding took slot %d, not a freed refused slot (%d, %d)", thirdSlot, strictSlot, auditSlot)
+	}
+	for _, f := range fillers {
+		if err := f.Remove(t.Context(), 0); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := third.Remove(t.Context(), 1); err != nil {
 		t.Fatal(err)

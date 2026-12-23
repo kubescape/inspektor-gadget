@@ -25,37 +25,37 @@ annotations:
   enforce-exec-owner-development: "true"
   enforce-exec-shared-profile: "1"
   # Geometry of sharedProductTestProfile: the product objects'
-  # q(128,32) build, 2 bindings x 128 TASK / 32 WORK = 256 TASK / 64 WORK
+  # q(128,32) build, 32 bindings x 128 TASK / 32 WORK = 4096 TASK / 1024 WORK
   # node-wide (checked against the loaded map sizes at admission). 32 WORK
   # per binding: burst capacity (W-1)/2 = 15 >= the 8 zero-gated streams
   # (the WORK quota must be a power of two; 16 gave 7).
   # G020 image index: 128 lower-layer roots per binding, Images = Bindings
   # x 128 (se_image_keys, preallocated; product admission requires it).
-  enforce-exec-shared-images: "256"
+  enforce-exec-shared-images: "4096"
   enforce-exec-shared-image-quota: "128"
-  enforce-exec-shared-inode-facts: "2"
+  enforce-exec-shared-inode-facts: "32"
   enforce-exec-shared-inode-quota: "1"
-  enforce-exec-shared-tasks: "256"
-  enforce-exec-shared-scratch: "64"
-  enforce-exec-shared-accepted-uids: "8"
+  enforce-exec-shared-tasks: "4096"
+  enforce-exec-shared-scratch: "1024"
+  enforce-exec-shared-accepted-uids: "128"
   enforce-exec-shared-task-quota: "128"
   enforce-exec-shared-scratch-quota: "32"
-  enforce-exec-shared-bindings: "2"
+  enforce-exec-shared-bindings: "32"
   # Burst-sized credit-at-exit tombstone table (SE_PROFILE_EXIT_TOMBSTONES):
-  # sized for the exit burst, never by TASK count.
-  enforce-exec-shared-exit-tombstones: "8192"
+  # 4096 per binding, sized for the exit burst, never by TASK count.
+  enforce-exec-shared-exit-tombstones: "131072"
   # G020 verdict events: the node-wide ring opaque_real_verdict_events
   # (SE_PROFILE_VERDICT_RING; default max(1 MiB, Bindings x 256 KiB), a
   # power of two) and the event ABI the "verdict" datasource carries.
-  enforce-exec-shared-verdict-ring: "1048576"
+  enforce-exec-shared-verdict-ring: "8388608"
   enforce-exec-shared-event-abi: "1"
-  # Four 256-cell policy objects for two bindings (2 x Bindings, the PoC
+  # 64 256-cell policy objects for 32 bindings (2 x Bindings, the PoC
   # default): revision is make-before-break (the new policy is staged into a
   # FREE object before the old one is released), so one object must stay
   # spare (product control admission refuses objects <= bindings), and with
   # 2 x Bindings one binding's long-held RETIRING record never starves the
-  # other binding's revision.
-  enforce-exec-shared-slots-256: "4"
+  # other bindings' revisions.
+  enforce-exec-shared-slots-256: "64"
   enforce-exec-shared-slots-1024: "0"
   enforce-exec-shared-slots-4096: "0"
   enforce-exec-shared-slots-16384: "0"

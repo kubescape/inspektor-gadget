@@ -266,10 +266,10 @@ func TestSharedVerdictRingGeometry(t *testing.T) {
 		}
 	}
 	base := sharedProductTestProfile()
-	if _, err := base.Validate(); err != nil || base.verdictRing() != 1<<20 {
+	if _, err := base.Validate(); err != nil || base.verdictRing() != 8<<20 {
 		t.Fatalf("product test profile ring %d: %v", base.verdictRing(), err)
 	}
-	if got := sharedGeometryAnnotations(base)["annotations.enforce-exec-shared-verdict-ring"]; got != "1048576" {
+	if got := sharedGeometryAnnotations(base)["annotations.enforce-exec-shared-verdict-ring"]; got != "8388608" {
 		t.Fatalf("verdict-ring annotation %q", got)
 	}
 	for _, ring := range []uint64{4096, 1 << 20, 1 << 28} {

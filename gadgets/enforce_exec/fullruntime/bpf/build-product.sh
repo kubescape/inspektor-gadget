@@ -12,7 +12,7 @@
 #
 # Usage: build-product.sh [--check] [OUTDIR]     (default OUTDIR: a temp dir)
 #   ENFORCE_EXEC_PRODUCT_BINDINGS  measurement only: the binding count of the
-#     profile (default 2, the product). Any other count builds g19pkg128b<N>
+#     profile (default 32, the product). Any other count builds g19pkg128b<N>
 #     with every per-binding size scaled with it; never a product object.
 #   ENFORCE_EXEC_PRODUCT_ARCH  amd64 (default) or arm64: the target of the
 #           objects and its CO-RE header. The BPF bytecode does not
@@ -122,45 +122,37 @@ arm64)
 esac
 
 P=-DENFORCE_EXEC_POOL_OPAQUE_
-# The product base and its default profile, overridden below.
+# The binding count: 32 per node in the product.
+nbind=${ENFORCE_EXEC_PRODUCT_BINDINGS:-32}
+[[ $nbind =~ ^[1-9][0-9]*$ ]] || { echo "ENFORCE_EXEC_PRODUCT_BINDINGS=$nbind: want a positive count" >&2; exit 2; }
+# The product base and its profile. Per binding: 1 inode fact, 4 accepted
+# UIDs, 2 policy objects; the TASK and WORK sizes are set by q below.
 BASE=(
 	"${P}REAL_POLICY_VERDICT_CANDIDATE=1" "${P}REAL_STAGE_BEGIN_DIAGNOSTIC=1" "${P}REAL_RULE_WINDOW_DIAGNOSTIC=1" "${P}SUCCESSFUL_BIRTH_DIAGNOSTIC=1"
 	"${P}FAILURE_SOURCE_COMPLETION_DIAGNOSTIC=1" "${P}SUCCESS_SOURCE_COMPLETION_DIAGNOSTIC=1"
 	"${P}REAL_POLICY_BRIDGE_CANDIDATE=1" "${P}TERMINAL_RACE_DIAGNOSTIC=1"
 	"${P}READER_BEGIN_PROBE=1" "${P}READER_LIFECYCLE_PROBE=1" "${P}WORK_READER_CATALOGUE_CANDIDATE=1" "${P}WORK_COMPLETION_PROBE=1"
 	"${P}FAILURE_FINAL_RETURN_PROBE=1"
-	-DSE_PROFILE_BINDINGS=2 -DSE_PROFILE_TASKS=256 -DSE_PROFILE_SCRATCH=64 -DSE_PROFILE_TASK_QUOTA=128 -DSE_PROFILE_SCRATCH_QUOTA=32
-	-DSE_PROFILE_ACCEPTED_UIDS=8 -DSE_PROFILE_INODE_FACTS=2 -DSE_PROFILE_INODE_QUOTA=1 -DSE_PROFILE_IMAGES=2 -DSE_PROFILE_IMAGE_QUOTA=1
-	-DSE_PROFILE_SLOTS_256=4 -DSE_PROFILE_SLOTS_1024=0 -DSE_PROFILE_SLOTS_4096=0 -DSE_PROFILE_SLOTS_16384=0
+	"-DSE_PROFILE_BINDINGS=$nbind" -DSE_PROFILE_TASKS=256 -DSE_PROFILE_SCRATCH=64 -DSE_PROFILE_TASK_QUOTA=128 -DSE_PROFILE_SCRATCH_QUOTA=32
+	"-DSE_PROFILE_ACCEPTED_UIDS=$((4 * nbind))" "-DSE_PROFILE_INODE_FACTS=$nbind" -DSE_PROFILE_INODE_QUOTA=1 -DSE_PROFILE_IMAGES=2 -DSE_PROFILE_IMAGE_QUOTA=1
+	"-DSE_PROFILE_SLOTS_256=$((2 * nbind))" -DSE_PROFILE_SLOTS_1024=0 -DSE_PROFILE_SLOTS_4096=0 -DSE_PROFILE_SLOTS_16384=0
 )
 # The product extras (source capsule, eval-WORK witness, fail-closed rate,
-# reap events, credit at exit, synchronous WORK and TASK return, 8192 exit
-# tombstones, product publisher with the image geometry, native config gate,
+# reap events, credit at exit, synchronous WORK and TASK return, 4096 exit
+# tombstones per binding, product publisher with 128 image roots per binding, native config gate,
 # interpreter continuation, D1 LSM-only).
 PKG=(
 	"${P}SOURCE_CAPSULE_CANDIDATE=1" "${P}EVAL_WORK_WITNESS_DIAGNOSTIC=1" "${P}FAIL_CLOSED_RATE_CANDIDATE=1"
 	"${P}REAP_EVENTS_CANDIDATE=1" "${P}EXIT_CREDIT_CANDIDATE=1"
-	"${P}WORK_SYNC_RETURN_CANDIDATE=1" "${P}TASK_SYNC_RETURN_CANDIDATE=1" -DSE_PROFILE_EXIT_TOMBSTONES=8192
-	"${P}PRODUCT_PUBLISHER_CANDIDATE=1" -USE_PROFILE_IMAGES -DSE_PROFILE_IMAGES=256 -USE_PROFILE_IMAGE_QUOTA -DSE_PROFILE_IMAGE_QUOTA=128
+	"${P}WORK_SYNC_RETURN_CANDIDATE=1" "${P}TASK_SYNC_RETURN_CANDIDATE=1" "-DSE_PROFILE_EXIT_TOMBSTONES=$((4096 * nbind))"
+	"${P}PRODUCT_PUBLISHER_CANDIDATE=1" -USE_PROFILE_IMAGES "-DSE_PROFILE_IMAGES=$((128 * nbind))" -USE_PROFILE_IMAGE_QUOTA -DSE_PROFILE_IMAGE_QUOTA=128
 	"${P}NATIVE_CONFIG_GATE_CANDIDATE=1" "${P}INTERP_CONTINUATION_CANDIDATE=1"
 	# Stage 1 (D1): LSM-only exec outcome, no failure-frame kprobe,
 	# kretprobe, fentry or fexit; the kernel witness map d1_witness.
 	-DENFORCE_EXEC_D1_LSM_ONLY=1
 )
-nbind=${ENFORCE_EXEC_PRODUCT_BINDINGS:-2}
-[[ $nbind =~ ^[1-9][0-9]*$ ]] || { echo "ENFORCE_EXEC_PRODUCT_BINDINGS=$nbind: want a positive count" >&2; exit 2; }
 suffix=
-if [[ $nbind != 2 ]]; then
-	# Per binding as the product: 1 inode fact, 4 accepted UIDs, 128 image
-	# roots, 2 policy objects, 4096 exit tombstones.
-	PKG+=(-USE_PROFILE_BINDINGS "-DSE_PROFILE_BINDINGS=$nbind"
-		-USE_PROFILE_INODE_FACTS "-DSE_PROFILE_INODE_FACTS=$nbind"
-		-USE_PROFILE_ACCEPTED_UIDS "-DSE_PROFILE_ACCEPTED_UIDS=$((4 * nbind))"
-		-USE_PROFILE_IMAGES "-DSE_PROFILE_IMAGES=$((128 * nbind))"
-		-USE_PROFILE_SLOTS_256 "-DSE_PROFILE_SLOTS_256=$((2 * nbind))"
-		-USE_PROFILE_EXIT_TOMBSTONES "-DSE_PROFILE_EXIT_TOMBSTONES=$((4096 * nbind))")
-	suffix=b$nbind
-fi
+[[ $nbind == 32 ]] || suffix=b$nbind
 # q TASK WORK: the per-binding quota profile.
 q() {
 	echo "-USE_PROFILE_TASKS -DSE_PROFILE_TASKS=$((nbind * $1)) -USE_PROFILE_TASK_QUOTA -DSE_PROFILE_TASK_QUOTA=$1" \
