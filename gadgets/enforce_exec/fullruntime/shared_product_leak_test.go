@@ -973,3 +973,60 @@ func TestRunLeakChecksExitedPastShareTransientRead(t *testing.T) {
 		t.Fatalf("a good read again: unreaped %d, want 1", rep.unreapedTotal())
 	}
 }
+
+// TestRunLeakChecksExitedPastShareFaultedAccount: a faulted account skips the
+// charge scan (the fault shows as reaper quarantine), but an unknown exit
+// overflow count still counts as an unreadable poll, so a kept count does not
+// outlive three failed reads. One failed read keeps the last count; a faulted
+// account with good overflow reads stays NotDue as before.
+func TestRunLeakChecksExitedPastShareFaultedAccount(t *testing.T) {
+	const scope = 0xe00
+	const locator = 1<<14 | 2
+	setup := func() (*productCommander, func() sharedLeakReport) {
+		c := readableLeakCommander(scope, nil, 2, 2)
+		c.taskCharges.(sharedFakeMap)[0] = sharedOwnedTaskChargeRaw(100, scope, locator)
+		c.taskMeta = sharedFakeMap{2: sharedTaskMetaRaw(sharedTaskMetaLive, locator, 100, scope, 0, 0, 0)}
+		c.exitOverflow = sharedFakeMap{0: sharedExitOverflowRaw(1, 0)}
+		c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)}
+		now := time.Unix(15_000_000, 0)
+		tick := func() sharedLeakReport {
+			now = now.Add(sharedLeakPollInterval)
+			c.runLeakChecks(context.Background(), now)
+			rep, _ := c.leakReport(0, scope)
+			return rep
+		}
+		for range 3 {
+			tick()
+		}
+		if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakChecked || rep.unreapedTotal() != 1 {
+			t.Fatalf("three good polls: state %v unreaped %d, want Checked 1", rep.state, rep.unreapedTotal())
+		}
+		// Reaped, and the WORK account faults.
+		c.taskCharges.(sharedFakeMap)[0] = make([]byte, sharedTaskChargeBytes)
+		c.taskAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 0, 0, 0, scope)}
+		c.workAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 0, 1, 0, scope)}
+		return c, tick
+	}
+	c, tick := setup()
+	c.exitOverflow = sharedFakeMap{} // lookups fail
+	if rep := tick(); rep.unreapedTotal() != 1 || rep.state != SharedLeakChecked {
+		t.Fatalf("one failed read: state %v unreaped %d, want Checked 1", rep.state, rep.unreapedTotal())
+	}
+	tick()
+	if rep := tick(); rep.state != SharedLeakUnreadable || rep.unreapedTotal() != 0 {
+		t.Fatalf("three failed reads with a faulted account: state %v unreaped %d, want Unreadable 0", rep.state, rep.unreapedTotal())
+	}
+	if held := c.heldLeaks(); len(held) != 1 || held[0].Unreaped != 0 || held[0].State != SharedLeakUnreadable {
+		t.Fatalf("heldLeaks %+v, want slot 0 Unreadable with no unreaped count", held)
+	}
+
+	// Good overflow reads (reaped: 0) with the faulted account: NotDue, as before.
+	c, tick = setup()
+	c.exitOverflow = sharedFakeMap{0: sharedExitOverflowRaw(0, 0)}
+	for range 4 {
+		tick()
+	}
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakNotDue || rep.unreapedTotal() != 0 {
+		t.Fatalf("faulted account, good reads: state %v unreaped %d, want NotDue 0", rep.state, rep.unreapedTotal())
+	}
+}

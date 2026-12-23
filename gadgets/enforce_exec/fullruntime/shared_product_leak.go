@@ -311,7 +311,11 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 		// process: the poll is unreadable, never a confident leak.
 		poll = sharedLeakPoll{kind: sharedPollUnreadable}
 	}
-	if poll.kind == sharedPollReadable && !exitedKnown {
+	if !exitedKnown && c.classChange {
+		// An unknown exit overflow count is an unreadable poll also when the
+		// charge scan was skipped (a faulted account), so a kept count never
+		// outlives three failed reads. An image without the leak check keeps
+		// its NotDue polls (it never had a count).
 		poll = sharedLeakPoll{kind: sharedPollUnreadable}
 	}
 
