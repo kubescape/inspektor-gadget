@@ -11,6 +11,9 @@
 # objects they ship.
 #
 # Usage: build-product.sh [--check] [OUTDIR]     (default OUTDIR: a temp dir)
+#   ENFORCE_EXEC_PRODUCT_BINDINGS  measurement only: the binding count of the
+#     profile (default 2, the product). Any other count builds g19pkg128b<N>
+#     with every per-binding size scaled with it; never a product object.
 #   ENFORCE_EXEC_PRODUCT_ARCH  amd64 (default) or arm64: the target of the
 #           objects and its CO-RE header. The BPF bytecode does not
 #           depend on the build host, so both are built on the same runner.
@@ -144,14 +147,28 @@ PKG=(
 	# kretprobe, fentry or fexit; the kernel witness map d1_witness.
 	-DENFORCE_EXEC_D1_LSM_ONLY=1
 )
+nbind=${ENFORCE_EXEC_PRODUCT_BINDINGS:-2}
+[[ $nbind =~ ^[1-9][0-9]*$ ]] || { echo "ENFORCE_EXEC_PRODUCT_BINDINGS=$nbind: want a positive count" >&2; exit 2; }
+suffix=
+if [[ $nbind != 2 ]]; then
+	# Per binding as the product: 1 inode fact, 4 accepted UIDs, 128 image
+	# roots, 2 policy objects, 4096 exit tombstones.
+	PKG+=(-USE_PROFILE_BINDINGS "-DSE_PROFILE_BINDINGS=$nbind"
+		-USE_PROFILE_INODE_FACTS "-DSE_PROFILE_INODE_FACTS=$nbind"
+		-USE_PROFILE_ACCEPTED_UIDS "-DSE_PROFILE_ACCEPTED_UIDS=$((4 * nbind))"
+		-USE_PROFILE_IMAGES "-DSE_PROFILE_IMAGES=$((128 * nbind))"
+		-USE_PROFILE_SLOTS_256 "-DSE_PROFILE_SLOTS_256=$((2 * nbind))"
+		-USE_PROFILE_EXIT_TOMBSTONES "-DSE_PROFILE_EXIT_TOMBSTONES=$((4096 * nbind))")
+	suffix=b$nbind
+fi
 # q TASK WORK: the per-binding quota profile.
 q() {
-	echo "-USE_PROFILE_TASKS -DSE_PROFILE_TASKS=$((2 * $1)) -USE_PROFILE_TASK_QUOTA -DSE_PROFILE_TASK_QUOTA=$1" \
-		"-USE_PROFILE_SCRATCH -DSE_PROFILE_SCRATCH=$((2 * $2)) -USE_PROFILE_SCRATCH_QUOTA -DSE_PROFILE_SCRATCH_QUOTA=$2" \
+	echo "-USE_PROFILE_TASKS -DSE_PROFILE_TASKS=$((nbind * $1)) -USE_PROFILE_TASK_QUOTA -DSE_PROFILE_TASK_QUOTA=$1" \
+		"-USE_PROFILE_SCRATCH -DSE_PROFILE_SCRATCH=$((nbind * $2)) -USE_PROFILE_SCRATCH_QUOTA -DSE_PROFILE_SCRATCH_QUOTA=$2" \
 		"-DSE_PROFILE_WORK_RETRIES=$(($2 < 16 ? $2 : 16))"
 }
 # The product profiles, in build order: name TASK WORK.
-PROFILES=("g19pkg128 128 32")
+PROFILES=("g19pkg128$suffix 128 32")
 
 # gadgets/common/root_barrier.h: the root barrier, included by the product
 # source with a relative path.

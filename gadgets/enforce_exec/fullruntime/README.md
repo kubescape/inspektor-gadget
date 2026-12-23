@@ -1014,6 +1014,16 @@ The final-free physical-reuse fix (`se_of_withdraw_directory` in
 `lsm/task_free`) is part of every build of the candidate's final-free program,
 not of the rate witness: the object refuses to compile without it.
 
+For a measurement only, `ENFORCE_EXEC_PRODUCT_BINDINGS=<N>` makes
+`build-product.sh` build `g19pkg128b<N>`, with every per-binding size scaled
+to N bindings (TASK, WORK, inode facts, accepted UIDs, image roots, 2 policy
+objects and 4096 exit tombstones per binding). It is never a product object;
+the default (2) builds the product bytes unchanged.
+`test/product-load/bindings-measure` loads such an object and reports each
+program's verifier statistics and each map's memlock, and
+`TestBindingsLeakTickTiming` (build tag `bindings_measure`) times its leak
+tick.
+
 User-approved G025 capacity thresholds:
 
 - **128/16 is the qualified default profile for the opaque candidate build**
