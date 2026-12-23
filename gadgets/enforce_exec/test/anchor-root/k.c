@@ -141,6 +141,40 @@ int main(int argc, char **argv)
 		for (;;)
 			pause();
 	}
+	if (!strcmp(op, "holds") && argc >= 5) {
+		// Once the go file (argv[2]) exists, fork argv[4] children that
+		// stay alive, report "HOLDS ok=N fail=M", and once the stop file
+		// (argv[3]) exists, kill and reap them and report "HOLDS done".
+		int n = atoi(argv[4]), ok = 0, fail = 0;
+		pid_t *kids = calloc(n > 0 ? n : 1, sizeof(*kids));
+		printf("READY\n");
+		fflush(stdout);
+		while (access(argv[2], F_OK))
+			spin(1000000);
+		for (int i = 0; i < n; i++) {
+			pid_t p = fork();
+			if (p == 0)
+				for (;;)
+					pause();
+			if (p < 0) {
+				fail++;
+				continue;
+			}
+			kids[ok++] = p;
+		}
+		printf("HOLDS ok=%d fail=%d\n", ok, fail);
+		fflush(stdout);
+		while (access(argv[3], F_OK))
+			spin(10000000);
+		for (int i = 0; i < ok; i++)
+			kill(kids[i], SIGKILL);
+		for (int i = 0; i < ok; i++)
+			waitpid(kids[i], NULL, 0);
+		printf("HOLDS done\n");
+		fflush(stdout);
+		for (;;)
+			pause();
+	}
 	if (!strcmp(op, "execs") && argc >= 4) {
 		// Once the go file (argv[2]) exists, fork and exec /bin/true until
 		// the stop file (argv[3]) exists, then report "EXECS ok=N fail=M"

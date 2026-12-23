@@ -1168,6 +1168,24 @@ User-approved G025 capacity thresholds:
     43,953 on 6.18 (43,809 on 6.12), the `task_free` program 33,019 ->
     76,845 (76,384), the reap command +91. The largest program,
     `se_publication_arm`, is unchanged (589,767 on 6.18, 570,950 on 6.12).
+- **Audit over its TASK limit.** `SharedBindingStatus.RefusedTaskActive`
+  reports a container at its own TASK limit: the refusal count moved within
+  the 60 s refusal window. A Strict binding refuses the fork, so the reason
+  clears 60 s after the last refusal. An Audit binding lets the fork run with
+  no TASK, and every process it starts too: they run unchecked for as long
+  as they live. So for Audit the reason also stays while such processes run
+  (`OverLimitHeld`), past the window: once a TASK refusal was seen in this
+  scope, every leak tick runs the class-change census on the route (only
+  for held bindings) and counts its untracked and unreadable tasks
+  (`OverLimitRunning`, valid with `OverLimitKnown`). The census cannot tell
+  these from a runtime exec entry (`kubectl exec`) and its processes, which
+  also run unchecked under Audit, so the reason covers both: "N processes
+  running unchecked (started over the limit or by a runtime exec)". The
+  first readable census of 0 after the window clears the hold and the
+  refusal latch with it, so a later runtime exec alone does not set it
+  again. A census that cannot be read (an error, the route's Audit history
+  unknown, an image without the census) keeps the hold, with the count
+  unknown, never 0. A new scope on the slot starts without it.
 - **Refusals while the reaper is stalled.** The node reaper writes its
   `CLOCK_MONOTONIC` time into `opaque_real_reaper_beat` (`ReaperHeartbeatMap`)
   at most every 10 ms and at least every sweep. Each own-limit refusal

@@ -300,7 +300,8 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	}
 
 	report := prev.report
-	report.refusedTaskActive, report.refusedWorkActive = rTaskActive, rWorkActive
+	c.holdOverLimit(ctx, slot, route, refusalsKnown && rTaskActive, &report)
+	report.refusedTaskActive, report.refusedWorkActive = rTaskActive || report.overLimitHeld, rWorkActive
 	report.stalledActive = stalledActive
 	taskUsed, _, _ := c.taskAccount(slot, route.Scope)
 	workUsed, _, _ := c.workAccount(slot, route.Scope)
@@ -335,6 +336,52 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 		polls: polls, report: report,
 	}
 	c.leakMu.Unlock()
+}
+
+// sharedOverLimitCensusTimeout bounds one census run of the over-limit hold.
+const sharedOverLimitCensusTimeout = 2 * time.Second
+
+// holdOverLimit keeps an Audit route at its TASK own-limit (refusedTaskActive)
+// past the refusal window while processes that run unchecked are still in
+// its cgroup. Under Audit a fork over the limit runs with no TASK, and so do
+// its descendants; the class-change census counts them Untracked (a key left
+// at a reused task address counts Unreadable). The census cannot tell them
+// from a runtime exec entry and what it forks, which also run unchecked under
+// Audit, so the hold covers both. refused is a TASK refusal within the window
+// now: it sets the hold. While held, every tick runs the census (only held
+// bindings pay for it); a readable census of 0 after the window clears the
+// hold, and with it the latch, so a later runtime exec alone never sets it
+// again. An unreadable census, or an image without one, keeps the hold:
+// unknown never clears it. A route of another class drops it (Strict refuses
+// such forks, and an Audit to Strict switch needs a census of 0).
+func (c *productCommander) holdOverLimit(ctx context.Context, slot uint32, route SharedRouteState, refused bool, report *sharedLeakReport) {
+	if route.Class != sharedClassAudit {
+		report.overLimitHeld, report.overLimitRunning, report.overLimitKnown = false, 0, false
+		return
+	}
+	if refused {
+		report.overLimitHeld = true
+	}
+	if !report.overLimitHeld {
+		report.overLimitRunning, report.overLimitKnown = 0, false
+		return
+	}
+	run := c.census
+	if c.overLimitCensus != nil {
+		run = c.overLimitCensus
+	}
+	cctx, cancel := context.WithTimeout(ctx, sharedOverLimitCensusTimeout)
+	census, err := run(cctx, slot, route.Cgroup)
+	cancel()
+	if err != nil {
+		report.overLimitKnown = false
+		return
+	}
+	report.overLimitRunning = uint64(census.Untracked) + uint64(census.Unreadable)
+	report.overLimitKnown = true
+	if report.overLimitRunning == 0 && !refused {
+		report.overLimitHeld, report.overLimitKnown = false, false
+	}
 }
 
 // pollBindingLeak takes one leak poll for an ACTIVE route. Not due or a faulted
