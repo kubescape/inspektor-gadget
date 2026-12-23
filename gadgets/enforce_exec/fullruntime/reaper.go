@@ -756,6 +756,11 @@ func (r *Reaper) sweepOnce() error {
 func (r *Reaper) markLate(key reapKey, cookie uint64, now time.Time) {
 	l, ok := r.late[key.slot]
 	if !ok || l.cookie != cookie {
+		if ok {
+			// The earlier cookie was returned since the last sweep: count
+			// how long it was late before the new one starts its own age.
+			r.count(func(s *ReaperStats) { s.MaxLate = max(s.MaxLate, now.Sub(l.since)) })
+		}
 		r.late[key.slot] = reapLate{cookie: cookie, since: now}
 		return
 	}

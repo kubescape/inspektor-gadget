@@ -1141,8 +1141,9 @@ User-approved G025 capacity thresholds:
     `task-sync-stuck` (a TASK claim held for a second: a lost release; the
     slot stays charged). A pending return is a soft cause: the node is
     Degraded until the reaper returns the credit (a clean sweep that
-    started after the check saw it, see the node-health split below) and NotReady once the reaper
-    has found that charge returnable but not returned for
+    started after the check saw it, see the node-health split below) and
+    NotReady once the reaper has found that charge, lease-free and in a
+    terminal phase, still not returnable after its visit for
     `reapTaskLateAfter` (5 s; the charge is quarantined). Fault and stuck
     make the exit-credit window Degraded, a sticky node fault.
   - Cost (`verified_insns`, product object): the exit program 29,512 ->

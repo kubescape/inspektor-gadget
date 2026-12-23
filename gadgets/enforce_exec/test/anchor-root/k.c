@@ -29,8 +29,11 @@ static void res(const char *name, long rc)
 
 static void spin(long ns)
 {
-	struct timespec ts = { 0, ns };
-	nanosleep(&ts, NULL);
+	if (ns <= 0)
+		return;
+	struct timespec ts = { ns / 1000000000L, ns % 1000000000L };
+	while (nanosleep(&ts, &ts) && errno == EINTR)
+		;
 }
 
 int main(int argc, char **argv)
@@ -145,7 +148,14 @@ int main(int argc, char **argv)
 		// two execs it sleeps argv[4] ns (default 1000000: about one exec a
 		// millisecond; 0: as fast as fork and exec allow).
 		int ok = 0, fail = 0;
-		long gap = argc >= 5 ? atol(argv[4]) : 1000000;
+		long gap = 1000000;
+		if (argc >= 5) {
+			char *end;
+			errno = 0;
+			gap = strtol(argv[4], &end, 10);
+			if (errno || end == argv[4] || *end || gap < 0)
+				return 2;
+		}
 		printf("READY\n");
 		fflush(stdout);
 		while (access(argv[2], F_OK))

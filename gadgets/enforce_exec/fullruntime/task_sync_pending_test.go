@@ -293,3 +293,21 @@ func TestSharedProductSyncPendingDegraded(t *testing.T) {
 		t.Fatalf("liveHealthFault: %v, want none", f)
 	}
 }
+
+// TestReaperLateCookieReplaced: when a slot's late cookie was returned and
+// the next sweep finds another cookie late in that slot, the earlier
+// cookie's late age still counts in MaxLate, and the new cookie starts its
+// own age.
+func TestReaperLateCookieReplaced(t *testing.T) {
+	r := newReaper(newFakeReapBackend(), ReaperConfig{})
+	key := reapKey{ReapTask, 3}
+	t0 := time.Unix(1000, 0)
+	r.markLate(key, 31, t0)
+	r.markLate(key, 32, t0.Add(40*time.Millisecond))
+	if r.stats.MaxLate != 40*time.Millisecond {
+		t.Fatalf("MaxLate %s, want 40ms (cookie 31's late age)", r.stats.MaxLate)
+	}
+	if l := r.late[3]; l.cookie != 32 || !l.since.Equal(t0.Add(40*time.Millisecond)) {
+		t.Fatalf("late record %+v, want cookie 32 late from its own first sweep", l)
+	}
+}
