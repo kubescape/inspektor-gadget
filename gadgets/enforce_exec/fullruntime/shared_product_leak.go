@@ -264,6 +264,16 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	c.leakMu.Unlock()
 
 	counts, refusalsKnown := c.bindingCounts(slot, route.Scope)
+	if refusalsKnown && counts.RefusedTask != prev.taskPrev {
+		// The route was read before the counter: a same-scope revision can
+		// commit between the two. Attribute a moved counter only to a route
+		// that still reads the same after it; otherwise defer the sample
+		// without consuming the move (taskPrev is kept) to the next tick.
+		again, err := c.route(slot)
+		if err != nil || !sameRouteRevision(again, route) {
+			refusalsKnown = false
+		}
+	}
 	task, work := counts.RefusedTask, counts.RefusedWork
 	taskPrev, taskAt := prev.taskPrev, prev.taskAt
 	workPrev, workAt := prev.workPrev, prev.workAt
@@ -341,6 +351,13 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	c.leakMu.Unlock()
 }
 
+// sameRouteRevision reports whether a and b are the same binding at the same
+// revision: identity (cgroup, scope, incarnation), generation and class.
+func sameRouteRevision(a, b SharedRouteState) bool {
+	return a.Cgroup == b.Cgroup && a.Scope == b.Scope && a.Incarnation == b.Incarnation &&
+		a.Generation == b.Generation && a.Class == b.Class
+}
+
 // sharedOverLimitCensusTimeout bounds one census run of the over-limit hold.
 const sharedOverLimitCensusTimeout = 2 * time.Second
 
@@ -351,10 +368,11 @@ const sharedOverLimitCensusTimeout = 2 * time.Second
 // at a reused task address counts Unreadable). The census cannot tell them
 // from a runtime exec entry and what it forks, which also run unchecked under
 // Audit, so the hold covers both. refused is a TASK refusal observed while the
-// route is Audit (the refusal counter moved since its last read, which read
-// while the route was this class or another): it sets the hold. A refusal
-// counted under Strict, whose fork was denied, never sets it after a switch
-// to Audit. expired is the TASK refusal window known to have run out (the
+// route is Audit (the refusal counter moved since its last read, with the
+// route read at the same revision before and after the counter): it sets the
+// hold. A refusal already observed under Strict, whose fork was denied, never
+// sets it after a switch to Audit; a Strict refusal counted between two polls
+// can be first observed after the switch, and then it sets it. expired is the TASK refusal window known to have run out (the
 // counter was read this tick). While held, every tick runs the census (only
 // held bindings pay for it); a readable census of 0 with expired clears the
 // hold, and with it the latch, so a later runtime exec alone never sets it

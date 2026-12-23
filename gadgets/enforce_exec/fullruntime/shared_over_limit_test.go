@@ -283,3 +283,74 @@ func TestOverLimitHoldUnreadableRefusals(t *testing.T) {
 		t.Fatalf("past the window, counter read, census 0: %+v, want cleared", rep)
 	}
 }
+
+// hookMap calls before on each lookup, then reads m: a commit that lands
+// between two reads of one tick.
+type hookMap struct {
+	m      sharedFakeMap
+	before func()
+}
+
+func (h *hookMap) LookupBytes(key interface{}) ([]byte, error) {
+	if h.before != nil {
+		h.before()
+		h.before = nil
+	}
+	return h.m.LookupBytes(key)
+}
+
+// routeBytes is the route of scope with class at generation.
+func (o *overLimitCommander) routeBytes(class uint32, generation uint64) []byte {
+	route := sharedRouteBytes(1, 0xc0, o.scope, generation, sharedTestRouteActive)
+	binary.LittleEndian.PutUint32(route[56:], class)
+	return route
+}
+
+// TestOverLimitClassCommitBetweenReads: the route and the refusal counter are
+// read apart, and a same-scope class change can commit between the two. A
+// counter that moved is attributed to the route only when the route still
+// reads the same after it; otherwise the sample is deferred without consuming
+// the move. Strict read, Audit committed and an Audit refusal counted before
+// the counter is read: the next tick, under Audit, sees the move and holds,
+// runs the census, and stays held past the window. Audit read, Strict
+// committed and a Strict refusal counted: never held.
+func TestOverLimitClassCommitBetweenReads(t *testing.T) {
+	t0 := time.Unix(3_000_000, 0)
+	o := newOverLimitCommander(sharedClassStrict, 0x5a)
+	o.census = SharedClassChangeCensus{Untracked: 1}
+	o.tick(t0) // Strict, no refusal
+	h := &hookMap{m: sharedFakeMap{0: sharedRootBytes(o.scope, 0, 0)}}
+	h.before = func() {
+		o.c.routes = sharedFakeMap{0: o.routeBytes(sharedClassAudit, 2)}
+		h.m = sharedFakeMap{0: sharedRootBytes(o.scope, 1, 0)}
+	}
+	o.c.roots = h
+	o.tick(t0.Add(5 * time.Second))
+	for i := 2; i <= 13; i++ {
+		o.tick(t0.Add(time.Duration(i) * 5 * time.Second))
+	}
+	rep, _ := o.c.leakReport(0, o.scope)
+	if !rep.refusedTaskActive || !rep.overLimitHeld || o.calls == 0 {
+		t.Fatalf("Audit refusal counted under a stale Strict read, 65 s later: %+v, census calls %d; want held", rep, o.calls)
+	}
+
+	r := newOverLimitCommander(sharedClassAudit, 0x5b)
+	r.census = SharedClassChangeCensus{Untracked: 1}
+	r.tick(t0) // Audit, no refusal
+	g := &hookMap{m: sharedFakeMap{0: sharedRootBytes(r.scope, 0, 0)}}
+	g.before = func() {
+		r.c.routes = sharedFakeMap{0: r.routeBytes(sharedClassStrict, 2)}
+		g.m = sharedFakeMap{0: sharedRootBytes(r.scope, 1, 0)}
+	}
+	r.c.roots = g
+	// The deferred move is read one tick later, so its window ends 70 s after
+	// the first read.
+	for i := 1; i <= 15; i++ {
+		if rep := r.tick(t0.Add(time.Duration(i) * 5 * time.Second)); rep.overLimitHeld {
+			t.Fatalf("tick %d: Strict refusal counted under a stale Audit read: %+v, want never held", i, rep)
+		}
+	}
+	if rep, _ := r.c.leakReport(0, r.scope); rep.refusedTaskActive {
+		t.Fatalf("75 s after the Strict refusal: %+v, want the window run out", rep)
+	}
+}

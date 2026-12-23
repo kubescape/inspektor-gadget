@@ -193,8 +193,9 @@ type SharedBindingStatus struct {
 	// never a Fault.
 	RefusedTaskActive, RefusedWorkActive bool
 	// OverLimitHeld is true when a TASK refusal was observed while the route
-	// is Audit (a refusal counted under Strict never sets it after a switch to
-	// Audit) and the class-change census has not yet read 0 processes running
+	// is Audit (a refusal already observed under Strict never sets it after a
+	// switch to Audit; a Strict refusal counted between two leak polls can be
+	// first observed after the switch, and then it sets it) and the class-change census has not yet read 0 processes running
 	// unchecked in its cgroup with the refusal window known to have run out. Under Audit a fork over the limit
 	// runs unchecked, with every process it starts; the census cannot tell
 	// these from a runtime exec entry (kubectl exec) and its processes, which

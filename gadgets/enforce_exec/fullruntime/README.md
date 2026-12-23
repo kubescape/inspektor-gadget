@@ -1175,9 +1175,9 @@ User-approved G025 capacity thresholds:
   no TASK, and every process it starts too: they run unchecked for as long
   as they live. So for Audit the reason also stays while such processes run
   (`OverLimitHeld`), past the window: once a TASK refusal was observed while
-  the route is Audit (the refusal counter moved since its last read; a
-  refusal counted under Strict, whose fork was denied, does not set it after
-  a switch to Audit), every leak tick runs the class-change census on the route (only
+  the route is Audit (the refusal counter moved since its last read, and the
+  route read the same revision before and after the counter; otherwise the
+  sample waits for the next tick with the move kept), every leak tick runs the class-change census on the route (only
   for held bindings) and counts its untracked and unreadable tasks
   (`OverLimitRunning`, valid with `OverLimitKnown`). The census cannot tell
   these from a runtime exec entry (`kubectl exec`) and its processes, which
@@ -1189,7 +1189,10 @@ User-approved G025 capacity thresholds:
   again. A census that cannot be read (an error, the route's Audit history
   unknown, an image without the census) keeps the hold, with the count
   unknown, never 0, and so does a refusal counter that cannot be read. A new
-  scope on the slot starts without it.
+  scope on the slot starts without it. A refusal already observed under
+  Strict, whose fork was denied, never sets the hold after a switch to
+  Audit; a Strict refusal counted between two leak polls (5 s) can be first
+  observed after the switch, and then it sets the hold.
 - **Refusals while the reaper is stalled.** The node reaper writes its
   `CLOCK_MONOTONIC` time into `opaque_real_reaper_beat` (`ReaperHeartbeatMap`)
   at most every 10 ms and at least every sweep. Each own-limit refusal
