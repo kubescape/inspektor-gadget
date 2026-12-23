@@ -203,9 +203,10 @@ type SharedBindingStatus struct {
 	// charges with no live owner while the tombstone share is full (the leak
 	// check). An exited child inside the tombstone share holds no TASK charge
 	// (opaque_real_exit_accounts) and is not counted. When the first count
-	// cannot be read, or a mark could not be set during this scope, it is
-	// left out and the leak check reports LeakState Unreadable (unknown, never
-	// 0). All three are 0 when their source could not be read.
+	// cannot be read, or a mark could not be set during this scope, its last
+	// count stays with the last agreed report until three polls agree; then
+	// it is left out and the leak check reports LeakState Unreadable
+	// (unknown, never 0). All three are 0 when their source could not be read.
 	TaskUsed, WorkUsed   uint64
 	TaskLimit, WorkLimit uint64
 	Unreaped             uint64

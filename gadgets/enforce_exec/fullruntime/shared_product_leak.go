@@ -294,7 +294,10 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	}
 	exitedKnown = exitedKnown && exitFaults == exitFaultBase
 	if !exitedKnown {
-		exitedHeld = 0
+		// Keep the last count with the last agreed report, as one failed read
+		// of any other input does; it is left out once the check agrees
+		// Unreadable (below), never read as 0 before that.
+		exitedHeld = prev.report.exitedHeld
 	}
 	// Due also while such children are held, or their count is unknown, so
 	// the count is kept current and an unknown one reads as an unreadable
@@ -342,6 +345,9 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 		report.state = state
 		// Exited children still held keep the latch: their reap is not done.
 		applyUnreapedShare(&report, heldTask, workLeak, anyHeld || exitedHeld > 0)
+	}
+	if !exitedKnown && report.state == SharedLeakUnreadable {
+		report.exitedHeld = 0 // the unknown count shows as the Unreadable check
 	}
 
 	c.leakMu.Lock()

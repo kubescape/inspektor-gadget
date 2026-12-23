@@ -928,3 +928,48 @@ func TestRunLeakChecksExitedPastShareUnknown(t *testing.T) {
 		t.Fatalf("earlier faults: state %v known %v, want NotDue true", rep.state, rep.exitedKnown)
 	}
 }
+
+// TestRunLeakChecksExitedPastShareTransientRead: one failed read of the gauge
+// after three good polls keeps the last count with the last agreed state
+// (Checked, 1 unreaped, still in the held leak list), as one failed read of
+// any other input does; only once three polls agree Unreadable is the count
+// left out, and the next good read brings it back.
+func TestRunLeakChecksExitedPastShareTransientRead(t *testing.T) {
+	const scope = 0xd00
+	const locator = 1<<14 | 2
+	c := readableLeakCommander(scope, nil, 2, 2)
+	c.taskCharges.(sharedFakeMap)[0] = sharedOwnedTaskChargeRaw(100, scope, locator)
+	c.taskMeta = sharedFakeMap{2: sharedTaskMetaRaw(sharedTaskMetaLive, locator, 100, scope, 0, 0, 0)}
+	good := sharedFakeMap{0: sharedExitOverflowRaw(1, 0)}
+	c.exitOverflow = good
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)}
+	now := time.Unix(14_000_000, 0)
+	tick := func() sharedLeakReport {
+		now = now.Add(sharedLeakPollInterval)
+		c.runLeakChecks(context.Background(), now)
+		rep, _ := c.leakReport(0, scope)
+		return rep
+	}
+	for range 3 {
+		tick()
+	}
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakChecked || rep.unreapedTotal() != 1 {
+		t.Fatalf("three good polls: state %v unreaped %d, want Checked 1", rep.state, rep.unreapedTotal())
+	}
+	c.exitOverflow = sharedFakeMap{} // a lookup error
+	rep := tick()
+	if rep.state != SharedLeakChecked || rep.unreapedTotal() != 1 {
+		t.Fatalf("one failed read: state %v unreaped %d, want Checked 1 (the last agreed report)", rep.state, rep.unreapedTotal())
+	}
+	if held := c.heldLeaks(); len(held) != 1 || held[0].Unreaped != 1 {
+		t.Fatalf("one failed read: heldLeaks %+v, want slot 0 with 1 unreaped", held)
+	}
+	tick()
+	if rep = tick(); rep.state != SharedLeakUnreadable || rep.unreapedTotal() != 0 {
+		t.Fatalf("three failed reads: state %v unreaped %d, want Unreadable 0", rep.state, rep.unreapedTotal())
+	}
+	c.exitOverflow = good
+	if rep = tick(); rep.unreapedTotal() != 1 {
+		t.Fatalf("a good read again: unreaped %d, want 1", rep.unreapedTotal())
+	}
+}
