@@ -141,6 +141,36 @@ int main(int argc, char **argv)
 		for (;;)
 			pause();
 	}
+	if (!strcmp(op, "zombies") && argc >= 5) {
+		// Once the go file (argv[2]) exists, fork argv[4] children that
+		// exit at once and are not waited for (they stay zombies), report
+		// "ZOMBIES ok=N fail=M", and once the stop file (argv[3]) exists,
+		// reap them all and report "ZOMBIES reaped=N".
+		int n = atoi(argv[4]), ok = 0, fail = 0, reaped = 0;
+		printf("READY\n");
+		fflush(stdout);
+		while (access(argv[2], F_OK))
+			spin(1000000);
+		for (int i = 0; i < n; i++) {
+			pid_t p = fork();
+			if (p == 0)
+				_exit(0);
+			if (p < 0)
+				fail++;
+			else
+				ok++;
+		}
+		printf("ZOMBIES ok=%d fail=%d\n", ok, fail);
+		fflush(stdout);
+		while (access(argv[3], F_OK))
+			spin(10000000);
+		while (waitpid(-1, NULL, 0) > 0)
+			reaped++;
+		printf("ZOMBIES reaped=%d\n", reaped);
+		fflush(stdout);
+		for (;;)
+			pause();
+	}
 	if (!strcmp(op, "holds") && argc >= 5) {
 		// Once the go file (argv[2]) exists, fork argv[4] children that
 		// stay alive, report "HOLDS ok=N fail=M", and once the stop file

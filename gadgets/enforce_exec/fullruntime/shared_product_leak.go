@@ -238,11 +238,11 @@ func (c *productCommander) heldLeaks() []SharedHeldLeak {
 	var out []SharedHeldLeak
 	for slot, w := range c.leaks {
 		r := w.report
-		if r.suspected == 0 && r.unreaped == 0 && r.state != SharedLeakUnreadable {
+		if r.suspected == 0 && r.unreaped == 0 && r.exitedHeld == 0 && r.state != SharedLeakUnreadable {
 			continue
 		}
 		out = append(out, SharedHeldLeak{
-			Slot: slot, Scope: w.scope, Suspected: r.suspected, Unreaped: r.unreaped,
+			Slot: slot, Scope: w.scope, Suspected: r.suspected, Unreaped: r.unreapedTotal(),
 			State: r.state, Withdrawn: w.withdrawn,
 		})
 	}
@@ -299,12 +299,38 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	if workAt.After(lastRefusalAt) {
 		lastRefusalAt = workAt
 	}
-	due := sharedLeakDue(lastRefusalAt, now, prev.report.suspected, prev.report.state, prev.report.watchUnreaped)
+	// Exited children that keep their TASK charge (no tombstone): unknown when
+	// the gauge cannot be read or a mark could not be set during this scope.
+	exitFaultBase, exitFaultSet := prev.exitFaultBase, prev.exitFaultSet
+	exitedHeld, exitFaults, exitedKnown := c.exitOverflowAccount(slot)
+	if exitedKnown && !exitFaultSet {
+		exitFaultBase, exitFaultSet = exitFaults, true
+	}
+	exitedKnown = exitedKnown && exitFaults == exitFaultBase
+	if !exitedKnown {
+		// Keep the last count with the last agreed report, as one failed read
+		// of any other input does; it is left out once the check agrees
+		// Unreadable (below), never read as 0 before that.
+		exitedHeld = prev.report.exitedHeld
+	}
+	// Due also while such children are held, or their count is unknown, so
+	// the count is kept current and an unknown one reads as an unreadable
+	// check, never as 0.
+	due := sharedLeakDue(lastRefusalAt, now, prev.report.suspected, prev.report.state, prev.report.watchUnreaped) ||
+		exitedHeld > 0 || !exitedKnown
 	poll := c.pollBindingLeak(slot, route, due)
 	gauge, gaugeKnown := c.exitAccount(slot)
 	if poll.kind == sharedPollReadable && len(poll.taskCookies) > 0 && !gaugeKnown {
 		// Without the exit gauge a held TASK cannot be told from an unreaped
 		// process: the poll is unreadable, never a confident leak.
+		poll = sharedLeakPoll{kind: sharedPollUnreadable}
+	}
+	if !exitedKnown && (c.exitOverflow != nil || poll.kind == sharedPollReadable) {
+		// An unknown exit overflow count is an unreadable poll, also when the
+		// charge scan was skipped (a faulted account or no class-change maps)
+		// while the overflow map is loaded, so a kept count never outlives
+		// three failed reads. Without that map no count is ever kept: only a
+		// readable scan is turned unreadable, as before.
 		poll = sharedLeakPoll{kind: sharedPollUnreadable}
 	}
 
@@ -321,6 +347,7 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	c.holdOverLimit(ctx, slot, route, refusalsKnown && task != prev.taskPrev, refusalsKnown && !deferTask && !rTaskActive, &report)
 	report.refusedTaskActive, report.refusedWorkActive = rTaskActive || report.overLimitHeld, rWorkActive
 	report.stalledActive = stalledActive
+	report.exitedHeld, report.exitedKnown = exitedHeld, exitedKnown
 	taskUsed, _, _ := c.taskAccount(slot, route.Scope)
 	workUsed, _, _ := c.workAccount(slot, route.Scope)
 	report.taskUsed, report.workUsed = uint64(taskUsed), uint64(workUsed)
@@ -340,7 +367,11 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	}
 	if state, heldTask, workLeak, anyHeld, ok := sharedLeakAgree(polls); ok {
 		report.state = state
-		applyUnreapedShare(&report, heldTask, workLeak, anyHeld)
+		// Exited children still held keep the latch: their reap is not done.
+		applyUnreapedShare(&report, heldTask, workLeak, anyHeld || exitedHeld > 0)
+	}
+	if !exitedKnown && report.state == SharedLeakUnreadable {
+		report.exitedHeld = 0 // the unknown count shows as the Unreadable check
 	}
 
 	c.leakMu.Lock()
@@ -352,6 +383,7 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 		taskAt: taskAt, workAt: workAt,
 		stallPrev: stallPrev, stallAt: stallAt,
 		polls: polls, report: report,
+		exitFaultBase: exitFaultBase, exitFaultSet: exitFaultSet,
 	}
 	c.leakMu.Unlock()
 }
@@ -488,6 +520,11 @@ func applyUnreapedShare(report *sharedLeakReport, heldTask, workLeak uint64, any
 		}
 	}
 }
+
+// unreapedTotal is the report's exited, not yet reaped children that hold a
+// TASK charge: the held charges counted unreaped and the exits that could not
+// record a tombstone (SharedBindingStatus.Unreaped).
+func (r sharedLeakReport) unreapedTotal() uint64 { return r.unreaped + r.exitedHeld }
 
 // leakReport returns slot's agreed leak report when its watch is this scope.
 func (c *productCommander) leakReport(slot uint32, scope uint64) (sharedLeakReport, bool) {

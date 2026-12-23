@@ -25,6 +25,7 @@ func readableLeakCommander(scope uint64, taskCookies []uint64, exitTombstones, g
 	c.taskAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 2, 0, 0, scope)}
 	c.workAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 0, 0, 0, scope)}
 	c.exitAccounts = sharedFakeMap{0: sharedU64(gauge)}
+	c.exitOverflow = sharedFakeMap{0: sharedExitOverflowRaw(0, 0)}
 	tc, wc := sharedFakeMap{}, sharedFakeMap{}
 	for i := uint32(0); i < 4; i++ {
 		if uint64(i) < uint64(len(taskCookies)) {
@@ -814,5 +815,267 @@ func TestRunLeakChecksStaleLatchClearedWhileIdle(t *testing.T) {
 	tick(4)
 	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakChecked || rep.suspected != 2 || rep.unreaped != 0 {
 		t.Fatalf("leak after a stale latch: state %v unreaped %d suspected %d, want Checked 0 2", rep.state, rep.unreaped, rep.suspected)
+	}
+}
+
+func sharedExitOverflowRaw(held, faults uint64) []byte {
+	b := make([]byte, sharedExitOverflowBytes)
+	binary.LittleEndian.PutUint64(b[0:], held)
+	binary.LittleEndian.PutUint64(b[8:], faults)
+	return b
+}
+
+// TestRunLeakChecksExitedPastTombstoneShare: with the binding's tombstone
+// share full, an exited child the exit could not give a tombstone keeps its
+// OWNED TASK charge and LIVE owner until it is reaped. The kernel counts it
+// (opaque_real_exit_overflow) and it is reported unreaped, never a leak, also
+// with no refusal in the window; once it is reaped the count returns to 0 and
+// the check goes idle.
+func TestRunLeakChecksExitedPastTombstoneShare(t *testing.T) {
+	const scope = 0xb00
+	const locator = 1<<14 | 2                    // meta slot 2
+	c := readableLeakCommander(scope, nil, 2, 2) // share 2, gauge at share
+	c.taskCharges.(sharedFakeMap)[0] = sharedOwnedTaskChargeRaw(100, scope, locator)
+	c.taskMeta = sharedFakeMap{2: sharedTaskMetaRaw(sharedTaskMetaLive, locator, 100, scope, 0, 0, 0)}
+	c.exitOverflow = sharedFakeMap{0: sharedExitOverflowRaw(1, 0)}
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)} // no refusal
+	now := time.Unix(11_000_000, 0)
+	tick := func(n int) {
+		for range n {
+			now = now.Add(sharedLeakPollInterval)
+			c.runLeakChecks(context.Background(), now)
+		}
+	}
+	tick(3)
+	rep, _ := c.leakReport(0, scope)
+	if rep.state != SharedLeakChecked || rep.unreapedTotal() != 1 || rep.suspected != 0 || !rep.unreapedLatch {
+		t.Fatalf("exited child held: state %v unreaped %d suspected %d latch %v, want Checked 1 0 true", rep.state, rep.unreapedTotal(), rep.suspected, rep.unreapedLatch)
+	}
+	if held := c.heldLeaks(); len(held) != 1 || held[0].Unreaped != 1 || held[0].Suspected != 0 {
+		t.Fatalf("heldLeaks %+v, want slot 0 with 1 unreaped", held)
+	}
+	// Past the due window it is still counted.
+	tick(int(sharedLeakDueWindow/sharedLeakPollInterval) + 1)
+	if rep, _ := c.leakReport(0, scope); rep.unreapedTotal() != 1 || !rep.unreapedLatch {
+		t.Fatalf("after the due window: unreaped %d latch %v, want 1 true", rep.unreapedTotal(), rep.unreapedLatch)
+	}
+	// Reaped: the free cleared the count and the charge.
+	c.exitOverflow = sharedFakeMap{0: sharedExitOverflowRaw(0, 0)}
+	c.taskCharges.(sharedFakeMap)[0] = make([]byte, sharedTaskChargeBytes)
+	c.exitAccounts = sharedFakeMap{0: sharedU64(0)}
+	tick(1)
+	if rep, _ := c.leakReport(0, scope); rep.unreapedTotal() != 0 {
+		t.Fatalf("after the reap: unreaped %d, want 0", rep.unreapedTotal())
+	}
+	tick(6)
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakNotDue || len(c.heldLeaks()) != 0 {
+		t.Fatalf("after the reap: state %v heldLeaks %+v, want NotDue and none", rep.state, c.heldLeaks())
+	}
+}
+
+// TestRunLeakChecksExitedPastShareUnknown: a count that cannot be read, or a
+// mark the exit could not set during this scope (faults above the scope's
+// first read), is unknown: the check reports Unreadable and never a 0 count
+// or a count that leaves the child out. A fault from before this scope does
+// not count.
+func TestRunLeakChecksExitedPastShareUnknown(t *testing.T) {
+	const scope = 0xc00
+	for _, tc := range []struct {
+		name  string
+		first []byte // the first read of this scope
+		later sharedBytesMap
+	}{
+		{"no map", nil, nil},
+		{"short value", sharedExitOverflowRaw(0, 0), sharedFakeMap{0: make([]byte, 8)}},
+		{"read error", sharedExitOverflowRaw(0, 0), sharedFakeMap{}},
+		{"mark fault in this scope", sharedExitOverflowRaw(1, 3), sharedFakeMap{0: sharedExitOverflowRaw(1, 4)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := readableLeakCommander(scope, nil, 2, 0)
+			c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)}
+			c.exitOverflow = nil
+			if tc.first != nil {
+				c.exitOverflow = sharedFakeMap{0: tc.first}
+			}
+			now := time.Unix(12_000_000, 0)
+			now = now.Add(sharedLeakPollInterval)
+			c.runLeakChecks(context.Background(), now)
+			c.exitOverflow = tc.later
+			for range 3 {
+				now = now.Add(sharedLeakPollInterval)
+				c.runLeakChecks(context.Background(), now)
+			}
+			rep, _ := c.leakReport(0, scope)
+			if rep.state != SharedLeakUnreadable || rep.exitedKnown || rep.unreapedTotal() != 0 {
+				t.Fatalf("state %v known %v unreaped %d, want Unreadable false 0", rep.state, rep.exitedKnown, rep.unreapedTotal())
+			}
+			if held := c.heldLeaks(); len(held) != 1 || held[0].State != SharedLeakUnreadable {
+				t.Fatalf("heldLeaks %+v, want slot 0 Unreadable", held)
+			}
+		})
+	}
+	// Faults already counted before this scope's first read are not this
+	// scope's: the count stays known.
+	c := readableLeakCommander(scope, nil, 2, 0)
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)}
+	c.exitOverflow = sharedFakeMap{0: sharedExitOverflowRaw(0, 7)}
+	now := time.Unix(13_000_000, 0)
+	for range 4 {
+		now = now.Add(sharedLeakPollInterval)
+		c.runLeakChecks(context.Background(), now)
+	}
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakNotDue || !rep.exitedKnown {
+		t.Fatalf("earlier faults: state %v known %v, want NotDue true", rep.state, rep.exitedKnown)
+	}
+}
+
+// TestRunLeakChecksExitedPastShareTransientRead: one failed read of the gauge
+// after three good polls keeps the last count with the last agreed state
+// (Checked, 1 unreaped, still in the held leak list), as one failed read of
+// any other input does; only once three polls agree Unreadable is the count
+// left out, and the next good read brings it back.
+func TestRunLeakChecksExitedPastShareTransientRead(t *testing.T) {
+	const scope = 0xd00
+	const locator = 1<<14 | 2
+	c := readableLeakCommander(scope, nil, 2, 2)
+	c.taskCharges.(sharedFakeMap)[0] = sharedOwnedTaskChargeRaw(100, scope, locator)
+	c.taskMeta = sharedFakeMap{2: sharedTaskMetaRaw(sharedTaskMetaLive, locator, 100, scope, 0, 0, 0)}
+	good := sharedFakeMap{0: sharedExitOverflowRaw(1, 0)}
+	c.exitOverflow = good
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)}
+	now := time.Unix(14_000_000, 0)
+	tick := func() sharedLeakReport {
+		now = now.Add(sharedLeakPollInterval)
+		c.runLeakChecks(context.Background(), now)
+		rep, _ := c.leakReport(0, scope)
+		return rep
+	}
+	for range 3 {
+		tick()
+	}
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakChecked || rep.unreapedTotal() != 1 {
+		t.Fatalf("three good polls: state %v unreaped %d, want Checked 1", rep.state, rep.unreapedTotal())
+	}
+	c.exitOverflow = sharedFakeMap{} // a lookup error
+	rep := tick()
+	if rep.state != SharedLeakChecked || rep.unreapedTotal() != 1 {
+		t.Fatalf("one failed read: state %v unreaped %d, want Checked 1 (the last agreed report)", rep.state, rep.unreapedTotal())
+	}
+	if held := c.heldLeaks(); len(held) != 1 || held[0].Unreaped != 1 {
+		t.Fatalf("one failed read: heldLeaks %+v, want slot 0 with 1 unreaped", held)
+	}
+	tick()
+	if rep = tick(); rep.state != SharedLeakUnreadable || rep.unreapedTotal() != 0 {
+		t.Fatalf("three failed reads: state %v unreaped %d, want Unreadable 0", rep.state, rep.unreapedTotal())
+	}
+	c.exitOverflow = good
+	if rep = tick(); rep.unreapedTotal() != 1 {
+		t.Fatalf("a good read again: unreaped %d, want 1", rep.unreapedTotal())
+	}
+}
+
+// TestRunLeakChecksExitedPastShareFaultedAccount: a faulted account skips the
+// charge scan (the fault shows as reaper quarantine), but an unknown exit
+// overflow count still counts as an unreadable poll, so a kept count does not
+// outlive three failed reads. One failed read keeps the last count; a faulted
+// account with good overflow reads stays NotDue as before.
+func TestRunLeakChecksExitedPastShareFaultedAccount(t *testing.T) {
+	const scope = 0xe00
+	const locator = 1<<14 | 2
+	setup := func() (*productCommander, func() sharedLeakReport) {
+		c := readableLeakCommander(scope, nil, 2, 2)
+		c.taskCharges.(sharedFakeMap)[0] = sharedOwnedTaskChargeRaw(100, scope, locator)
+		c.taskMeta = sharedFakeMap{2: sharedTaskMetaRaw(sharedTaskMetaLive, locator, 100, scope, 0, 0, 0)}
+		c.exitOverflow = sharedFakeMap{0: sharedExitOverflowRaw(1, 0)}
+		c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)}
+		now := time.Unix(15_000_000, 0)
+		tick := func() sharedLeakReport {
+			now = now.Add(sharedLeakPollInterval)
+			c.runLeakChecks(context.Background(), now)
+			rep, _ := c.leakReport(0, scope)
+			return rep
+		}
+		for range 3 {
+			tick()
+		}
+		if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakChecked || rep.unreapedTotal() != 1 {
+			t.Fatalf("three good polls: state %v unreaped %d, want Checked 1", rep.state, rep.unreapedTotal())
+		}
+		// Reaped, and the WORK account faults.
+		c.taskCharges.(sharedFakeMap)[0] = make([]byte, sharedTaskChargeBytes)
+		c.taskAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 0, 0, 0, scope)}
+		c.workAccounts = sharedFakeMap{0: sharedOpaqueAccountBytes(40, 0, 1, 0, scope)}
+		return c, tick
+	}
+	c, tick := setup()
+	c.exitOverflow = sharedFakeMap{} // lookups fail
+	if rep := tick(); rep.unreapedTotal() != 1 || rep.state != SharedLeakChecked {
+		t.Fatalf("one failed read: state %v unreaped %d, want Checked 1", rep.state, rep.unreapedTotal())
+	}
+	tick()
+	if rep := tick(); rep.state != SharedLeakUnreadable || rep.unreapedTotal() != 0 {
+		t.Fatalf("three failed reads with a faulted account: state %v unreaped %d, want Unreadable 0", rep.state, rep.unreapedTotal())
+	}
+	if held := c.heldLeaks(); len(held) != 1 || held[0].Unreaped != 0 || held[0].State != SharedLeakUnreadable {
+		t.Fatalf("heldLeaks %+v, want slot 0 Unreadable with no unreaped count", held)
+	}
+
+	// Good overflow reads (reaped: 0) with the faulted account: NotDue, as before.
+	c, tick = setup()
+	c.exitOverflow = sharedFakeMap{0: sharedExitOverflowRaw(0, 0)}
+	for range 4 {
+		tick()
+	}
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakNotDue || rep.unreapedTotal() != 0 {
+		t.Fatalf("faulted account, good reads: state %v unreaped %d, want NotDue 0", rep.state, rep.unreapedTotal())
+	}
+}
+
+// TestRunLeakChecksExitedPastShareNoClassChange: an image without the
+// class-change maps skips the charge scan, but with the overflow map loaded
+// its count is still read and published. One failed read keeps the count;
+// three agree Unreadable and leave it out. Without the overflow map the polls
+// stay NotDue and nothing is listed.
+func TestRunLeakChecksExitedPastShareNoClassChange(t *testing.T) {
+	const scope = 0xf00
+	c := readableLeakCommander(scope, nil, 2, 0)
+	c.classChange = false
+	c.exitOverflow = sharedFakeMap{0: sharedExitOverflowRaw(1, 0)}
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)}
+	now := time.Unix(16_000_000, 0)
+	tick := func() sharedLeakReport {
+		now = now.Add(sharedLeakPollInterval)
+		c.runLeakChecks(context.Background(), now)
+		rep, _ := c.leakReport(0, scope)
+		return rep
+	}
+	for range 3 {
+		tick()
+	}
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakNotDue || rep.unreapedTotal() != 1 {
+		t.Fatalf("three good reads: state %v unreaped %d, want NotDue 1", rep.state, rep.unreapedTotal())
+	}
+	c.exitOverflow = sharedFakeMap{} // lookups fail
+	if rep := tick(); rep.state != SharedLeakNotDue || rep.unreapedTotal() != 1 {
+		t.Fatalf("one failed read: state %v unreaped %d, want NotDue 1", rep.state, rep.unreapedTotal())
+	}
+	tick()
+	if rep := tick(); rep.state != SharedLeakUnreadable || rep.unreapedTotal() != 0 {
+		t.Fatalf("three failed reads: state %v unreaped %d, want Unreadable 0", rep.state, rep.unreapedTotal())
+	}
+	if held := c.heldLeaks(); len(held) != 1 || held[0].Unreaped != 0 || held[0].State != SharedLeakUnreadable {
+		t.Fatalf("heldLeaks %+v, want slot 0 Unreadable with no unreaped count", held)
+	}
+
+	// No overflow map: NotDue as before, nothing listed.
+	c = readableLeakCommander(scope, nil, 2, 0)
+	c.classChange = false
+	c.exitOverflow = nil
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)}
+	for range 6 {
+		tick()
+	}
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakNotDue || rep.unreapedTotal() != 0 || len(c.heldLeaks()) != 0 {
+		t.Fatalf("no overflow map: state %v unreaped %d heldLeaks %+v, want NotDue 0 none", rep.state, rep.unreapedTotal(), c.heldLeaks())
 	}
 }

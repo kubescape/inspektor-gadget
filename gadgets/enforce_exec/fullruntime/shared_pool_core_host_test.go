@@ -176,3 +176,9 @@ func TestSharedOpaqueLocatorSuspendedEvalReaderHostDiagnostic(t *testing.T) {
 		"-DENFORCE_EXEC_SUSPENDED_WORK_READ_CANDIDATE=1",
 		"-DENFORCE_EXEC_SUSPENDED_EVAL_READER_DIAGNOSTIC=1")
 }
+
+// The exit's count of exited children whose tombstone could not be recorded
+// (full/shared_exit_overflow.h): exact-lifetime clear, no underflow.
+func TestSharedExitOverflowHostCandidate(t *testing.T) {
+	runSharedPoolCoreHostCandidate(t, "exit_overflow_candidate.c", "exit overflow host regressions: PASS")
+}

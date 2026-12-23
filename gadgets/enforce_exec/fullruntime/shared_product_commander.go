@@ -125,6 +125,12 @@ type productCommander struct {
 	// gauge of exited-but-unreaped TASK charges (a u64). nil or a read error
 	// leaves the share-full test unknown, never a false count.
 	exitAccounts sharedBytesMap
+	// exitOverflow (optional) is opaque_real_exit_overflow: per binding, the
+	// exited children whose tombstone the exit could not record (they keep
+	// their TASK charge and a LIVE owner until task_free) and the marks that
+	// could not be set (struct se_exit_overflow_gauge). nil or a read error
+	// leaves the count unknown, never zero.
+	exitOverflow sharedBytesMap
 	// taskCharges and workCharges (optional) are se_opaque_charges and
 	// se_opaque_work_charges: the TASK and WORK charge records the leak check
 	// reads for their cookies and cross-checks against taskMeta.
@@ -152,6 +158,10 @@ type sharedLeakWatch struct {
 	polls              []sharedLeakPoll
 	report             sharedLeakReport
 	withdrawn          bool // the route is WITHDRAWN but its range is still held
+	// exitFaultBase is the binding's exit overflow fault count at the first
+	// read of this scope (exitFaultSet): a later rise makes exitedHeld unknown.
+	exitFaultBase uint64
+	exitFaultSet  bool
 }
 
 // sharedLeakReport is the agreed per-binding leak result, copied into
@@ -178,6 +188,11 @@ type sharedLeakReport struct {
 	suspected                            uint64
 	unreapedLatch                        bool
 	watchUnreaped                        bool
+	// exitedHeld is the binding's exited children that keep their TASK charge
+	// because the exit could not record a tombstone (exitOverflow), read every
+	// tick; unreaped processes, never a leak. Valid only with exitedKnown.
+	exitedHeld  uint64
+	exitedKnown bool
 	// overLimitHeld: an Audit route of this scope had a TASK refusal, and a
 	// census has not yet read none of its unchecked processes left after the
 	// refusal window (observeBindingLeak). overLimitRunning is the last
@@ -240,6 +255,23 @@ func (c *productCommander) exitAccount(slot uint32) (unreaped uint64, known bool
 		return 0, false
 	}
 	return binary.LittleEndian.Uint64(raw), true
+}
+
+// sharedExitOverflowBytes is struct se_exit_overflow_gauge: held 0, faults 8.
+const sharedExitOverflowBytes = 16
+
+// exitOverflowAccount reads slot's struct se_exit_overflow_gauge
+// (opaque_real_exit_overflow). known is false when there is no map, a read
+// error or a short value.
+func (c *productCommander) exitOverflowAccount(slot uint32) (held, faults uint64, known bool) {
+	if c.exitOverflow == nil {
+		return 0, 0, false
+	}
+	raw, err := c.exitOverflow.LookupBytes(slot)
+	if err != nil || len(raw) < sharedExitOverflowBytes {
+		return 0, 0, false
+	}
+	return binary.LittleEndian.Uint64(raw[0:]), binary.LittleEndian.Uint64(raw[8:]), true
 }
 
 // sharedTaskChargeBytes and sharedWorkChargeBytes are struct se_oc_charge and
