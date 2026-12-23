@@ -326,7 +326,8 @@ func TestExitCreditBPFSource(t *testing.T) {
 		// S1: a disarmed gate still consumes the tombstone (no fallback).
 		"if (!real_owner_image_configured()) {\n#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n" +
 			"\t\t/* Consume a tombstone the armed exit left: a gate disarmed\n\t\t * between exit and free must not strand it. No fallback runs,\n" +
-			"\t\t * as before credit at exit. */\n\t\t(void)real_owner_exit_free(physical);\n#endif\n\t\treturn 0;\n\t}",
+			"\t\t * as before credit at exit. */\n\t\t(void)real_owner_exit_free(physical);\n" +
+			"\t\t(void)real_owner_exit_overflow_free(physical);\n#endif\n\t\treturn 0;\n\t}",
 		// The exit calls the production helpers.
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n#define SE_FC_EXIT_WITHDRAW(lease, physical) \\\n\tse_of_withdraw_directory((lease), (physical))\n" +
 			"#define SE_FC_EXIT_RECORD_DEATH(physical, lease) \\\n\tse_of_record_death((physical), (lease))\n",
@@ -351,7 +352,13 @@ func TestExitCreditBPFSource(t *testing.T) {
 		"#define SE_EXIT_TOMBSTONE_ENTRIES SE_PROFILE_EXIT_TOMBSTONES",
 		// task_free: the fallback is skipped only for a consumed tombstone.
 		"#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n" +
-			"\tif (real_owner_exit_free(physical))\n\t\treturn 0;\n#endif\n",
+			"\tif (real_owner_exit_free(physical))\n\t\treturn 0;\n" +
+			"\t(void)real_owner_exit_overflow_free(physical);\n#endif\n",
+		// An exited child whose tombstone the exit could not record is
+		// counted until its free clears that exact lifetime (status only).
+		"if (real_owner_exit_tomb_insert(key, physical->start_time,\n\t\t\t\t\tcharged / SE_OC_QUOTA, physical)) {\n" +
+			"\t\tse_xo_mark(charged, charged / SE_OC_QUOTA, value);\n\t\treturn 0;\n\t}",
+		"se_xo_clear(charged, charged / SE_OC_QUOTA, value);",
 		// task_free: a refused death of a task whose charge is still
 		// published at its key is counted, never silent.
 		"int death = se_of_record_death(physical, &lease);\n" +
@@ -383,7 +390,7 @@ func TestExitCreditBPFSource(t *testing.T) {
 		"bpf_map_delete_elem(&opaque_birth_receipts,&key);",
 		"const__u64*published=SE_OL_LOOKUP(&key);if(!published)return0;",
 		"__u64value=se_ol_load_scalar(published);if(!value)return0;",
-		"if(real_owner_exit_tomb_insert(key,physical->start_time,charged/SE_OC_QUOTA,physical))return0;",
+		"if(real_owner_exit_tomb_insert(key,physical->start_time,charged/SE_OC_QUOTA,physical)){se_xo_mark(charged,charged/SE_OC_QUOTA,value);return0;}",
 		"intdeath=SE_FC_EXIT_RECORD_DEATH(physical,&lease);",
 		"tomb->cookie=lease.cookie;tomb->locator=lease.locator;tomb->slot=lease.slot;",
 		"tomb->flags=flags;",
@@ -404,6 +411,8 @@ func TestExitCreditBPFSource(t *testing.T) {
 	for _, anchor := range []string{
 		"SEC(\"tp_btf/sched_process_exit\")", "} se_exit_tombstones SEC(\".maps\");", "} opaque_real_exit_accounts SEC(\".maps\");",
 		"} se_exit_held_watch SEC(\".maps\");", "#define SE_OR_TASK_HELD(",
+		"} se_exit_overflow_marks SEC(\".maps\");", "} opaque_real_exit_overflow SEC(\".maps\");",
+		"real_owner_exit_overflow_free(struct task_struct *physical)\n{",
 	} {
 		at := strings.Index(source, anchor)
 		guard := strings.LastIndex(source[:at], "#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE\n")

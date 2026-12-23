@@ -717,6 +717,40 @@ struct {
 	__type(key, __u32);
 	__type(value, __u64);
 } opaque_real_exit_accounts SEC(".maps");
+/* Exited children whose tombstone the exit could not record keep their
+ * TASK charge until task_free (full/shared_exit_overflow.h): the locator
+ * counted per TASK slot, and per binding the count and the marks that
+ * could not be set. Status only. */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, SE_PROFILE_TASKS);
+	__uint(map_flags, BPF_F_RDONLY);
+	__type(key, __u32);
+	__type(value, __u64);
+} se_exit_overflow_marks SEC(".maps");
+struct se_exit_overflow_gauge;
+static __always_inline __u64 *real_owner_xo_mark(__u32 slot);
+static __always_inline struct se_exit_overflow_gauge *
+real_owner_xo_gauge(__u32 account);
+#define SE_XO_MARK(slot) real_owner_xo_mark(slot)
+#define SE_XO_GAUGE(account) real_owner_xo_gauge(account)
+#include "shared_exit_overflow.h"
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, SE_PROFILE_BINDINGS);
+	__uint(map_flags, BPF_F_RDONLY);
+	__type(key, __u32);
+	__type(value, struct se_exit_overflow_gauge);
+} opaque_real_exit_overflow SEC(".maps");
+static __always_inline __u64 *real_owner_xo_mark(__u32 slot)
+{
+	return bpf_map_lookup_elem(&se_exit_overflow_marks, &slot);
+}
+static __always_inline struct se_exit_overflow_gauge *
+real_owner_xo_gauge(__u32 account)
+{
+	return bpf_map_lookup_elem(&opaque_real_exit_overflow, &account);
+}
 /* Per TASK slot: the charge (cookie) a reaper visit found DEAD with its
  * death lease held and no accounted holder, first seen at since (ktime);
  * counted once HELD_STUCK (real_owner_exit_held_watch). */
@@ -4227,10 +4261,13 @@ int BPF_PROG(opaque_real_owner_child_exit_candidate,
 		real_owner_exit_count(REAL_OWNER_EXIT_TOMB_FAULT);
 		return 0;
 	}
-	/* Overflow, busy, blocked: the TASK is untouched; task_free settles it. */
+	/* Overflow, busy, blocked: the TASK is untouched; task_free settles it.
+	 * The exited child keeps its charge until then: counted (status only). */
 	if (real_owner_exit_tomb_insert(key, physical->start_time,
-					charged / SE_OC_QUOTA, physical))
+					charged / SE_OC_QUOTA, physical)) {
+		se_xo_mark(charged, charged / SE_OC_QUOTA, value);
 		return 0;
+	}
 	struct real_owner_exit_tombstone *tomb =
 		bpf_map_lookup_elem(&se_exit_tombstones, &key);
 	if (!tomb) {
@@ -4514,6 +4551,26 @@ real_owner_exit_free(struct task_struct *physical)
 	return 1;
 }
 #endif
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE
+/* Clear the exit's past-share count of this task (se_xo_mark), keyed by the
+ * charge still published at its key: run at free before the death settles
+ * it, armed or not. */
+static __attribute__((noinline)) int
+real_owner_exit_overflow_free(struct task_struct *physical)
+{
+	__u64 key = (__u64)physical;
+	const __u64 *published = SE_OL_LOOKUP(&key);
+	if (!published)
+		return 0;
+	__u64 value = se_ol_load_scalar(published);
+	__u32 charged = 0;
+	if (!value || se_ol_decode(value, &charged) != SE_OL_OK ||
+	    charged >= SE_OL_TASKS)
+		return 0;
+	se_xo_clear(charged, charged / SE_OC_QUOTA, value);
+	return 0;
+}
+#endif
 /* Exact physical death is the only source of the DEAD transition. This
  * callback settles exec/reader and certifies an empty native owner account.
  * Nonempty native refs remain pending for a future source-owned closer. It
@@ -4534,6 +4591,7 @@ int BPF_PROG(opaque_real_owner_child_final_free_candidate,
 		 * between exit and free must not strand it. No fallback runs,
 		 * as before credit at exit. */
 		(void)real_owner_exit_free(physical);
+		(void)real_owner_exit_overflow_free(physical);
 #endif
 		return 0;
 	}
@@ -4548,6 +4606,7 @@ int BPF_PROG(opaque_real_owner_child_final_free_candidate,
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_EXIT_CREDIT_CANDIDATE
 	if (real_owner_exit_free(physical))
 		return 0;
+	(void)real_owner_exit_overflow_free(physical);
 #endif
 	struct se_of_lease lease = {};
 	/* On failure the receipt survives and a reused address is quarantined:

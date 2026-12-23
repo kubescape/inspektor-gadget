@@ -125,6 +125,7 @@ const (
 	sharedTaskAccountsMap = "se_opaque_accounts"
 	sharedWorkAccountsMap = "se_opaque_work_accounts"
 	sharedExitAccountsMap = "opaque_real_exit_accounts"
+	sharedExitOverflowMap = "opaque_real_exit_overflow"
 	sharedTaskChargesMap  = "se_opaque_charges"
 	sharedWorkChargesMap  = "se_opaque_work_charges"
 	sharedTaskMetaMap     = "se_opaque_meta"
@@ -149,6 +150,7 @@ func (p *sharedLiveProductPublisher) withAccounts(gc operators.GadgetContext) *s
 	cmd.taskAccounts = borrow(sharedTaskAccountsMap)
 	cmd.workAccounts = borrow(sharedWorkAccountsMap)
 	cmd.exitAccounts = borrow(sharedExitAccountsMap)
+	cmd.exitOverflow = borrow(sharedExitOverflowMap)
 	cmd.taskCharges = borrow(sharedTaskChargesMap)
 	cmd.workCharges = borrow(sharedWorkChargesMap)
 	cmd.taskMeta = borrow(sharedTaskMetaMap)

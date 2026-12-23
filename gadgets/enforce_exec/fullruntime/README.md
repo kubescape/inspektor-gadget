@@ -2644,6 +2644,31 @@ gauge that stays at its share after that does not start the check again (a new
 own-limit refusal does). It does not track which cgroup a live owner runs in: see
 gap 5 (migration relabel) below.
 
+**Exited children past the tombstone share (status only).** An exited child
+whose tombstone the exit cannot record (the binding's tombstone share is full,
+the map is full, a busy bucket, an earlier lifetime's tombstone) keeps its
+TASK charge and its LIVE owner meta until `task_free`, so the leak check above
+reads it as a live owner. The exit therefore marks the child's TASK slot with
+its locator (`se_exit_overflow_marks`) and raises its binding's gauge
+(`opaque_real_exit_overflow`, struct `se_exit_overflow_gauge`,
+`full/shared_exit_overflow.h`); `task_free` clears the mark of that exact
+locator, armed or not, before the death settles the charge, and only the
+compare-and-swap winner lowers the gauge, so it cannot underflow and a
+recycled slot is never lowered twice. A slot found already marked is not
+overwritten and counts a fault instead. The publisher reads the gauge on every
+leak tick and adds it to `SharedBindingStatus.Unreaped` and the node's held
+leak list (unreaped processes, never a leak); while it is above 0 the check
+stays due and the unreaped mark above is kept. A gauge that cannot be read, or
+a fault counted after the scope's first read, makes the count unknown: the
+check reports Unreadable, never 0. Nothing here changes a verdict, a charge or
+a return. Measured on 6.12.113 (`TestExitedPastTombstoneShareAttached`, 128
+profile, 4,240 children never reaped): Unreaped 127 (the TASK use 128 of 128,
+one of them the parent) within 4 s, still 127 after 75 s with the node Ready
+and not Degraded, 0 within 4 s of the reap. The children are not in the
+container's `cgroup.threads`, so the class-change census does not see them
+(`cgroup_exit` moves an exiting task to its css_set's dying list, which
+`cgroup.threads` does not list).
+
 Known limit (status only): held TASK slots count as unreaped while the
 binding's exit gauge was at its share. That mark clears when three readable
 polls see no held TASK slot, or on a poll interval with no check due and the

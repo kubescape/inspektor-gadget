@@ -355,6 +355,10 @@ func sharedExitCreditGeometry(p SharedProfile) map[string]operators.NativeMapRes
 		"se_exit_tombstones":        {Type: uint32(ebpf.Hash), KeySize: 8, ValueSize: 40, MaxEntries: uint32(p.exitTombstones()), Flags: unix.BPF_F_RDONLY},
 		"opaque_real_exit_accounts": {Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 8, MaxEntries: uint32(p.Bindings), Flags: unix.BPF_F_RDONLY},
 		"opaque_real_exit_credit":   {Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 8, MaxEntries: ExitCreditCounters, Flags: unix.BPF_F_RDONLY},
+		// Exited children whose tombstone could not be recorded: the locator
+		// per TASK slot, and per binding struct se_exit_overflow_gauge.
+		"se_exit_overflow_marks":    {Type: uint32(ebpf.Array), KeySize: 4, ValueSize: 8, MaxEntries: uint32(p.Tasks), Flags: unix.BPF_F_RDONLY},
+		"opaque_real_exit_overflow": {Type: uint32(ebpf.Array), KeySize: 4, ValueSize: sharedExitOverflowBytes, MaxEntries: uint32(p.Bindings), Flags: unix.BPF_F_RDONLY},
 	}
 }
 

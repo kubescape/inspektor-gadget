@@ -197,9 +197,15 @@ type SharedBindingStatus struct {
 	StalledActive bool
 	// TaskUsed/WorkUsed and TaskLimit/WorkLimit back the limit text ("128 of
 	// 128"); TaskLimit/WorkLimit are the profile's PerBinding.Tasks/.Scratch.
-	// Unreaped is this binding's exited-but-unreaped TASK charges (the
-	// opaque_real_exit_accounts gauge), meaningful only when the TASK share is
-	// full. All three are 0 when their source could not be read.
+	// Unreaped is this binding's exited children, not yet reaped by their
+	// parent, that still hold a TASK charge: those whose tombstone the exit
+	// could not record (opaque_real_exit_overflow, read every tick), plus held
+	// charges with no live owner while the tombstone share is full (the leak
+	// check). An exited child inside the tombstone share holds no TASK charge
+	// (opaque_real_exit_accounts) and is not counted. When the first count
+	// cannot be read, or a mark could not be set during this scope, it is
+	// left out and the leak check reports LeakState Unreadable (unknown, never
+	// 0). All three are 0 when their source could not be read.
 	TaskUsed, WorkUsed   uint64
 	TaskLimit, WorkLimit uint64
 	Unreaped             uint64
@@ -771,7 +777,7 @@ func (s *BindingSession) Inspect() SharedBindingStatus {
 					status.RefusedTaskActive, status.RefusedWorkActive = rep.refusedTaskActive, rep.refusedWorkActive
 					status.StalledActive = rep.stalledActive
 				}
-				status.TaskUsed, status.WorkUsed, status.Unreaped = rep.taskUsed, rep.workUsed, rep.unreaped
+				status.TaskUsed, status.WorkUsed, status.Unreaped = rep.taskUsed, rep.workUsed, rep.unreapedTotal()
 				status.TaskLimit, status.WorkLimit = n.config.Profile.PerBinding.Tasks, n.config.Profile.PerBinding.Scratch
 				status.LeakState, status.SuspectedLeaks = rep.state, rep.suspected
 			}
