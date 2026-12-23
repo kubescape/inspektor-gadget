@@ -1614,7 +1614,7 @@ func (e *sharedLiveExitCredit) softWindow(v ExitCreditVerdict) error {
 // the sweep running at the rise may have visited the slot before) closes it.
 func (e *sharedLiveExitCredit) syncWindow(v ExitCreditVerdict) bool {
 	var stats ReaperStats
-	var err error = errors.New("no reaper")
+	err := errors.New("no reaper")
 	if e.sweep != nil {
 		stats, err = e.sweep()
 	}
