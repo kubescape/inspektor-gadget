@@ -129,6 +129,16 @@ static __always_inline bool gadget_should_discard_data_current()
 // space. 0 when it is not known.
 const volatile __u32 gadget_host_netns = 0;
 
+// With nested containers, the network namespaces that hold a nested
+// container. User space replaces it with the map of pkg/nestedcontainers.
+// Keep compatible with NetnsMapSpec there.
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__type(key, __u32);
+	__type(value, __u32);
+	__uint(max_entries, 4096);
+} gadget_nested_netns_map SEC(".maps");
+
 // gadget_should_discard_data_by_skb returns true if the gadget should skip this
 // event based on the fields of the skb_val struct.
 //
@@ -160,13 +170,20 @@ gadget_should_discard_data_by_skb(struct gadget_socket_value *skb_val)
 // A nested container with a network namespace of its own sends its packets
 // through the network namespace of the selected container, where no socket
 // matches them. So with nested containers and no process filter, a packet
-// without socket record is kept, except in the network namespace of the host:
-// that one forwards the packets of every container of the node. When the
-// network namespace of the host is not known, the packet is dropped.
+// without socket record is kept in a network namespace that holds a nested
+// container (gadget_nested_netns_map), except in the network namespace of the
+// host: that one forwards the packets of every container of the node. When
+// the network namespace of the host is not known, the packet is dropped.
+//
+// In a network namespace without nested container the packet is dropped, as
+// without the option: a node that has no nested container gets no more
+// events than before.
 static __always_inline bool
 gadget_should_discard_packet(const struct __sk_buff *skb,
 			     struct gadget_socket_value *skb_val)
 {
+	__u32 netns;
+
 	if (skb_val || !gadget_filter_by_mntns || !gadget_filter_nested)
 		return gadget_should_discard_data_by_skb(skb_val);
 
@@ -176,7 +193,11 @@ gadget_should_discard_packet(const struct __sk_buff *skb,
 
 	// cb[0] is the network namespace the gadget runs in, set by the
 	// dispatcher.
-	return gadget_host_netns == 0 || skb->cb[0] == gadget_host_netns;
+	netns = skb->cb[0];
+	if (gadget_host_netns == 0 || netns == gadget_host_netns)
+		return true;
+
+	return !bpf_map_lookup_elem(&gadget_nested_netns_map, &netns);
 }
 
 #endif

@@ -133,6 +133,18 @@ func TestMapSpec(t *testing.T) {
 	require.Equal(t, int(MapSpec.ValueSize), binary.Size(Entry{}))
 }
 
+// TestNetnsMapSpec keeps NetnsMapSpec equal to the map of the eBPF object.
+func TestNetnsMapSpec(t *testing.T) {
+	spec, err := loadNestedmntns()
+	require.NoError(t, err)
+	m := spec.Maps[gadgets.NestedNetnsMapName]
+	require.NotNil(t, m)
+	require.Equal(t, NetnsMapSpec.Type, m.Type)
+	require.Equal(t, NetnsMapSpec.KeySize, m.KeySize)
+	require.Equal(t, NetnsMapSpec.ValueSize, m.ValueSize)
+	require.Equal(t, NetnsMapSpec.MaxEntries, m.MaxEntries)
+}
+
 func TestEdgesFromProcs(t *testing.T) {
 	const host = 1
 	procs := map[int]procInfo{
@@ -240,6 +252,7 @@ func TestStartWithoutHostNetns(t *testing.T) {
 	SetFilterVars(vars)
 	require.Equal(t, fakeVarSetter{
 		gadgets.NestedMntNsMapName: Map(),
+		gadgets.NestedNetnsMapName: NetnsMap(),
 		gadgets.FilterNestedName:   true,
 		gadgets.HostNetnsName:      uint32(0),
 	}, vars, "the packet filter drops packets without a socket record when it gets 0")
@@ -274,6 +287,7 @@ func TestTracker(t *testing.T) {
 	SetFilterVars(vars)
 	require.Equal(t, fakeVarSetter{
 		gadgets.NestedMntNsMapName: Map(),
+		gadgets.NestedNetnsMapName: NetnsMap(),
 		gadgets.FilterNestedName:   true,
 		gadgets.HostNetnsName:      uint32(st.Ino),
 	}, vars)
@@ -282,6 +296,14 @@ func TestTracker(t *testing.T) {
 	// container, and what it starts plays the nested containers.
 	runner := utils.NewRunnerWithTest(t, nil)
 	isRunner := func(m uint64) bool { return m == runner.Info.MountNsID }
+
+	// The children below are started by the runner, in its network
+	// namespace.
+	ownNetns := uint32(runner.Info.NetworkNsID)
+	hasNetns := func() bool {
+		var v uint32
+		return NetnsMap().Lookup(ownNetns, &v) == nil
+	}
 
 	t.Run("a namespace created from the host has no entry", func(t *testing.T) {
 		hostNs, err := hostMntns()
@@ -299,8 +321,11 @@ func TestTracker(t *testing.T) {
 	}
 	for name, startChild := range starters {
 		t.Run("a namespace created from a container with "+name, func(t *testing.T) {
+			// What an earlier case or the scan left.
+			NetnsMap().Delete(ownNetns)
 			child := startChild(t, runner)
 			require.NotEqual(t, runner.Info.MountNsID, child.MntnsID)
+			require.True(t, hasNetns(), "the network namespace the nested namespace was created in is recorded")
 
 			require.Equal(t, runner.Info.MountNsID, ancestorsOf(t, child.MntnsID)[0])
 
@@ -404,7 +429,59 @@ func newTestTracker(t *testing.T) *tracker {
 	m, err := ebpf.NewMap(&spec)
 	require.NoError(t, err)
 	t.Cleanup(func() { m.Close() })
-	return &tracker{nested: m, gone: make(map[uint64]goneEntry)}
+	netnsSpec := NetnsMapSpec
+	n, err := ebpf.NewMap(&netnsSpec)
+	require.NoError(t, err)
+	t.Cleanup(func() { n.Close() })
+	return &tracker{nested: m, netns: n, hostNetns: 1, gone: make(map[uint64]goneEntry), netnsGone: make(map[uint32]bool)}
+}
+
+func TestSyncNetns(t *testing.T) {
+	tr := newTestTracker(t)
+	has := func(netns uint32) bool {
+		var v uint32
+		return tr.netns.Lookup(netns, &v) == nil
+	}
+	require.NoError(t, tr.nested.Put(uint64(10), Entry{Gen: 1}))
+	require.NoError(t, tr.netns.Put(uint32(200), uint32(1))) // added by a program
+	require.NoError(t, tr.netns.Put(uint32(300), uint32(1))) // holds no nested container any more
+
+	inUse := map[uint64]map[uint32]bool{
+		10: {100: true, 200: true, 1: true}, // has an entry; 1 is the host
+		11: {400: true},                     // no entry: an ordinary container
+	}
+
+	// Without the namespaces in use nothing is touched.
+	tr.syncNetns(nil)
+	require.True(t, has(300))
+	require.Empty(t, tr.netnsGone)
+
+	tr.syncNetns(inUse)
+	require.True(t, has(100), "the network namespace of a task in a namespace with an entry is added")
+	require.True(t, has(200))
+	require.False(t, has(1), "the network namespace of the host is never added")
+	require.False(t, has(400), "a container without nested namespace is not added")
+	require.True(t, has(300), "not deleted the first time it is found unused")
+
+	// Added by a program between the two runs, then seen in use.
+	require.NoError(t, tr.netns.Put(uint32(500), uint32(1)))
+	tr.syncNetns(inUse)
+	require.False(t, has(300), "deleted the second time in a row")
+	require.True(t, has(500))
+	inUse[10][500] = true
+	tr.syncNetns(inUse)
+	tr.syncNetns(inUse)
+	require.True(t, has(500), "found in use by the next run, so kept")
+	require.Empty(t, tr.netnsGone)
+
+	// The entry goes: its network namespaces follow.
+	require.NoError(t, tr.nested.Delete(uint64(10)))
+	tr.syncNetns(inUse)
+	tr.syncNetns(inUse)
+	require.False(t, has(100))
+	require.False(t, has(200))
+	require.False(t, has(500))
+	require.Empty(t, tr.netnsGone)
 }
 
 func TestCleanup(t *testing.T) {

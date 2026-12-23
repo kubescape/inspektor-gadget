@@ -31,6 +31,7 @@ func TestDisableNestedFilterWithoutMapShrinks(t *testing.T) {
 		return &ebpf.CollectionSpec{Maps: map[string]*ebpf.MapSpec{
 			gadgets.NestedMntNsMapName: {Type: ebpf.Hash, KeySize: 8, ValueSize: 8, MaxEntries: 16384},
 			gadgets.MntNsFilterMapName: {Type: ebpf.Hash, KeySize: 8, ValueSize: 4, MaxEntries: 1024},
+			gadgets.NestedNetnsMapName: {Type: ebpf.LRUHash, KeySize: 4, ValueSize: 4, MaxEntries: 4096},
 		}}
 	}
 
@@ -39,11 +40,19 @@ func TestDisableNestedFilterWithoutMapShrinks(t *testing.T) {
 	disableNestedFilterWithoutMap(spec, map[string]*ebpf.Map{})
 	require.Equal(t, uint32(1), spec.Maps[gadgets.NestedMntNsMapName].MaxEntries)
 	require.Equal(t, uint32(1024), spec.Maps[gadgets.MntNsFilterMapName].MaxEntries)
+	require.Equal(t, uint32(1), spec.Maps[gadgets.NestedNetnsMapName].MaxEntries)
 
 	// Replaced by the map of the tracker: the spec must stay compatible.
 	spec = newSpec()
 	disableNestedFilterWithoutMap(spec, map[string]*ebpf.Map{gadgets.NestedMntNsMapName: nil})
 	require.Equal(t, uint32(16384), spec.Maps[gadgets.NestedMntNsMapName].MaxEntries)
+	require.Equal(t, uint32(1), spec.Maps[gadgets.NestedNetnsMapName].MaxEntries,
+		"not replaced: the gadget keeps no packet without socket record")
+
+	// Both replaced.
+	spec = newSpec()
+	disableNestedFilterWithoutMap(spec, map[string]*ebpf.Map{gadgets.NestedMntNsMapName: nil, gadgets.NestedNetnsMapName: nil})
+	require.Equal(t, uint32(4096), spec.Maps[gadgets.NestedNetnsMapName].MaxEntries)
 
 	// A gadget image built before the map existed.
 	old := &ebpf.CollectionSpec{Maps: map[string]*ebpf.MapSpec{}}
