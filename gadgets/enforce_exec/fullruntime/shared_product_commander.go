@@ -99,6 +99,9 @@ type productCommander struct {
 	// census command; SharedClassChangeAnnotation). classRefusals keeps each
 	// slot's last class-change refusal (ClassChangeEligibility).
 	classChange bool
+	// overLimitCensus replaces census for the over-limit hold (tests); nil
+	// uses census.
+	overLimitCensus func(ctx context.Context, slot uint32, cgroup uint64) (SharedClassChangeCensus, error)
 	// k3Misses reads the kernel recursion misses of the K3 setns target
 	// stash (sharedSetnsStashMisses). nil with classChange: every
 	// census is history unknown.
@@ -175,6 +178,14 @@ type sharedLeakReport struct {
 	suspected                            uint64
 	unreapedLatch                        bool
 	watchUnreaped                        bool
+	// overLimitHeld: an Audit route of this scope had a TASK refusal, and a
+	// census has not yet read none of its unchecked processes left after the
+	// refusal window (observeBindingLeak). overLimitRunning is the last
+	// census count (Untracked + Unreadable), meaningful only with
+	// overLimitKnown: false when the census could not be read.
+	overLimitHeld    bool
+	overLimitRunning uint64
+	overLimitKnown   bool
 }
 
 // workAccount reads the slot's WORK account (used evaluation slots, fault flag)
