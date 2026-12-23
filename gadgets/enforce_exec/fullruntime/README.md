@@ -390,7 +390,10 @@ binary) that pins `sysconf(_SC_MINSIGSTKSZ)` to 16384 and
 `sysconf(_SC_SIGSTKSZ)` to 65536 for clang. These are larger than the
 `AT_MINSIGSTKSZ` of any current CPU, so the signal stack is never smaller
 than the kernel needs. The script fails unless the loader binds libLLVM's
-`sysconf` to the preload.
+`sysconf` to the preload. Both `/src/out` and `/src/preload` are private to
+one run: the script creates them with an exclusive `mkdir`, refuses to build
+when one exists or when OUTDIR lies inside one, and at exit removes only the
+files it wrote and then the empty directories.
 A change that adds, removes or renames a map or a program regenerates
 `shared_product_manifest.go` by hand (`internal/genproductmanifest`, which
 requires the same map and program name sets on both architectures).

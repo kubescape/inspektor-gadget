@@ -82,6 +82,10 @@ bpf=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$bpf/../../../.." && pwd)
 testdata=$repo/gadgets/enforce_exec/fullruntime/testdata
 out=${1:-$(mktemp -d)}
+for dir in "$CANON_OUT" "${CANON_PRELOAD%/*}"; do
+	[[ $(realpath -m -- "$out")/ != "$dir/"* ]] ||
+		{ echo "OUTDIR $out is inside $dir, this script's private staging directory" >&2; exit 2; }
+done
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd)
 
@@ -203,7 +207,30 @@ fi
 #     AT_MINSIGSTKSZ, so the signal stack is never smaller than the kernel
 #     needs. It is never committed as a binary, and the build fails unless
 #     clang's libLLVM binds sysconf to it.
-mkdir -p -- "${CANON_PRELOAD%/*}"
+# Both staging directories are private to this run: created here with an
+# exclusive mkdir (an existing one, an artifact mount or the leftover of a
+# killed run, is refused, never written into or removed), and at exit only
+# the files this run wrote are removed, then the empty directories.
+staged=()
+# shellcheck disable=SC2317 # called by the EXIT trap
+unstage() {
+	local dir p
+	for dir in "${staged[@]}"; do
+		if [[ $dir == "$CANON_OUT" ]]; then
+			for p in "${PROFILES[@]}"; do rm -f -- "$CANON_OUT/${p%% *}.bpf.o"; done
+		else
+			rm -f -- "$CANON_PRELOAD" "${CANON_PRELOAD%.so}.c"
+		fi
+		rmdir -- "$dir"
+	done
+}
+trap unstage EXIT
+for dir in "$CANON_OUT" "${CANON_PRELOAD%/*}"; do
+	mkdir -p -- "${dir%/*}"
+	mkdir -- "$dir" ||
+		{ echo "$dir exists; it is this script's private staging directory (remove it if no build is running)" >&2; exit 1; }
+	staged+=("$dir")
+done
 cat >"${CANON_PRELOAD%.so}.c" <<'PRELOAD'
 #include <unistd.h>
 
@@ -235,7 +262,6 @@ for profile in "${PROFILES[@]}"; do
 	# run's object; it is kept only when this run fails.
 	rm -f -- "$out/$name.rebuilt.bpf.o"
 	build() {
-		rm -rf -- "$CANON_OUT" && mkdir -p -- "$CANON_OUT"
 		# shellcheck disable=SC2046 # q prints separate flags
 		env -i "${CLANG_ENV[@]}" setarch -R "$clang" -target bpf -O2 -g -D"__TARGET_ARCH_$TARGET_ARCH" \
 			"${BASE[@]}" "${PKG[@]}" $(q "$task" "$work") \
