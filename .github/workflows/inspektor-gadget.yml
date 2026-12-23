@@ -1651,17 +1651,24 @@ jobs:
     - name: Refuse an existing staging directory and keep its files
       run: |
         # The builds above removed their private staging directories.
-        test ! -e /src/out && test ! -e /src/preload
-        mkdir /src/out && echo keep >/src/out/sentinel
+        # One command per line: under sh -e a failed test on the left of && does
+        # not stop the step.
+        test ! -e /src/out
+        test ! -e /src/preload
+        mkdir /src/out
+        echo keep >/src/out/sentinel
         for outdir in /src/out /src/out/amd64 /tmp/staging-test; do
           if ENFORCE_EXEC_PRODUCT_ARCH=amd64 gadgets/enforce_exec/fullruntime/bpf/build-product.sh --check "$outdir"; then
             echo "built into $outdir although /src/out exists" >&2
             exit 1
           fi
-          test "$(ls -A /src/out)" = sentinel && test "$(cat /src/out/sentinel)" = keep
+          test "$(ls -A /src/out)" = sentinel
+          test "$(cat /src/out/sentinel)" = keep
           test ! -e /src/preload
         done
-        rm -r /src/out
+        # rmdir fails if any other file appeared.
+        rm /src/out/sentinel
+        rmdir /src/out
     # The bare Debian container has no CA bundle, so Go cannot fetch modules
     # over TLS. Installed after the object check, so it cannot affect the
     # pinned toolchain or the object bytes.
