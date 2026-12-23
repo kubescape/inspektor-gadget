@@ -258,14 +258,15 @@ func markLive(c *[ExitCreditCounters]uint64) {
 }
 
 // TestSharedProductExitCreditRouting: the credit-at-exit witness routes
-// the two soft causes (an account-overflow-only window, and the high-water mark
-// alone) to Degraded (the node stays Ready), and every hard cause - alone or
+// the soft causes (an account-overflow-only window, the high-water mark alone,
+// and a pending synchronous TASK return) to Degraded (the node stays Ready), and every hard cause - alone or
 // together with a soft cause - to NotReady. The hard-with-soft rows are the
 // mutant guards for SoftDegradedOnly: drop its Faults==0 term and every
 // fault+soft row wrongly degrades; drop the hard==0 term and every
 // refused/slow-path+soft row wrongly degrades; drop the AccountOverflowed term
 // and "account overflow" wrongly sticks NotReady; drop the HighWater term and
-// "high-water mark" wrongly sticks NotReady.
+// "high-water mark" wrongly sticks NotReady; drop the TaskSyncPended term and
+// "task-sync-pending" wrongly sticks NotReady.
 func TestSharedProductExitCreditRouting(t *testing.T) {
 	soft := map[string]func(*[ExitCreditCounters]uint64){
 		"account-overflow": func(c *[ExitCreditCounters]uint64) {
@@ -274,6 +275,11 @@ func TestSharedProductExitCreditRouting(t *testing.T) {
 			c[ExitCreditAccountOverflow] += 2
 		},
 		"high-water mark": markLive,
+		"task-sync-pending": func(c *[ExitCreditCounters]uint64) {
+			c[ExitCreditInserted] += 3
+			c[ExitCreditSettled] += 3
+			c[ExitCreditTaskSyncPending]++
+		},
 	}
 	// Every hard cause: each alone is NotReady, and each paired with a soft
 	// cause is still NotReady (the hard cause wins).

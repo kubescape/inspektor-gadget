@@ -1139,8 +1139,12 @@ User-approved G025 capacity thresholds:
     or had already returned the charge: benign), `task-sync-pending` (a
     slow path: the credit waits for the reaper) and `task-sync-fault`,
     `task-sync-stuck` (a TASK claim held for a second: a lost release; the
-    slot stays charged). Pending, fault and stuck make the exit-credit
-    window Degraded, a sticky node fault.
+    slot stays charged). A pending return is a soft cause: the node is
+    Degraded until the reaper returns the credit (the first clean sweep
+    after it, see the node-health split below) and NotReady once the reaper
+    has found that charge returnable but not returned for
+    `reapTaskLateAfter` (5 s; the charge is quarantined). Fault and stuck
+    make the exit-credit window Degraded, a sticky node fault.
   - Cost (`verified_insns`, product object): the exit program 29,512 ->
     43,953 on 6.18 (43,809 on 6.12), the `task_free` program 33,019 ->
     76,845 (76,384), the reap command +91. The largest program,
@@ -1786,10 +1790,10 @@ User-approved G025 capacity thresholds:
   path or fault is Degraded. `TASK_FREED` wakeups are counted, never reaped.
   Node-health split (`sharedLiveExitCredit.check`/`softWindow` and
   `ExitCreditVerdict.SoftDegradedOnly` in `shared_host.go`/`exit_credit.go`).
-  Two **soft** causes, each a windowed Degraded for `FailClosedRateDegradedWindow`
-  (60 s) and then healthy, never a sticky node fault (`ErrSharedExitCreditDegraded`,
-  never latched so a later real fault is still seen), so one container cannot take
-  the node NotReady or keep it so:
+  Three **soft** causes, each a windowed Degraded and then healthy, never a
+  sticky node fault (`ErrSharedExitCreditDegraded`, never latched so a later real
+  fault is still seen), so one container cannot take the node NotReady or keep it
+  so. The first two are windowed for `FailClosedRateDegradedWindow` (60 s):
     - **account-overflow alone** - one binding's own exit-tombstone share
       (`SE_EXIT_TOMBSTONE_ACCOUNT`, 4096) full of its own exited, not-yet-reaped
       processes. Windowed from the last refusal.
@@ -1814,10 +1818,21 @@ User-approved G025 capacity thresholds:
       more than 2 × 4096. A new container in a recycled range therefore starts
       with the share that is left (`shared_exit_credit_recycle_test.go` pins
       both: no other writer of that map, and delete before decrement).
+    - **a pending synchronous TASK return** (`task-sync-pending`): a dead
+      task's credit left to the reaper. Degraded from the check that sees the
+      count rise until the reaper completes a clean sweep that started after
+      that check (`ReaperStats.SweepClean`, two `SweepGen` later): every TASK
+      charge read, no lease-free charge in a terminal phase still not
+      returnable after its visit (`TaskNotYet` 0) and every lease count
+      (`se_ol_meta.active_leases`) read. An unclean sweep or an unreadable
+      reaper keeps it open. The reaper ages each such late charge per slot and
+      quarantines one late for `reapTaskLateAfter` (5 s): a reaper fault,
+      NotReady at the next check. A charge read failure stops the reaper
+      (NotReady); an unreadable lease count keeps the charge aging.
   Every other slow path or fault (whole-map overflow, stale, lease-fault,
   held-stuck, tomb-fault, unsettled-fault, busy, blocked, dir-pending, an
   unreadable or inconsistent witness) stays a sticky NotReady until the node
-  stops; either soft cause together with any of them is NotReady too.
+  stops; any soft cause together with any of them is NotReady too.
   - Lifetime: a tombstone an earlier lifetime at the same address left
     behind (failed delete, missed `task_free`) is never trusted. At exit any
     tombstone at the key is an earlier lifetime's (the exit fires once per

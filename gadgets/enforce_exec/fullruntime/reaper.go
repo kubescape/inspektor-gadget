@@ -129,6 +129,12 @@ const (
 	// reapRetryEvery, at most reapRetryLimit times, then left to the sweep.
 	reapRetryEvery = time.Millisecond
 	reapRetryLimit = 64
+	// reapTaskLateAfter is how long a lease-free TASK charge in a terminal
+	// phase may stay not returnable before the sweep quarantines it: its
+	// credit is then lost to the node (NotReady). A pending synchronous TASK
+	// return leaves such a charge to the reaper, which returns it within a
+	// sweep or two.
+	reapTaskLateAfter = 5 * time.Second
 )
 
 // ReaperDefaultSweep is the fallback sweep period (user decision, G019).
@@ -191,9 +197,15 @@ type ReapFault struct {
 	Cookie   uint64
 	Code     uint32
 	Progress bool
+	// Late is set for a lease-free TASK charge in a terminal phase that the
+	// sweeps found not yet returnable for reapTaskLateAfter (Code is 0).
+	Late time.Duration
 }
 
 func (f ReapFault) String() string {
+	if f.Late > 0 {
+		return fmt.Sprintf("%s slot %d cookie %d: not returned %s after it became returnable", f.Kind, f.Slot, f.Cookie, f.Late.Round(time.Millisecond))
+	}
 	what := "fault"
 	if f.Progress {
 		what = "unbounded progress"
@@ -239,6 +251,20 @@ type ReaperStats struct {
 	// largest event-driven latency.
 	Latency    [len(ReapLatencyBuckets) + 1]uint64
 	MaxLatency time.Duration
+	// SweepGen is the number of completed sweeps (Sweeps), and TaskNotYet
+	// and SweepClean describe the last one: TaskNotYet is its late TASK
+	// charges (lease-free, in a terminal phase, still not returnable after
+	// its visit), and SweepClean is true when it found none and read every
+	// lease count it needed. Only a clean sweep proves that no dead task's
+	// credit is still owed.
+	SweepGen   uint64
+	TaskNotYet int
+	SweepClean bool
+	// Late is the TASK charges late now, and MaxLate the longest a charge
+	// stayed late before it was returned or quarantined (a charge late for
+	// reapTaskLateAfter is quarantined).
+	Late    int
+	MaxLate time.Duration
 }
 
 // Degraded reports whether any charge faulted since the reaper started: its
@@ -249,8 +275,8 @@ func (s ReaperStats) Degraded() bool {
 
 // String renders the counters and the latency histogram.
 func (s ReaperStats) String() string {
-	out := fmt.Sprintf("events=%d drops=%d sweeps=%d event-reaps=%d sweep-reaps=%d retries=%d expired=%d tasks=%d works=%d freed=%d faulted=%d quarantined=%d claim-held=%d settled=%d max=%s hist=[",
-		s.Events, s.Drops, s.Sweeps, s.EventReaps, s.SweepReaps, s.Retries, s.Expired, s.Tasks, s.Works, s.Freed, s.Faulted, s.Quarantined, s.ClaimHeld, s.Settled, s.MaxLatency)
+	out := fmt.Sprintf("events=%d drops=%d sweeps=%d event-reaps=%d sweep-reaps=%d retries=%d expired=%d tasks=%d works=%d freed=%d faulted=%d quarantined=%d claim-held=%d settled=%d late=%d max-late=%s max=%s hist=[",
+		s.Events, s.Drops, s.Sweeps, s.EventReaps, s.SweepReaps, s.Retries, s.Expired, s.Tasks, s.Works, s.Freed, s.Faulted, s.Quarantined, s.ClaimHeld, s.Settled, s.Late, s.MaxLate, s.MaxLatency)
 	for i, n := range s.Latency {
 		if i > 0 {
 			out += " "
@@ -278,6 +304,8 @@ type reaperBackend interface {
 	// charge returns the exact charge cookie, meta phase, meta cookie and
 	// charge state.
 	charge(kind ReapKind, slot uint32) (cookie uint64, phase uint32, metaCookie uint64, state uint32, err error)
+	// leases returns the TASK meta's active death-lease count.
+	leases(slot uint32) (uint32, error)
 	slots(kind ReapKind) uint32
 	drops() (uint64, error)
 	// beat writes the heartbeat (a no-op without ReaperHeartbeatMap).
@@ -305,8 +333,14 @@ type Reaper struct {
 	// faults is its copy for Faults, under mu.
 	quarantine map[reapKey]uint64
 	faults     map[reapKey]ReapFault
-	done       chan struct{}
-	err        error
+	// late holds, per TASK slot, the cookie of a late charge and when a
+	// sweep first found it late. Keyed by slot, so at most one entry per
+	// TASK slot; an entry goes when the slot carries another cookie, the
+	// charge is returned or no longer late, or it is quarantined.
+	late      map[uint32]reapLate
+	lateAfter time.Duration // reapTaskLateAfter (tests shorten it)
+	done      chan struct{}
+	err       error
 }
 
 type reapKey struct {
@@ -317,6 +351,11 @@ type reapKey struct {
 type reapStart struct {
 	cookie uint64
 	phase  uint32
+}
+
+type reapLate struct {
+	cookie uint64
+	since  time.Time
 }
 
 type reapRetry struct {
@@ -449,6 +488,8 @@ func newReaper(b reaperBackend, config ReaperConfig) *Reaper {
 		retry:      map[reapKey]reapRetry{},
 		quarantine: map[reapKey]uint64{},
 		faults:     map[reapKey]ReapFault{},
+		late:       map[uint32]reapLate{},
+		lateAfter:  reapTaskLateAfter,
 	}
 }
 
@@ -641,14 +682,21 @@ func (r *Reaper) retryDue(now time.Time) error {
 	return nil
 }
 
-// sweepOnce visits every WORK slot, then every TASK slot, once.
+// sweepOnce visits every WORK slot, then every TASK slot, once. A charge
+// read error stops the reaper (its error, NotReady). A TASK charge in a
+// terminal phase that is still not returnable after its visit, with no death
+// lease held, is late: the sweep is not clean, and a charge late for
+// reapTaskLateAfter is quarantined. A lease count that cannot be read keeps
+// the charge late (it is not dropped) and the sweep not clean.
 func (r *Reaper) sweepOnce() error {
 	if err := r.beforeVisit(); err != nil {
 		return err
 	}
+	now := time.Now()
+	notYet, clean := 0, true
 	for _, kind := range []ReapKind{ReapWork, ReapTask} {
 		for slot := uint32(0); slot < r.backend.slots(kind); slot++ {
-			cookie, _, _, _, err := r.backend.charge(kind, slot)
+			cookie, phase, metaCookie, state, err := r.backend.charge(kind, slot)
 			if err != nil {
 				return fmt.Errorf("reaper: %s charge %d: %w", kind, slot, err)
 			}
@@ -657,15 +705,69 @@ func (r *Reaper) sweepOnce() error {
 				r.release(key)
 			}
 			if cookie == 0 || r.quarantined(key, cookie) {
+				r.notLate(key, cookie)
 				continue
 			}
-			if _, err := r.visit(reapKey{kind, slot}, cookie, false, time.Time{}); err != nil {
+			returned, err := r.visit(reapKey{kind, slot}, cookie, false, time.Time{})
+			if err != nil {
 				return err
 			}
+			if kind != ReapTask || returned || r.quarantined(key, cookie) || !reapResumable(kind, phase, cookie, metaCookie, state) {
+				r.notLate(key, cookie)
+				continue
+			}
+			leases, err := r.backend.leases(slot)
+			if err == nil && leases > 0 {
+				// Its exit or free still holds the death lease: not the
+				// reaper's yet (HeldStuck witnesses a lost holder).
+				r.notLate(key, cookie)
+				continue
+			}
+			if err != nil {
+				clean = false
+			}
+			notYet++
+			r.markLate(key, cookie, now)
 		}
 	}
-	r.count(func(s *ReaperStats) { s.Sweeps++ })
+	r.count(func(s *ReaperStats) {
+		s.Sweeps++
+		s.SweepGen = s.Sweeps
+		s.TaskNotYet = notYet
+		s.SweepClean = clean && notYet == 0
+		s.Late = len(r.late)
+	})
 	return nil
+}
+
+// markLate records a late TASK charge and quarantines it once it has been
+// late for reapTaskLateAfter.
+func (r *Reaper) markLate(key reapKey, cookie uint64, now time.Time) {
+	l, ok := r.late[key.slot]
+	if !ok || l.cookie != cookie {
+		r.late[key.slot] = reapLate{cookie: cookie, since: now}
+		return
+	}
+	age := now.Sub(l.since)
+	r.count(func(s *ReaperStats) { s.MaxLate = max(s.MaxLate, age) })
+	if age >= r.lateAfter {
+		delete(r.late, key.slot)
+		r.fault(ReapFault{Kind: key.kind, Slot: key.slot, Cookie: cookie, Late: age})
+	}
+}
+
+// notLate ends the late record of a TASK slot whose charge (cookie, the one
+// the slot carries now) is not late; a record of an older cookie (returned
+// since) goes too.
+func (r *Reaper) notLate(key reapKey, cookie uint64) {
+	l, ok := r.late[key.slot]
+	if key.kind != ReapTask || !ok {
+		return
+	}
+	// Returned (or no longer late) since the last sweep: an upper bound of
+	// how long it was late.
+	r.count(func(s *ReaperStats) { s.MaxLate = max(s.MaxLate, time.Since(l.since)) })
+	delete(r.late, key.slot)
 }
 
 // visit runs the exact reap of one charge if it is terminal under the exact
@@ -928,6 +1030,16 @@ func (b *collectionReaper) charge(kind ReapKind, slot uint32) (uint64, uint32, u
 		return 0, 0, 0, 0, fmt.Errorf("meta: %w (%d bytes)", err, len(m))
 	}
 	return cookie, binary.LittleEndian.Uint32(m[4:8]), binary.LittleEndian.Uint64(m[cookieAt : cookieAt+8]), state, nil
+}
+
+// leases reads se_ol_meta.active_leases (offset 28: lock, phase, locator,
+// cookie, reader_holds, active_leases).
+func (b *collectionReaper) leases(slot uint32) (uint32, error) {
+	m, err := b.taskMeta.LookupBytes(slot)
+	if err != nil || len(m) < 32 {
+		return 0, fmt.Errorf("meta leases: %w (%d bytes)", err, len(m))
+	}
+	return binary.LittleEndian.Uint32(m[28:32]), nil
 }
 
 func (b *collectionReaper) slots(kind ReapKind) uint32 {

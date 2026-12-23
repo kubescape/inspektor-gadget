@@ -1373,6 +1373,8 @@ func (n *NodeEnforcer) startLiveCandidate(gc operators.GadgetContext, admitted *
 	if err := reaper.start(context.WithoutCancel(gc.Context()), r); err != nil {
 		return errors.Join(fmt.Errorf("shared candidate product reaper: %w", err), closePublisher())
 	}
+	// A pending synchronous TASK return is Degraded until a clean sweep.
+	exit.sweep = r.Stats
 	n.mu.Lock()
 	var refused error
 	switch {
@@ -1468,7 +1470,7 @@ var ErrSharedExitCreditDegraded = errors.New("credit at exit Degraded")
 // slots stay charged fail-closed and the reaper never sees them as faults, so
 // only node teardown clears it.
 //
-// Two soft causes are the exception, each a windowed Degraded, never a
+// Three soft causes are the exception, each a windowed Degraded, never a
 // sticky node fault, so one container cannot take the node NotReady or keep it
 // so, and a later real fault is still seen (the sticky fault is not latched):
 //   - account-overflow: one binding's own exit-tombstone share full of its own
@@ -1484,9 +1486,17 @@ var ErrSharedExitCreditDegraded = errors.New("credit at exit Degraded")
 //     crossing does not keep the node Degraded for ever against the fixed
 //     baseline, and a long period above the mark still clears the full window
 //     after Live drops.
+//   - a pending synchronous TASK return (task-sync-pending): a dead task's
+//     credit left to the reaper. Degraded from the check that sees the count
+//     rise until the reaper completes a clean sweep (ReaperStats.SweepClean:
+//     no late TASK charge, every lease count read) that started after that
+//     check, so the window ends once the credit is back. A sweep that could
+//     not read a lease count is not clean, and an unreadable reaper keeps the
+//     window open. A charge the reaper still cannot return after
+//     reapTaskLateAfter is quarantined: a reaper fault, NotReady.
 //
 // Each soft cause keeps its own seen/at state so one neither extends nor hides
-// the other; when both apply the message names both.
+// another; when several apply the message names each.
 type sharedLiveExitCredit struct {
 	read     sharedExitCreditRead
 	capacity uint64
@@ -1502,6 +1512,12 @@ type sharedLiveExitCredit struct {
 	markGaugeSeen uint64           // the largest HighWater gauge observed
 	markAt        time.Time        // when a crossing at the mark last happened (window anchor)
 	now           func() time.Time // injectable clock (tests); nil means time.Now
+	// task-sync-pending soft window: closed by a clean reaper sweep.
+	sweep      func() (ReaperStats, error) // the live reaper's stats; nil keeps the window open
+	syncSeen   uint64                      // the largest task-sync-pending delta observed
+	syncOpen   bool                        // a pending return may still be owed
+	syncGen    uint64                      // SweepGen when the last rise was seen
+	syncGenSet bool                        // syncGen was read (an unreadable reaper at the rise leaves it unset)
 }
 
 func (e *sharedLiveExitCredit) clock() time.Time {
@@ -1574,17 +1590,51 @@ func (e *sharedLiveExitCredit) softWindow(v ExitCreditVerdict) error {
 	}
 	overflowActive := v.AccountOverflowed() && now.Sub(e.overflowAt) < FailClosedRateDegradedWindow
 	markActive := !e.markAt.IsZero() && now.Sub(e.markAt) < FailClosedRateDegradedWindow
-	switch {
-	case overflowActive && markActive:
-		return fmt.Errorf("shared candidate credit at exit degraded: one container's share of exited, not yet cleaned up processes is full, and the node's table of exited, not yet cleaned up processes is over %d%% full (live=%d capacity=%d): %s: %w",
-			ExitCreditHighWaterPercent, v.Delta[ExitCreditLive], v.Capacity, v, ErrSharedExitCreditDegraded)
-	case overflowActive:
-		return fmt.Errorf("shared candidate credit at exit degraded: one container's share of exited, not yet cleaned up processes is full: %s: %w", v, ErrSharedExitCreditDegraded)
-	case markActive:
-		return fmt.Errorf("shared candidate credit at exit degraded: the node's table of exited, not yet cleaned up processes is over %d%% full (live=%d capacity=%d): %s: %w",
-			ExitCreditHighWaterPercent, v.Delta[ExitCreditLive], v.Capacity, v, ErrSharedExitCreditDegraded)
+	syncActive := e.syncWindow(v)
+	var causes []string
+	if overflowActive {
+		causes = append(causes, "one container's share of exited, not yet cleaned up processes is full")
 	}
-	return nil
+	if markActive {
+		causes = append(causes, fmt.Sprintf("the node's table of exited, not yet cleaned up processes is over %d%% full (live=%d capacity=%d)",
+			ExitCreditHighWaterPercent, v.Delta[ExitCreditLive], v.Capacity))
+	}
+	if syncActive {
+		causes = append(causes, "the credit of an exited process was left to the reaper and is not known to be returned yet")
+	}
+	if len(causes) == 0 {
+		return nil
+	}
+	return fmt.Errorf("shared candidate credit at exit degraded: %s: %s: %w", strings.Join(causes, ", and "), v, ErrSharedExitCreditDegraded)
+}
+
+// syncWindow reports whether the task-sync-pending window is open. A rise of
+// the count (re)opens it and records the reaper's sweep generation; the first
+// clean sweep that started after that check (generation at least two past it:
+// the sweep running at the rise may have visited the slot before) closes it.
+func (e *sharedLiveExitCredit) syncWindow(v ExitCreditVerdict) bool {
+	var stats ReaperStats
+	var err error = errors.New("no reaper")
+	if e.sweep != nil {
+		stats, err = e.sweep()
+	}
+	if d := v.Delta[ExitCreditTaskSyncPending]; d > e.syncSeen {
+		e.syncSeen, e.syncOpen = d, true
+		e.syncGen, e.syncGenSet = stats.SweepGen, err == nil
+		return true
+	}
+	if !e.syncOpen || err != nil {
+		return e.syncOpen
+	}
+	if !e.syncGenSet {
+		// The reaper was unreadable at the rise: count from now.
+		e.syncGen, e.syncGenSet = stats.SweepGen, true
+		return true
+	}
+	if stats.SweepClean && stats.SweepGen >= e.syncGen+2 {
+		e.syncOpen = false
+	}
+	return e.syncOpen
 }
 
 // close takes the final reading before the collection closes.

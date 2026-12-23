@@ -141,9 +141,11 @@ int main(int argc, char **argv)
 	if (!strcmp(op, "execs") && argc >= 4) {
 		// Once the go file (argv[2]) exists, fork and exec /bin/true until
 		// the stop file (argv[3]) exists, then report "EXECS ok=N fail=M"
-		// (fail: a refused fork or exec, or a nonzero exit) and idle; about one
-		// exec a millisecond.
+		// (fail: a refused fork or exec, or a nonzero exit) and idle. Between
+		// two execs it sleeps argv[4] ns (default 1000000: about one exec a
+		// millisecond; 0: as fast as fork and exec allow).
 		int ok = 0, fail = 0;
+		long gap = argc >= 5 ? atol(argv[4]) : 1000000;
 		printf("READY\n");
 		fflush(stdout);
 		while (access(argv[2], F_OK))
@@ -160,7 +162,7 @@ int main(int argc, char **argv)
 				fail++;
 			else
 				ok++;
-			spin(1000000);
+			spin(gap);
 		}
 		printf("EXECS ok=%d fail=%d\n", ok, fail);
 		fflush(stdout);
