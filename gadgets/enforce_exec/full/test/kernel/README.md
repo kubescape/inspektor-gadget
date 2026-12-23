@@ -40,54 +40,24 @@ enforcement. This can disrupt helpers using shared descriptor tables.
 The combined fixture includes pipe, regular-file and negated-pipe controls.
 CLOEXEC, named FIFO and shared-table/race cases are separately exercised by the
 standalone stdin kernel proof; that proof does not replace combined-image proof.
-The runtime requires the explicit `stdin` image feature before admitting stdin
-predicates. The current artifact advertises `path,uid,argv,actor-path,ancestor,stdin,image`; roles and filesystem
-classification remain unsupported. Image predicates require the trusted-owner
-attestation described below; capability alone cannot make an incomplete owner Ready.
+The image metadata advertises `stdin` explicitly. The current artifact advertises `path,uid,argv,actor-path,ancestor,stdin,image`; roles and filesystem
+classification remain unsupported. Image predicates require a trusted-owner
+attestation of the image origins; capability alone cannot make an incomplete owner Ready.
 
-## Native OCI ownership proof
+## Native OCI ownership proof (removed)
 
-`TestFullExecRuntime` consumes explicit local artifact bytes, packages them into
-an in-memory OCI store, and uses the real local runtime, OCI handler and instance
-manager. Set `IG_FULL_EXEC_BPF_OBJECT` to the compiled full image object and
-`IG_FULL_EXEC_METADATA` to its `gadget.yaml`, alongside the disposable-kernel
-opt-in, then select `-test.run '^TestFullExecRuntime$'`.
-
-This isolated fixture disables registry signature lookup only for its explicitly
-supplied trusted local artifact store. Production arbitrary-image signature
-verification is unchanged. Assertions cover readiness, immutable maps, failed
-candidate retention, replacement, withdrawal/rebind and operational fault
-NotReady with protection retained. This is not proof of persistent role state or
-of the node-agent controller's complete replacement orchestration.
-
-## Trusted image-origin input
-
-`runtime.Config.ImageOrigins` is a trusted-owner attestation, never policy input.
-It must enumerate **all regular files** in validated immutable lower roots, with
-complete root/mount identity validation, no mutable lowers, redirects, data-only
-layers, nested overlays or unsupported mount matrix. IG validates structural
-bounds and freezes both index and readiness maps before binding; IG does not
-establish the owner's root/index guarantees. Complete empty indexes are valid;
-missing or incomplete indexes cannot admit `fromImage` policies. Backing changes
-or missing observations remain unknown, not false.
-
-Combined image predicate cases use controlled synthetic backing-inode membership
-to test reader/evaluator plumbing; they do not prove the trusted owner's complete
-lower-root construction. Separate overlay/metacopy/copy-up proofs complement but
-do not replace end-to-end owner validation. The image capability is supported only with the explicit owner attestation;
-node-agent lower-root discovery and validation are not implemented by this slice.
-
-`TestFullExecRuntimeImage` additionally injects `image` into only the trusted test
-metadata, supplies controlled backing identities, and verifies missing/incomplete
-index rollback plus frozen origin/readiness maps through the native owner. Use
-the same artifact environment as `TestFullExecRuntime`. Its synthetic membership
-still does not establish production immutable-lower/root validation.
+The native OCI ownership tests (`TestFullExecRuntime`,
+`TestFullExecRuntimeImage`) loaded this gadget through the former path-only
+engine's runtime operator and were removed with it. This gadget has no Go
+loader; the remaining tests load its object directly. The image-origin types
+(`fullruntime.ImageOriginSnapshot`, `fullruntime.ValidateImageOriginSnapshot`)
+are a trusted-owner attestation, never policy input.
 
 ## Recorded isolated proof (2026-10-26)
 
 Kernel: `7.3.0-sandbox-exec+`, x86_64. Combined attached-image tests passed all
-23 cases. `TestFullExecRuntimeImage` passed in 2.23s, including missing/incomplete
-index rollback, frozen maps, replacement, withdrawal and fault readiness.
+23 cases. `TestFullExecRuntimeImage` (since removed) passed in 2.23s, including
+missing/incomplete index rollback, frozen maps, replacement, withdrawal and fault readiness.
 Independent overlay proof covered metacopy on/off and controlled copy-up races.
 These are bounded kernel/matrix proofs, not arbitrary-kernel support or completed
 node-agent owner integration. Logs/artifacts were retained under

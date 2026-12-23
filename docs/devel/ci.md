@@ -344,6 +344,13 @@ Without these secrets, the release job will not be run.
 
 ## Exec enforcement product objects and images
 
+The job `test-enforce-exec-go` ("Exec enforcement Go regressions") runs the
+race tests and `go vet` of the shared exec engine's Go packages
+(`gadgets/enforce_exec/fullpolicy`, `gadgets/enforce_exec/fullruntime`,
+`gadgets/enforce_exec/test/enterprise` and
+`gadgets/enforce_exec/test/product-load/judge`), unprivileged and without
+helper images; `release` needs it.
+
 The job `test-enforce-exec-product-objects` needs no secrets and pushes
 nothing. In the pinned Debian trixie container, with the pinned toolchain,
 it builds the shared product object `g19pkg128` of each architecture,
