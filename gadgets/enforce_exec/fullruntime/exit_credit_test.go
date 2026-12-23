@@ -416,8 +416,9 @@ func TestExitCreditBPFSource(t *testing.T) {
 // TestExitCreditTaskSyncAndFreeDeath: a death task_free could not record
 // (FreeDeathFault: its charge stays LIVE, no reaper visit sees it) and a
 // synchronous TASK return that faulted, stuck or left the credit to the
-// reaper (pending) are Degraded; a return the reaper finished (elsewhere) or
-// that returned the credit is not.
+// reaper (pending) are Degraded; only the pending return is a soft cause (the
+// reaper still returns that credit); a return the reaper finished
+// (elsewhere) or that returned the credit is not Degraded.
 func TestExitCreditTaskSyncAndFreeDeath(t *testing.T) {
 	var before, clean [ExitCreditCounters]uint64
 	clean[ExitCreditInserted] += 4
@@ -432,17 +433,18 @@ func TestExitCreditTaskSyncAndFreeDeath(t *testing.T) {
 	for name, c := range map[string]struct {
 		counter      int
 		slow, faults uint64
+		soft         bool
 	}{
-		"free-death-fault":  {ExitCreditFreeDeathFault, 0, 1},
-		"task-sync-pending": {ExitCreditTaskSyncPending, 1, 0},
-		"task-sync-fault":   {ExitCreditTaskSyncFault, 0, 1},
-		"task-sync-stuck":   {ExitCreditTaskSyncStuck, 0, 1},
+		"free-death-fault":  {ExitCreditFreeDeathFault, 0, 1, false},
+		"task-sync-pending": {ExitCreditTaskSyncPending, 1, 0, true},
+		"task-sync-fault":   {ExitCreditTaskSyncFault, 0, 1, false},
+		"task-sync-stuck":   {ExitCreditTaskSyncStuck, 0, 1, false},
 	} {
 		after := clean
 		after[c.counter]++
 		v, health, err := ExitCreditCheck(before, after, nil, 8192)
-		if err != nil || health != ExitCreditDegraded || v.SlowPath != c.slow || v.Faults != c.faults || v.SoftDegradedOnly() {
-			t.Errorf("%s: %s %v err=%v, want Degraded with slow %d faults %d, not soft", name, v, health, err, c.slow, c.faults)
+		if err != nil || health != ExitCreditDegraded || v.SlowPath != c.slow || v.Faults != c.faults || v.SoftDegradedOnly() != c.soft {
+			t.Errorf("%s: %s %v err=%v, want Degraded with slow %d faults %d, soft %v", name, v, health, err, c.slow, c.faults, c.soft)
 		}
 		if !strings.Contains(v.String(), name+"=1") {
 			t.Errorf("%s: string %q", name, v.String())

@@ -28,6 +28,8 @@ type fakeReapCharge struct {
 	// vanish returns the charge elsewhere (the synchronous return) when
 	// pending runs out, so the next reap finds another cookie.
 	vanish bool
+	// leases is the TASK meta's active death-lease count.
+	leases uint32
 }
 
 type fakeReapBackend struct {
@@ -38,8 +40,9 @@ type fakeReapBackend struct {
 	charges map[reapKey]*fakeReapCharge
 	reaps   map[reapKey]int
 	dropped uint64
-	// chargeErr and reapErr fail every charge read / reap command.
-	chargeErr, reapErr error
+	// chargeErr, reapErr and leasesErr fail every charge read / reap
+	// command / lease count read.
+	chargeErr, reapErr, leasesErr error
 }
 
 func (f *fakeReapBackend) setErr(field *error, err error) {
@@ -124,6 +127,18 @@ func (f *fakeReapBackend) charge(kind ReapKind, slot uint32) (uint64, uint32, ui
 		return 0, 0, 0, 0, nil
 	}
 	return c.cookie, c.phase, c.metaCookie, c.state, nil
+}
+
+func (f *fakeReapBackend) leases(slot uint32) (uint32, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.leasesErr != nil {
+		return 0, f.leasesErr
+	}
+	if c := f.charges[reapKey{ReapTask, slot}]; c != nil {
+		return c.leases, nil
+	}
+	return 0, nil
 }
 
 func (f *fakeReapBackend) slots(ReapKind) uint32 { return 8 }

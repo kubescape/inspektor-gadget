@@ -52,8 +52,10 @@ import "fmt"
 //     of a death settled with its lease released (an exit Settled, a
 //     DirResumed free, a FallbackFree that withdrew and released): the
 //     credit came back in BPF, or the reaper held the visit claim or had
-//     already returned it (benign), or a visit step refused and the charge
-//     waits for the reaper (Degraded: a stopped reaper does not return it);
+//     already returned it (benign), or a visit step refused or the steps
+//     ran out and the charge waits for the reaper (Pending: Degraded until
+//     the reaper returns it; a charge the reaper cannot return within
+//     reapTaskLateAfter is quarantined, NotReady);
 //   - TaskSyncStuck: a TASK visit claim the reap command found held for a
 //     second (a lost release; the slot stays charged, fail-closed);
 //   - FreeDeathFault: a task_free fallback refused to record the death of a
@@ -169,22 +171,31 @@ type ExitCreditVerdict struct {
 	Degraded bool
 }
 
-// SoftDegradedOnly reports whether this window is Degraded only by the two
-// soft causes one container can reach on its own: its exit-tombstone account
-// share filling (AccountOverflowed) and/or the node table crossing its
-// high-water mark (HighWater). Both are bounded - a binding's share is at most
+// SoftDegradedOnly reports whether this window is Degraded only by soft
+// causes: a binding's exit-tombstone account share filling
+// (AccountOverflowed), the node table crossing its high-water mark
+// (HighWater), and synchronous TASK returns left to the reaper
+// (TaskSyncPended). The first two are bounded - a binding's share is at most
 // its SE_EXIT_TOMBSTONE_ACCOUNT, and the shares sum to the map size, so the
-// table cannot overflow from shares alone - so neither takes the node NotReady.
+// table cannot overflow from shares alone - and a pending return only delays
+// the credit to the reaper, which quarantines a charge it cannot return in
+// time (a reaper fault, NotReady), so none takes the node NotReady here.
 // It is false if any hard cause is present (whole-table Overflow, Busy,
 // Blocked, DirPending, or any Fault: lease/tomb/held-stuck/unsettled
 // faults/stale), which stay a sticky node fault. Faults==0 covers the fault
 // classes; the hard refused/slow-path classes are excluded by name. A window
-// with none of the soft causes (Faults==0, hard==0, but neither soft set) is
+// with none of the soft causes (Faults==0, hard==0, but no soft cause set) is
 // not Degraded at all, so this is false.
 func (v ExitCreditVerdict) SoftDegradedOnly() bool {
 	d := v.Delta
 	hard := d[ExitCreditOverflow] + d[ExitCreditBusy] + d[ExitCreditBlocked] + d[ExitCreditDirPending]
-	return v.Faults == 0 && hard == 0 && (v.AccountOverflowed() || v.HighWater)
+	return v.Faults == 0 && hard == 0 && (v.AccountOverflowed() || v.HighWater || v.TaskSyncPended())
+}
+
+// TaskSyncPended reports whether a synchronous TASK return left its credit
+// to the reaper in this window.
+func (v ExitCreditVerdict) TaskSyncPended() bool {
+	return v.Delta[ExitCreditTaskSyncPending] > 0
 }
 
 // AccountOverflowed reports whether a binding's exit-tombstone share filled in
