@@ -19,11 +19,7 @@ sections as `AdmitKernel`):
   AL2023 6.12 and 6.18), with the product object of that architecture;
 - on arm64, a release of 6.0 or newer (check `min-release`): arm64 BPF
   trampolines, which BPF LSM needs, start at 6.0, so an older arm64 kernel
-  with `lsm=bpf` is refused here instead of failing at load. 6.0 is only the
-  first cut, not the product's real floor: the product also needs the
-  `userns_create` LSM hook (6.1) and the kfuncs `bpf_path_d_path` and
-  `bpf_get_task_exe_file` (6.12), so a 6.0–6.11 kernel passes this check
-  and still fails at load, on either architecture;
+  with `lsm=bpf` is refused here instead of failing at load;
 - a readable identity: the vmlinux BTF sha256 (lowercase hex), a non-empty
   release and a lowercase-hex GNU build-id from `/sys/kernel/notes`. The
   identity is reported for status and logs; it is never matched against a
@@ -31,7 +27,15 @@ sections as `AdmitKernel`):
 - `bpf` in the active LSM list;
 - `kernel.ftrace_enabled=1` and no livepatch (`TAINT_LIVEPATCH` clear). Both
   are re-read at every readiness check (`CheckKernelRuntime`). Other taints,
-  such as out-of-tree or unsigned modules, are allowed.
+  such as out-of-tree or unsigned modules, are allowed;
+- in the kernel BTF, `bool proc_ns_file(const struct file *)` and every
+  kfunc the product object calls (check `trace-target`, exec product only;
+  the refusal names each missing kfunc). On mainline the last of these
+  kfuncs (`bpf_path_d_path`, `bpf_get_task_exe_file`, `bpf_put_file`) are
+  in 6.12, so an older kernel is refused here instead of failing at load, on
+  either architecture. A kernel with these kfuncs can still lack a verifier
+  feature the object needs (a backport, for example); its load fails and
+  the node does not start.
 
 At start and while it runs, the node also proves:
 

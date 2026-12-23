@@ -219,8 +219,15 @@ lowercase-hex vmlinux BTF sha256, a non-empty release, a lowercase-hex GNU
 build-id). On arm64 the release must also be 6.0 or newer (check
 `min-release`): arm64 BPF trampolines, which BPF LSM needs, start at 6.0.
 The kernel BTF must have `bool proc_ns_file(const struct file *)`, the
-target of the K3 setns stash's fexit (check `trace-target`; exec product
-only, `AdmitKernel` does not run it). Anything else is refused. No kernel build list takes part in the
+target of the K3 setns stash's fexit, and every kfunc the product object
+calls (`productKfuncs` in `kernel_matrix.go`; on mainline the last of them,
+`bpf_path_d_path`, `bpf_get_task_exe_file` and `bpf_put_file`, are in 6.12,
+so the gate refuses older kernels). Both are the check `trace-target` (exec
+product only, `AdmitKernel` does not run it); a refusal names each missing
+kfunc. The CI job `test-enforce-exec-product-objects` fails when the
+objects' kfuncs differ from that list, and `test-enforce-exec-product-load`
+checks on 6.1, 6.11, 6.12 and 6.18 that the gate admits a kernel exactly
+when it loads the object. Anything else is refused. No kernel build list takes part in the
 admission: the node reads the identity of every kernel (the BTF sha256 of
 `/sys/kernel/btf/vmlinux`, the GNU build-id from `/sys/kernel/notes` and the
 release from `uname -r`), refuses one it cannot read, and reports it (status
@@ -496,7 +503,8 @@ The product kernel gate is exported for other BPF LSM sections
   arm64 (`KernelIdentity.Arch` is the running one), a
   readable lowercase-hex BTF digest, a non-empty release (6.0 or newer on
   arm64), a lowercase-hex build-id, then `bpf` in the active LSM list, `ftrace_enabled=1` and no
-  livepatch. It returns the running identity (for status reporting). A
+  livepatch, then the trace targets and the kfuncs of the product object in
+  the kernel BTF (`trace-target`). It returns the running identity (for status reporting). A
   refusal wraps both the `*KernelCheckError` (`errors.As`) and
   `ErrSharedNativeUnavailable`. `StartNode` and the product image admission
   run the same gate.

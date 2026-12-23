@@ -48,8 +48,9 @@ there is no map-of-maps publication protocol or writable standby rule map.
 ## Try it
 
 Requires root, cgroup v2, kernel BTF, BPF LSM enabled and `bpf_path_d_path`.
-Linux 6.12 is the tested baseline; successful loading/attachment is the capability
-check. Use a host binary built from this branch:
+Linux 6.12 is the tested baseline. The product kernel gate checks the
+product's kfuncs in the kernel BTF; successful loading/attachment is the
+capability check for the rest. Use a host binary built from this branch:
 
 ```sh
 go build -o /tmp/ig-enforce-exec ./cmd/ig

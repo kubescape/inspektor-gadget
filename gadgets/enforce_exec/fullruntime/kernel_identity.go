@@ -36,12 +36,14 @@ const (
 	// KernelCheckMinRelease: the release is older than the architecture's
 	// floor (sharedProductMinRelease), or its version cannot be read.
 	KernelCheckMinRelease = "min-release"
-	// KernelCheckTraceTarget: the kernel BTF has no traceable function
-	// the product's fentry/fexit programs attach to (proc_ns_file, the
-	// K3 setns target), or not with the expected prototype. Without it the product object does not
-	// load, so the exec product gate refuses up front. Only that gate runs
+	// KernelCheckTraceTarget: the kernel BTF lacks a function the product
+	// object needs: a traceable function its fentry/fexit programs attach
+	// to (proc_ns_file, the K3 setns target, with the expected prototype),
+	// or a kfunc it calls (productKfuncs; the error names each missing
+	// one). Without them the product object does not load, so the exec
+	// product gate refuses up front. Only that gate runs
 	// the check (admitExecKernel), never AdmitKernel: the other sections
-	// do not attach to it.
+	// do not need these functions.
 	KernelCheckTraceTarget = "trace-target"
 )
 
@@ -165,7 +167,8 @@ func admitKernelIdentity(p sharedProductKernelProbe) (KernelIdentity, error) {
 }
 
 // admitExecKernel is admitKernelIdentity plus what only the exec product
-// object needs: the functions its fentry/fexit programs attach to.
+// object needs: the functions its fentry/fexit programs attach to and the
+// kfuncs it calls.
 func admitExecKernel(p sharedProductKernelProbe) (KernelIdentity, error) {
 	id, err := admitKernelIdentity(p)
 	if err != nil {
