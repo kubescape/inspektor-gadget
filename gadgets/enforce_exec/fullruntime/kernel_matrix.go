@@ -206,7 +206,8 @@ type sharedProductKernelProbe struct {
 	ftrace    func() (string, error)
 	tainted   func() (string, error)
 	// traceTargets checks the kernel BTF for the functions the product's
-	// fentry/fexit programs attach to (kernelTraceTargets).
+	// fentry/fexit programs attach to and the kfuncs it calls
+	// (kernelTraceTargets).
 	traceTargets func() error
 }
 
@@ -225,7 +226,8 @@ var sharedProductKernelProbes = sharedProductKernelProbe{
 // bool proc_ns_file(const struct file *): the target of the K3 setns
 // stash's fexit (real_owner_ns_file). A kernel whose BTF lacks it (or
 // changed it) cannot load the product object; whether this kernel's setns
-// reaches it is proved at start (proveSharedSetnsStash).
+// reaches it is proved at start (proveSharedSetnsStash). It also requires
+// every kfunc in productKfuncs.
 func kernelTraceTargets() error {
 	spec, err := btf.LoadKernelSpec()
 	if err != nil {
@@ -234,7 +236,47 @@ func kernelTraceTargets() error {
 	return checkTraceTargets(spec)
 }
 
+// productKfuncs are the kfuncs the product object calls: the BTF extern
+// functions of g19pkg128, without __bpf_trap (see productOptionalKfuncs).
+// TestProductKfuncsMatchObjects keeps the list equal to the built objects.
+// The object's vmlinux.h declares every kfunc __weak, so a kfunc the kernel
+// lacks does not fail the link: its call is poisoned and the verifier
+// rejects the program. Checking them here refuses such a kernel (on
+// mainline, older than 6.12: bpf_path_d_path, bpf_get_task_exe_file and
+// bpf_put_file) up front.
+var productKfuncs = []string{
+	"bpf_cgroup_from_id",
+	"bpf_cgroup_release",
+	"bpf_get_task_exe_file",
+	"bpf_iter_css_task_destroy",
+	"bpf_iter_css_task_new",
+	"bpf_iter_css_task_next",
+	"bpf_path_d_path",
+	"bpf_put_file",
+	"bpf_rcu_read_lock",
+	"bpf_rcu_read_unlock",
+	"bpf_task_acquire",
+	"bpf_task_from_pid",
+	"bpf_task_release",
+}
+
+// productOptionalKfuncs are BTF extern functions of the product object the
+// gate does not require: the compiler emits __bpf_trap calls, and the
+// verifier does not reach them in this object (6.12, whose BTF has no
+// __bpf_trap, loads every program; the CI load rows check it).
+var productOptionalKfuncs = []string{"__bpf_trap"}
+
 func checkTraceTargets(spec *btf.Spec) error {
+	var missing []string
+	for _, name := range productKfuncs {
+		var kfunc *btf.Func
+		if err := spec.TypeByName(name, &kfunc); err != nil {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("kfunc %s missing from vmlinux BTF", strings.Join(missing, ", "))
+	}
 	var fn *btf.Func
 	if err := spec.TypeByName("proc_ns_file", &fn); err != nil {
 		return fmt.Errorf("kernel BTF has no traceable proc_ns_file: %w", err)
@@ -261,7 +303,7 @@ func checkTraceTargets(spec *btf.Spec) error {
 var sharedProductKernelCheck = verifySharedProductKernel
 
 // verifySharedProductKernel is the product kernel gate (admitExecKernel: the
-// checks exported as AdmitKernel, then the trace targets): a product architecture (amd64 or
+// checks exported as AdmitKernel, then the trace targets and kfuncs): a product architecture (amd64 or
 // arm64, sharedProductArches), a readable lowercase-hex vmlinux BTF sha256, a
 // non-empty release, a lowercase-hex GNU build-id, bpf LSM active, ftrace
 // enabled and no livepatch. Every kernel is admitted the same
@@ -278,7 +320,8 @@ func verifySharedProductKernel() (KernelIdentity, error) {
 
 // SharedProductKernel is the product kernel gate on the running kernel
 // (amd64 or arm64, a readable BTF digest, release and build-id, bpf LSM
-// active, ftrace enabled, no livepatch) and returns its identity for status
+// active, ftrace enabled, no livepatch, the trace targets and kfuncs of the
+// product object in the kernel BTF) and returns its identity for status
 // reporting. StartNode's product path and the product image admission run
 // the same gate. A refusal wraps both a *KernelCheckError (errors.As) and
 // ErrSharedNativeUnavailable.

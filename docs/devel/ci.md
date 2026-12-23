@@ -369,12 +369,27 @@ object, manifest and index digests to `product-images.json`. No digest is
 recorded in the repository. The objects (`objects/<arch>`), the OCI layout,
 `product-images.json` and the output (`check.log`, one OK line per image
 with its digests) are uploaded as the artifact
-`enforce-exec-product-images`.
+`enforce-exec-product-images`. The job also runs
+`TestProductKfuncsMatchObjects` (tag `enforce_exec_product_objects`), which
+fails when the BTF extern functions (kfuncs) of either object differ from
+the list the product kernel gate requires (`productKfuncs` in
+`gadgets/enforce_exec/fullruntime/kernel_matrix.go`).
 
 The job `test-enforce-exec-product-load` then loads (never attaches) the
-object of each architecture into real kernels: amd64 6.12 and 6.18 on
-`ubuntu-22.04`, and arm64 6.18 on `ubuntu-24.04-arm` (vimto boots only
-guests of the host architecture). Each kernel is a
+object of each architecture into real kernels: amd64 6.1, 6.11, 6.12 and
+6.18 on `ubuntu-22.04`, and arm64 6.18 on `ubuntu-24.04-arm` (vimto boots
+only guests of the host architecture). On every kernel `TestKernelLoad` also
+runs the product kernel gate (`fullruntime.SharedProductKernel`) and fails
+unless the gate admits the kernel exactly when every program loads. 6.1 and
+6.11 are rows with `expect: refuse`: kernels the product does not support,
+where the kernel's verifier must reject the object and the gate must refuse
+it (check `trace-target`). Only a verifier rejection counts as not loaded:
+`verdict-load` exits 3 with a `VERIFIER-REJECT` line when the kernel refused
+a program it was given, and `kernel-load.sh` then prints `FAIL <object>:
+rejected by the kernel verifier`; any other loader failure is a `load error`,
+which fails every row. `TestKernelLoadLoaderError` runs `kernel-load.sh` with
+`/bin/false` as the loader and fails unless that counts as a load error. The
+overlay step runs only on the `expect: load` rows. Each kernel is a
 `ghcr.io/inspektor-gadget/ci-kernels` image pinned by digest, booted with
 vimto as root in its go test mode, as `gadgets-kernel-unittest` runs it:
 `go test -tags product_load_vm` in `gadgets/enforce_exec/test/product-load`
@@ -386,8 +401,9 @@ limit sits above it (amd64 8 and 10 minutes, arm64 17 and 20 minutes; the job 35
 load needs `CONFIG_BPF_LSM=y` and BTF, which these images have; `bpf` in the
 active LSM list is needed only to attach. Without `/dev/kvm` the VM runs
 emulated (`VIMTO_DISABLE_KVM=1`), which is slower. The job fails when an object is not
-the one `product-images.json` of the same run records (`KERNEL_LOAD_IMAGES`)
-or the kernel rejects any program, and the step summary
+the one `product-images.json` of the same run records (`KERNEL_LOAD_IMAGES`),
+when the kernel rejects any program on an `expect: load` row or loads every
+program on an `expect: refuse` row, or when the gate and the load disagree, and the step summary
 reports the verified instruction count of the largest program against the
 verifier limit of 1,000,000.
 The job also fails when that program verifies more than 900,000 instructions (90% of the limit; `KERNEL_LOAD_MAX_INSNS` in `kernel-load.sh`, which the job does not set).
