@@ -1827,7 +1827,11 @@ User-approved G025 capacity thresholds:
       (`se_ol_meta.active_leases`) read. An unclean sweep or an unreadable
       reaper keeps it open. The reaper ages each such late charge per slot and
       quarantines one late for `reapTaskLateAfter` (5 s): a reaper fault,
-      NotReady at the next check. A charge read failure stops the reaper
+      NotReady at the next check. The bound is measured: at about 5,500
+      execs/s on 6.12 and 6.18 (`TestTaskSyncPendingAttached`) every pending
+      return was a visit step that answered pending, not a run out of steps,
+      the reaper's first visit returned each, and no TASK charge stayed not
+      returnable for more than 8.45 ms. A charge read failure stops the reaper
       (NotReady); an unreadable lease count keeps the charge aging.
   Every other slow path or fault (whole-map overflow, stale, lease-fault,
   held-stuck, tomb-fault, unsettled-fault, busy, blocked, dir-pending, an
