@@ -1030,3 +1030,52 @@ func TestRunLeakChecksExitedPastShareFaultedAccount(t *testing.T) {
 		t.Fatalf("faulted account, good reads: state %v unreaped %d, want NotDue 0", rep.state, rep.unreapedTotal())
 	}
 }
+
+// TestRunLeakChecksExitedPastShareNoClassChange: an image without the
+// class-change maps skips the charge scan, but with the overflow map loaded
+// its count is still read and published. One failed read keeps the count;
+// three agree Unreadable and leave it out. Without the overflow map the polls
+// stay NotDue and nothing is listed.
+func TestRunLeakChecksExitedPastShareNoClassChange(t *testing.T) {
+	const scope = 0xf00
+	c := readableLeakCommander(scope, nil, 2, 0)
+	c.classChange = false
+	c.exitOverflow = sharedFakeMap{0: sharedExitOverflowRaw(1, 0)}
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)}
+	now := time.Unix(16_000_000, 0)
+	tick := func() sharedLeakReport {
+		now = now.Add(sharedLeakPollInterval)
+		c.runLeakChecks(context.Background(), now)
+		rep, _ := c.leakReport(0, scope)
+		return rep
+	}
+	for range 3 {
+		tick()
+	}
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakNotDue || rep.unreapedTotal() != 1 {
+		t.Fatalf("three good reads: state %v unreaped %d, want NotDue 1", rep.state, rep.unreapedTotal())
+	}
+	c.exitOverflow = sharedFakeMap{} // lookups fail
+	if rep := tick(); rep.state != SharedLeakNotDue || rep.unreapedTotal() != 1 {
+		t.Fatalf("one failed read: state %v unreaped %d, want NotDue 1", rep.state, rep.unreapedTotal())
+	}
+	tick()
+	if rep := tick(); rep.state != SharedLeakUnreadable || rep.unreapedTotal() != 0 {
+		t.Fatalf("three failed reads: state %v unreaped %d, want Unreadable 0", rep.state, rep.unreapedTotal())
+	}
+	if held := c.heldLeaks(); len(held) != 1 || held[0].Unreaped != 0 || held[0].State != SharedLeakUnreadable {
+		t.Fatalf("heldLeaks %+v, want slot 0 Unreadable with no unreaped count", held)
+	}
+
+	// No overflow map: NotDue as before, nothing listed.
+	c = readableLeakCommander(scope, nil, 2, 0)
+	c.classChange = false
+	c.exitOverflow = nil
+	c.roots = sharedFakeMap{0: sharedRootBytes(scope, 0, 0)}
+	for range 6 {
+		tick()
+	}
+	if rep, _ := c.leakReport(0, scope); rep.state != SharedLeakNotDue || rep.unreapedTotal() != 0 || len(c.heldLeaks()) != 0 {
+		t.Fatalf("no overflow map: state %v unreaped %d heldLeaks %+v, want NotDue 0 none", rep.state, rep.unreapedTotal(), c.heldLeaks())
+	}
+}

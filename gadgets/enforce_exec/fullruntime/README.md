@@ -2663,8 +2663,9 @@ a fault counted after the scope's first read, makes the count unknown: like
 one failed read of any other input, it keeps the last count with the last
 agreed report until three polls in a row agree, and then the check reports
 Unreadable and the count is left out, never read as 0. This holds also while
-a faulted account skips the charge scan: an unknown count makes the poll
-unreadable either way. Known limit: the fault count is compared
+a faulted account, or an image without the class-change maps, skips the
+charge scan: an unknown count makes the poll unreadable whenever the gauge map
+is loaded. Without that map there is no count and the polls stay as before. Known limit: the fault count is compared
 with its value at the scope's first leak tick, so a fault counted before that
 tick (the first 5 s of a new scope) is not seen. No fault is expected: only a
 mark that `task_free` failed to clear can cause one. Nothing here changes a
