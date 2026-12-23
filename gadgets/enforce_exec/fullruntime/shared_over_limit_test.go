@@ -354,3 +354,75 @@ func TestOverLimitClassCommitBetweenReads(t *testing.T) {
 		t.Fatalf("75 s after the Strict refusal: %+v, want the window run out", rep)
 	}
 }
+
+// TestOverLimitDeferredTickKeepsWindows: on a tick whose TASK move is
+// deferred (the route revision changed between the reads), the windows
+// already running are judged by their last accepted moves: both active
+// flags stay set on the deferred tick itself, the WORK count is processed
+// as usual, and the hold is neither set nor cleared by it.
+func TestOverLimitDeferredTickKeepsWindows(t *testing.T) {
+	t0 := time.Unix(3_000_000, 0)
+	o := newOverLimitCommander(sharedClassStrict, 0x5c)
+	o.c.roots = sharedFakeMap{0: sharedRootBytes(o.scope, 1, 1)}
+	if rep := o.tick(t0); !rep.refusedTaskActive || !rep.refusedWorkActive {
+		t.Fatalf("TASK and WORK refused: %+v, want both active", rep)
+	}
+	h := &hookMap{m: sharedFakeMap{0: sharedRootBytes(o.scope, 1, 1)}}
+	h.before = func() {
+		o.c.routes = sharedFakeMap{0: o.routeBytes(sharedClassStrict, 2)}
+		h.m = sharedFakeMap{0: sharedRootBytes(o.scope, 2, 1)}
+	}
+	o.c.roots = h
+	if rep := o.tick(t0.Add(5 * time.Second)); !rep.refusedTaskActive || !rep.refusedWorkActive {
+		t.Fatalf("deferred tick: %+v, want both windows still active", rep)
+	}
+	if w := o.c.leaks[0]; w.taskPrev != 1 || w.workPrev != 1 || !w.taskAt.Equal(t0) || !w.workAt.Equal(t0) {
+		t.Fatalf("deferred tick: taskPrev %d at %v, workPrev %d at %v; want 1 at t0, 1 at t0", w.taskPrev, w.taskAt, w.workPrev, w.workAt)
+	}
+	if rep := o.tick(t0.Add(10 * time.Second)); !rep.refusedTaskActive || o.c.leaks[0].taskPrev != 2 {
+		t.Fatalf("next tick: %+v taskPrev %d, want the move taken", rep, o.c.leaks[0].taskPrev)
+	}
+	// WORK moved on the deferred tick: it is taken there.
+	w := newOverLimitCommander(sharedClassStrict, 0x5d)
+	w.c.roots = sharedFakeMap{0: sharedRootBytes(w.scope, 1, 1)}
+	w.tick(t0)
+	hw := &hookMap{m: sharedFakeMap{0: sharedRootBytes(w.scope, 1, 1)}}
+	hw.before = func() {
+		w.c.routes = sharedFakeMap{0: w.routeBytes(sharedClassStrict, 2)}
+		hw.m = sharedFakeMap{0: sharedRootBytes(w.scope, 2, 2)}
+	}
+	w.c.roots = hw
+	w.tick(t0.Add(5 * time.Second))
+	if l := w.c.leaks[0]; l.workPrev != 2 || !l.workAt.Equal(t0.Add(5*time.Second)) || l.taskPrev != 1 {
+		t.Fatalf("WORK move on the deferred tick: workPrev %d at %v taskPrev %d, want 2 at t0+5s, 1", l.workPrev, l.workAt, l.taskPrev)
+	}
+
+	// Audit: the deferred tick does not set the hold ...
+	a := newOverLimitCommander(sharedClassAudit, 0x5e)
+	a.census = SharedClassChangeCensus{Untracked: 1}
+	a.tick(t0)
+	ha := &hookMap{m: sharedFakeMap{0: sharedRootBytes(a.scope, 0, 0)}}
+	ha.before = func() {
+		a.c.routes = sharedFakeMap{0: a.routeBytes(sharedClassAudit, 2)}
+		ha.m = sharedFakeMap{0: sharedRootBytes(a.scope, 1, 0)}
+	}
+	a.c.roots = ha
+	if rep := a.tick(t0.Add(5 * time.Second)); rep.overLimitHeld {
+		t.Fatalf("deferred Audit refusal: %+v, want not held yet", rep)
+	}
+	if rep := a.tick(t0.Add(10 * time.Second)); !rep.overLimitHeld {
+		t.Fatalf("next tick: %+v, want held", rep)
+	}
+	// ... nor clear it: past the window with a census of 0 and a deferred move.
+	a.census = SharedClassChangeCensus{Iterated: 3}
+	past := t0.Add(10*time.Second + sharedRefusalWindow + 5*time.Second)
+	hb := &hookMap{m: sharedFakeMap{0: sharedRootBytes(a.scope, 1, 0)}}
+	hb.before = func() {
+		a.c.routes = sharedFakeMap{0: a.routeBytes(sharedClassAudit, 3)}
+		hb.m = sharedFakeMap{0: sharedRootBytes(a.scope, 2, 0)}
+	}
+	a.c.roots = hb
+	if rep := a.tick(past); !rep.overLimitHeld {
+		t.Fatalf("deferred tick past the window, census 0: %+v, want still held", rep)
+	}
+}

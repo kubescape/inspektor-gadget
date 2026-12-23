@@ -1177,7 +1177,8 @@ User-approved G025 capacity thresholds:
   (`OverLimitHeld`), past the window: once a TASK refusal was observed while
   the route is Audit (the refusal counter moved since its last read, and the
   route read the same revision before and after the counter; otherwise the
-  sample waits for the next tick with the move kept), every leak tick runs the class-change census on the route (only
+  TASK move waits for the next tick, the TASK window keeps its last accepted
+  move and the WORK and stall counts are taken as usual), every leak tick runs the class-change census on the route (only
   for held bindings) and counts its untracked and unreadable tasks
   (`OverLimitRunning`, valid with `OverLimitKnown`). The census cannot tell
   these from a runtime exec entry (`kubectl exec`) and its processes, which

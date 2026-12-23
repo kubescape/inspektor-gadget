@@ -264,17 +264,21 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	c.leakMu.Unlock()
 
 	counts, refusalsKnown := c.bindingCounts(slot, route.Scope)
+	// The route was read before the counter: a same-scope revision can commit
+	// between the two. A moved TASK counter is attributed only to a route that
+	// still reads the same after it. Otherwise this tick defers the TASK move
+	// (taskPrev and taskAt are kept, so the next tick sees it) and judges the
+	// TASK window by its last accepted move; the WORK and stall counts, read
+	// for this scope, are processed as usual.
+	deferTask := false
 	if refusalsKnown && counts.RefusedTask != prev.taskPrev {
-		// The route was read before the counter: a same-scope revision can
-		// commit between the two. Attribute a moved counter only to a route
-		// that still reads the same after it; otherwise defer the sample
-		// without consuming the move (taskPrev is kept) to the next tick.
 		again, err := c.route(slot)
-		if err != nil || !sameRouteRevision(again, route) {
-			refusalsKnown = false
-		}
+		deferTask = err != nil || !sameRouteRevision(again, route)
 	}
 	task, work := counts.RefusedTask, counts.RefusedWork
+	if deferTask {
+		task = prev.taskPrev
+	}
 	taskPrev, taskAt := prev.taskPrev, prev.taskAt
 	workPrev, workAt := prev.workPrev, prev.workAt
 	stallPrev, stallAt := prev.stallPrev, prev.stallAt
@@ -313,7 +317,8 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	// The hold is armed only by a TASK refusal counted since the last read
 	// (the counter moved), so a refusal of an earlier class of this scope never
 	// arms it; it clears only once the counter reads with its window run out.
-	c.holdOverLimit(ctx, slot, route, refusalsKnown && task != prev.taskPrev, refusalsKnown && !rTaskActive, &report)
+	// A deferred TASK move neither sets nor clears the hold this tick.
+	c.holdOverLimit(ctx, slot, route, refusalsKnown && task != prev.taskPrev, refusalsKnown && !deferTask && !rTaskActive, &report)
 	report.refusedTaskActive, report.refusedWorkActive = rTaskActive || report.overLimitHeld, rWorkActive
 	report.stalledActive = stalledActive
 	taskUsed, _, _ := c.taskAccount(slot, route.Scope)
