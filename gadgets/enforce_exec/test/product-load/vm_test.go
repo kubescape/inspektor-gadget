@@ -37,9 +37,10 @@ import (
 	"github.com/inspektor-gadget/inspektor-gadget/gadgets/enforce_exec/fullruntime"
 )
 
-// rejected is kernel-load.sh's line for an object whose programs the kernel
-// rejected (not a missing object, a timeout or the headroom check).
-var rejected = regexp.MustCompile(`(?m)^FAIL g19pkg[0-9]+\.bpf\.o: rejected `)
+// rejected is kernel-load.sh's line for an object whose program the
+// kernel's verifier rejected (verdict-load exit 3). A missing object, a
+// timeout, the headroom check or a load error is not.
+var rejected = regexp.MustCompile(`(?m)^FAIL g19pkg[0-9]+\.bpf\.o: rejected by the kernel verifier `)
 
 func TestBoot(t *testing.T) {
 	release, err := os.ReadFile("/proc/sys/kernel/osrelease")
@@ -49,7 +50,10 @@ func TestBoot(t *testing.T) {
 	t.Logf("uname -r: %s", strings.TrimSpace(string(release)))
 }
 
-func TestKernelLoad(t *testing.T) {
+// loadEnv reads the absolute paths and the kernel of the load from the
+// environment, and returns them with the test's working directory.
+func loadEnv(t *testing.T) (objects, images, verdictLoad, kernel, wd string) {
+	t.Helper()
 	path := func(name string) string {
 		v := os.Getenv(name)
 		if !filepath.IsAbs(v) {
@@ -57,15 +61,47 @@ func TestKernelLoad(t *testing.T) {
 		}
 		return v
 	}
-	objects, images, verdictLoad := path("KERNEL_LOAD_OBJECTS"), path("KERNEL_LOAD_IMAGES"), path("KERNEL_LOAD_VERDICT_LOAD")
-	kernel := os.Getenv("KERNEL_LOAD_KERNEL")
-	if kernel == "" {
+	objects, images, verdictLoad = path("KERNEL_LOAD_OBJECTS"), path("KERNEL_LOAD_IMAGES"), path("KERNEL_LOAD_VERDICT_LOAD")
+	if kernel = os.Getenv("KERNEL_LOAD_KERNEL"); kernel == "" {
 		t.Fatal("KERNEL_LOAD_KERNEL is not set")
 	}
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return objects, images, verdictLoad, kernel, wd
+}
+
+// loadOutcome reads a kernel-load.sh run: loaded when it passed, not loaded
+// when the kernel rejected the object, and an error for any other failure
+// (the run then proves nothing about this kernel).
+func loadOutcome(out []byte, runErr error) (loaded bool, err error) {
+	if runErr == nil {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(runErr, &exit) && exit.ExitCode() == 1 && rejected.Match(out) {
+		return false, nil
+	}
+	return false, fmt.Errorf("kernel-load.sh: %w (not a load the kernel rejected)", runErr)
+}
+
+// TestKernelLoadLoaderError: kernel-load.sh with a loader that exits 1
+// before it submits any program (/bin/false) is a harness failure, never a
+// kernel that rejects the object, so it cannot pass a refuse row.
+func TestKernelLoadLoaderError(t *testing.T) {
+	objects, images, _, kernel, wd := loadEnv(t)
+	var out bytes.Buffer
+	cmd := exec.Command(filepath.Join(wd, "kernel-load.sh"), objects, images, "/bin/false", kernel, filepath.Join(t.TempDir(), "kernel-load.md"))
+	cmd.Stdout, cmd.Stderr = &out, &out
+	runErr := cmd.Run()
+	if loaded, err := loadOutcome(out.Bytes(), runErr); loaded || err == nil {
+		t.Fatalf("a loader that exits 1 counts as a kernel rejection (loaded %v, err %v); kernel-load.sh output:\n%s", loaded, err, out.String())
+	}
+}
+
+func TestKernelLoad(t *testing.T) {
+	objects, images, verdictLoad, kernel, wd := loadEnv(t)
 	expect := os.Getenv("KERNEL_LOAD_EXPECT")
 	if expect != "load" && expect != "refuse" {
 		t.Fatalf("KERNEL_LOAD_EXPECT must be load or refuse, not %q", expect)
@@ -74,11 +110,10 @@ func TestKernelLoad(t *testing.T) {
 	var out bytes.Buffer
 	cmd := exec.Command(filepath.Join(wd, "kernel-load.sh"), objects, images, verdictLoad, kernel, summary)
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(os.Stdout, &out), os.Stderr
-	loadErr := cmd.Run()
-	var exit *exec.ExitError
-	loaded := loadErr == nil
-	if !loaded && !(errors.As(loadErr, &exit) && exit.ExitCode() == 1 && rejected.Match(out.Bytes())) {
-		t.Fatalf("kernel-load.sh: %v (not a load the kernel rejected)", loadErr)
+	runErr := cmd.Run()
+	loaded, err := loadOutcome(out.Bytes(), runErr)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	// The gate reads the active LSM list from securityfs.

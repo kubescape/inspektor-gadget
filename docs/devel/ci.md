@@ -375,8 +375,14 @@ only guests of the host architecture). On every kernel `TestKernelLoad` also
 runs the product kernel gate (`fullruntime.SharedProductKernel`) and fails
 unless the gate admits the kernel exactly when every program loads. 6.1 and
 6.11 are rows with `expect: refuse`: kernels the product does not support,
-where the kernel must reject the object and the gate must refuse it (check
-`trace-target`); the overlay step runs only on the `expect: load` rows. Each kernel is a
+where the kernel's verifier must reject the object and the gate must refuse
+it (check `trace-target`). Only a verifier rejection counts as not loaded:
+`verdict-load` exits 3 with a `VERIFIER-REJECT` line when the kernel refused
+a program it was given, and `kernel-load.sh` then prints `FAIL <object>:
+rejected by the kernel verifier`; any other loader failure is a `load error`,
+which fails every row. `TestKernelLoadLoaderError` runs `kernel-load.sh` with
+`/bin/false` as the loader and fails unless that counts as a load error. The
+overlay step runs only on the `expect: load` rows. Each kernel is a
 `ghcr.io/inspektor-gadget/ci-kernels` image pinned by digest, booted with
 vimto as root in its go test mode, as `gadgets-kernel-unittest` runs it:
 `go test -tags product_load_vm` in `gadgets/enforce_exec/test/product-load`

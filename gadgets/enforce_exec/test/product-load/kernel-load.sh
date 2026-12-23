@@ -18,7 +18,10 @@
 #
 # Red (exit 1) when an object is missing or is not the one <images.json>
 # records (so the load proves the object the images carry), when the kernel rejects
-# any program, when a loaded program reports no verified instruction count,
+# any program ("FAIL <object>: rejected by the kernel verifier": verdict-load
+# exits 3 with its VERIFIER-REJECT line), when the load fails for any other
+# reason ("FAIL <object>: load error": the kernel judged no program), when a
+# loaded program reports no verified instruction count,
 # when the summary cannot be written (exit 2),
 # when the largest program verifies more than KERNEL_LOAD_MAX_INSNS
 # instructions (default 900000, 90% of the limit; lowered only to test the
@@ -75,9 +78,17 @@ for p in $PRODUCT_LOAD_ALL_PROFILES; do
 	# integer is a count (a missing, malformed or 0 one is unknown).
 	top=$(awk '$1 == "loaded" && $3 ~ /^verified_insns=[1-9][0-9]*$/ { sub("verified_insns=", "", $3); print $3, $2 }' <<<"$out" | sort -rn)
 	ncounted=$(grep -c . <<<"$top")
+	# Only verdict-load's verifier result is a kernel rejection; any other
+	# failure (no object, no spec, memlock, a loader that never ran) is not.
+	if [[ $rc == 3 && $nspec != 0 ]] && grep -q '^VERIFIER-REJECT ' <<<"$out"; then
+		echo "FAIL $o: rejected by the kernel verifier ($nloaded of $nspec programs loaded)"
+		rows+="| $o | rejected by the kernel verifier: $(grep -m1 'load failed' <<<"$out" | tr '|' '/' | cut -c1-200) | |"$'\n'
+		fail=1
+		continue
+	fi
 	if [[ $rc != 0 || $nspec == 0 || $nloaded != "$nspec" ]] || ! grep -q '^PASS:' <<<"$out"; then
-		echo "FAIL $o: rejected (exit $rc, $nloaded of $nspec programs loaded)"
-		rows+="| $o | rejected: $(grep -m1 -E 'load failed|^FAIL' <<<"$out" | tr '|' '/' | cut -c1-200) | |"$'\n'
+		echo "FAIL $o: load error (exit $rc, $nloaded of $nspec programs loaded)"
+		rows+="| $o | load error (exit $rc): $(grep -m1 -E 'load failed|^FAIL' <<<"$out" | tr '|' '/' | cut -c1-200) | |"$'\n'
 		fail=1
 		continue
 	fi
