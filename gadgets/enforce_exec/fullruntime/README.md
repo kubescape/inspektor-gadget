@@ -2660,8 +2660,11 @@ leak tick and adds it to `SharedBindingStatus.Unreaped` and the node's held
 leak list (unreaped processes, never a leak); while it is above 0 the check
 stays due and the unreaped mark above is kept. A gauge that cannot be read, or
 a fault counted after the scope's first read, makes the count unknown: the
-check reports Unreadable, never 0. Nothing here changes a verdict, a charge or
-a return. Measured on 6.12.113 (`TestExitedPastTombstoneShareAttached`, 128
+check reports Unreadable, never 0. Known limit: the fault count is compared
+with its value at the scope's first leak tick, so a fault counted before that
+tick (the first 5 s of a new scope) is not seen. No fault is expected: only a
+mark that `task_free` failed to clear can cause one. Nothing here changes a
+verdict, a charge or a return. Measured on 6.12.113 (`TestExitedPastTombstoneShareAttached`, 128
 profile, 4,240 children never reaped): Unreaped 127 (the TASK use 128 of 128,
 one of them the parent) within 4 s, still 127 after 75 s with the node Ready
 and not Degraded, 0 within 4 s of the reap. The children are not in the
