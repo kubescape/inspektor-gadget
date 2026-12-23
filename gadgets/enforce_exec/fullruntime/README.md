@@ -1140,8 +1140,8 @@ User-approved G025 capacity thresholds:
     slow path: the credit waits for the reaper) and `task-sync-fault`,
     `task-sync-stuck` (a TASK claim held for a second: a lost release; the
     slot stays charged). A pending return is a soft cause: the node is
-    Degraded until the reaper returns the credit (the first clean sweep
-    after it, see the node-health split below) and NotReady once the reaper
+    Degraded until the reaper returns the credit (a clean sweep that
+    started after the check saw it, see the node-health split below) and NotReady once the reaper
     has found that charge returnable but not returned for
     `reapTaskLateAfter` (5 s; the charge is quarantined). Fault and stuck
     make the exit-credit window Degraded, a sticky node fault.
@@ -1820,12 +1820,13 @@ User-approved G025 capacity thresholds:
       both: no other writer of that map, and delete before decrement).
     - **a pending synchronous TASK return** (`task-sync-pending`): a dead
       task's credit left to the reaper. Degraded from the check that sees the
-      count rise until the reaper completes a clean sweep that started after
-      that check (`ReaperStats.SweepClean`, two `SweepGen` later): every TASK
-      charge read, no lease-free charge in a terminal phase still not
-      returnable after its visit (`TaskNotYet` 0) and every lease count
-      (`se_ol_meta.active_leases`) read. An unclean sweep or an unreadable
-      reaper keeps it open. The reaper ages each such late charge per slot and
+      count rise until a check finds a completed clean sweep that started
+      after that check (`ReaperStats.LastCleanGen` at least two `SweepGen`
+      past it), also when a later sweep was not clean. A clean sweep read
+      every TASK charge, found no lease-free charge in a terminal phase still
+      not returnable after its visit (`TaskNotYet` 0) and read every lease
+      count (`se_ol_meta.active_leases`). Unclean sweeps alone or an
+      unreadable reaper keep it open. The reaper ages each such late charge per slot and
       quarantines one late for `reapTaskLateAfter` (5 s): a reaper fault,
       NotReady at the next check. The bound is measured: at about 5,500
       execs/s on 6.12 and 6.18 (`TestTaskSyncPendingAttached`) every pending

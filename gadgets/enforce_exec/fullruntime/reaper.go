@@ -261,10 +261,13 @@ type ReaperStats struct {
 	// charges (lease-free, in a terminal phase, still not returnable after
 	// its visit), and SweepClean is true when it found none and read every
 	// lease count it needed. Only a clean sweep proves that no dead task's
-	// credit is still owed.
-	SweepGen   uint64
-	TaskNotYet int
-	SweepClean bool
+	// credit is still owed. LastCleanGen is the SweepGen of the last clean
+	// sweep (0: none yet), so the proof stays visible after a later sweep
+	// that is not clean.
+	SweepGen     uint64
+	TaskNotYet   int
+	SweepClean   bool
+	LastCleanGen uint64
 	// Late is the TASK charges late now, and MaxLate the longest a charge
 	// stayed late before it was returned or quarantined (a charge late for
 	// reapTaskLateAfter is quarantined).
@@ -740,6 +743,9 @@ func (r *Reaper) sweepOnce() error {
 		s.SweepGen = s.Sweeps
 		s.TaskNotYet = notYet
 		s.SweepClean = clean && notYet == 0
+		if s.SweepClean {
+			s.LastCleanGen = s.SweepGen
+		}
 		s.Late = len(r.late)
 	})
 	return nil

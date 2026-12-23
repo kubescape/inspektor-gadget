@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -38,16 +39,21 @@ func newSyncPendingCredit() *syncPendingCredit {
 	return c
 }
 
+// sweepDone completes one sweep, as Reaper.sweepOnce records it.
 func (c *syncPendingCredit) sweepDone(clean bool) {
 	c.stats.SweepGen++
 	c.stats.SweepClean = clean
+	if clean {
+		c.stats.LastCleanGen = c.stats.SweepGen
+	}
 }
 
 // TestSharedExitCreditSyncPendingWindow: a pending synchronous TASK return is
 // a windowed Degraded, never a sticky NotReady. The window opens at the check
-// that sees the count rise and closes at the first clean reaper sweep that
-// started after it (two sweep generations later); an unclean sweep, an
-// unreadable reaper or a sweep still running at the rise keeps it open, and a
+// that sees the count rise and closes at a check that finds a completed clean
+// reaper sweep that started after it (LastCleanGen two sweep generations
+// later), also when a later sweep was not clean; unclean sweeps alone, an
+// unreadable reaper or a sweep still running at the rise keep it open, and a
 // later rise re-opens it. A hard cause in the same window is NotReady.
 func TestSharedExitCreditSyncPendingWindow(t *testing.T) {
 	c := newSyncPendingCredit()
@@ -92,10 +98,20 @@ func TestSharedExitCreditSyncPendingWindow(t *testing.T) {
 	c.sweepDone(true)
 	degraded("two clean sweeps after the readable check", false)
 
+	// A qualifying clean sweep followed by an unclean one before the next
+	// check still closes the window: the proof is LastCleanGen, not the
+	// last sweep's SweepClean.
+	c.pending = 3
+	degraded("third rise", true)
+	c.sweepDone(false)
+	c.sweepDone(true) // two generations after the rise: proof
+	c.sweepDone(false)
+	degraded("clean sweep, then an unclean one before the check", false)
+
 	// No reaper at all: the window never closes.
 	c.e.sweep = nil
-	c.pending = 3
-	degraded("third rise, no reaper", true)
+	c.pending = 4
+	degraded("fourth rise, no reaper", true)
 	degraded("no reaper, still open", true)
 
 	// A hard cause in a pending window is a sticky NotReady.
@@ -164,8 +180,8 @@ func TestReaperLateTaskLeaseHeld(t *testing.T) {
 	f.set(ReapTask, 3, fakeReapCharge{cookie: 33, metaCookie: 33, phase: ReapTaskPhaseDead, pending: 1 << 30, leases: 1})
 	r, _ := startLateReaper(t, f, 30*time.Millisecond, ReaperHooks{})
 	waitReaper(t, "ten sweeps", func() bool { s, _ := r.Stats(); return s.SweepGen >= 10 })
-	if s, _ := r.Stats(); s.Faulted != 0 || !s.SweepClean || s.Late != 0 {
-		t.Fatalf("stats %s (clean %v): a lease-held charge was treated as late", s, s.SweepClean)
+	if s, _ := r.Stats(); s.Faulted != 0 || !s.SweepClean || s.Late != 0 || s.LastCleanGen != s.SweepGen {
+		t.Fatalf("stats %s (clean %v, last clean %d of %d): a lease-held charge was treated as late", s, s.SweepClean, s.LastCleanGen, s.SweepGen)
 	}
 }
 
@@ -215,5 +231,65 @@ func TestReaperChargeUnreadableNotReady(t *testing.T) {
 	}
 	if err := c.e.check(); !errors.Is(err, ErrSharedExitCreditDegraded) {
 		t.Fatalf("pending window after the reaper stopped: %v, want still Degraded", err)
+	}
+}
+
+// TestSharedProductSyncPendingDegraded: on a product node a pending
+// synchronous TASK return shows through Degraded while Ready stays nil, also
+// when Ready is the check that sees the rise, and clears once the reaper's
+// sweep generation shows a clean sweep that started after that check.
+func TestSharedProductSyncPendingDegraded(t *testing.T) {
+	sharedEnableTestStart(t)
+	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	host.exit[ExitCreditInserted] = 5
+	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	installSharedPinTest(n)
+	if n.host.live == nil || n.host.live.exit == nil {
+		t.Fatal("no live exit-credit witness")
+	}
+	var mu sync.Mutex
+	stats := ReaperStats{SweepGen: 10, SweepClean: true, LastCleanGen: 10}
+	sweep := func(clean bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		stats.SweepGen++
+		stats.SweepClean = clean
+		if clean {
+			stats.LastCleanGen = stats.SweepGen
+		}
+	}
+	exit := n.host.live.exit
+	exit.mu.Lock()
+	exit.sweep = func() (ReaperStats, error) { mu.Lock(); defer mu.Unlock(); return stats, nil }
+	exit.mu.Unlock()
+	const cause = "left to the reaper"
+	pendingShown := func(what string, want bool) {
+		t.Helper()
+		if err := n.Ready(host.gc); err != nil {
+			t.Fatalf("%s: Ready %v, want nil", what, err)
+		}
+		err := n.Degraded(host.gc)
+		got := err != nil && strings.Contains(err.Error(), cause)
+		if got != want || got && !errors.Is(err, ErrSharedExitCreditDegraded) {
+			t.Fatalf("%s: Degraded %v, want the pending return shown: %v", what, err, want)
+		}
+	}
+	pendingShown("before", false)
+	host.setExit(func(c *[ExitCreditCounters]uint64, _ *error) {
+		c[ExitCreditInserted] += 3
+		c[ExitCreditSettled] += 3
+		c[ExitCreditTaskSyncPending]++
+	})
+	pendingShown("pending, Ready sees the rise first", true)
+	sweep(true)
+	pendingShown("the sweep that ran at the rise", true)
+	sweep(true)
+	sweep(false)
+	pendingShown("clean sweep after the rise, then an unclean one", false)
+	if f := n.liveHealthFault(); f != nil {
+		t.Fatalf("liveHealthFault: %v, want none", f)
 	}
 }

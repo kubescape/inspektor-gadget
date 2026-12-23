@@ -1488,11 +1488,12 @@ var ErrSharedExitCreditDegraded = errors.New("credit at exit Degraded")
 //     after Live drops.
 //   - a pending synchronous TASK return (task-sync-pending): a dead task's
 //     credit left to the reaper. Degraded from the check that sees the count
-//     rise until the reaper completes a clean sweep (ReaperStats.SweepClean:
-//     no late TASK charge, every lease count read) that started after that
-//     check, so the window ends once the credit is back. A sweep that could
-//     not read a lease count is not clean, and an unreadable reaper keeps the
-//     window open. A charge the reaper still cannot return after
+//     rise until a check finds that the reaper has completed a clean sweep
+//     (no late TASK charge, every lease count read) that started after that
+//     check (ReaperStats.LastCleanGen), so the window ends once the credit is
+//     back, also when a later sweep is not clean. A sweep that could not read
+//     a lease count is not clean, and an unreadable reaper keeps the window
+//     open. A charge the reaper still cannot return after
 //     reapTaskLateAfter is quarantined: a reaper fault, NotReady.
 //
 // Each soft cause keeps its own seen/at state so one neither extends nor hides
@@ -1609,9 +1610,10 @@ func (e *sharedLiveExitCredit) softWindow(v ExitCreditVerdict) error {
 }
 
 // syncWindow reports whether the task-sync-pending window is open. A rise of
-// the count (re)opens it and records the reaper's sweep generation; the first
-// clean sweep that started after that check (generation at least two past it:
-// the sweep running at the rise may have visited the slot before) closes it.
+// the count (re)opens it and records the reaper's sweep generation; any clean
+// sweep that started after that check (LastCleanGen at least two past it: the
+// sweep running at the rise may have visited the slot before) closes it, even
+// when a later sweep was not clean.
 func (e *sharedLiveExitCredit) syncWindow(v ExitCreditVerdict) bool {
 	var stats ReaperStats
 	err := errors.New("no reaper")
@@ -1631,7 +1633,7 @@ func (e *sharedLiveExitCredit) syncWindow(v ExitCreditVerdict) bool {
 		e.syncGen, e.syncGenSet = stats.SweepGen, true
 		return true
 	}
-	if stats.SweepClean && stats.SweepGen >= e.syncGen+2 {
+	if stats.LastCleanGen >= e.syncGen+2 {
 		e.syncOpen = false
 	}
 	return e.syncOpen
