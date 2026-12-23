@@ -192,3 +192,94 @@ func TestOverLimitNewScopeDropsHold(t *testing.T) {
 		t.Fatalf("new scope: %+v, want no hold", rep)
 	}
 }
+
+// setClass rewrites the route's class in place: the same scope switches
+// class (a live class change keeps the scope).
+func (o *overLimitCommander) setClass(class uint32) {
+	route := sharedRouteBytes(1, 0xc0, o.scope, 2, sharedTestRouteActive)
+	binary.LittleEndian.PutUint32(route[56:], class)
+	o.c.routes = sharedFakeMap{0: route}
+}
+
+// TestOverLimitClassSwitchArming: only a TASK refusal observed while the
+// route is Audit arms the hold. A Strict refusal (that fork was denied) whose
+// counter is unchanged after a switch to Audit of the same scope never holds,
+// also with processes running unchecked (a runtime exec) past the window; its
+// ordinary 60 s window still runs out. A new refusal after the switch holds.
+// The reverse switch drops the hold, and switching back to Audit with no new
+// refusal does not bring it back.
+func TestOverLimitClassSwitchArming(t *testing.T) {
+	t0 := time.Unix(3_000_000, 0)
+	o := newOverLimitCommander(sharedClassStrict, 0x57)
+	o.census = SharedClassChangeCensus{Untracked: 1}
+	o.refused(3)
+	if rep := o.tick(t0); !rep.refusedTaskActive || rep.overLimitHeld {
+		t.Fatalf("Strict refusal: %+v, want active, not held", rep)
+	}
+	o.setClass(sharedClassAudit)
+	if rep := o.tick(t0.Add(5 * time.Second)); rep.overLimitHeld {
+		t.Fatalf("switched to Audit with no new refusal: %+v, want not held", rep)
+	}
+	past := t0.Add(sharedRefusalWindow + 5*time.Second)
+	if rep := o.tick(past); rep.refusedTaskActive || rep.overLimitHeld {
+		t.Fatalf("past the Strict refusal's window with a runtime exec: %+v, want cleared", rep)
+	}
+	o.refused(4) // a refusal observed while Audit
+	if rep := o.tick(past.Add(5 * time.Second)); !rep.refusedTaskActive || !rep.overLimitHeld {
+		t.Fatalf("an Audit refusal after the switch: %+v, want held", rep)
+	}
+
+	// Reverse: an Audit hold is dropped by a switch to Strict and does not
+	// come back on a switch to Audit without a new refusal.
+	r := newOverLimitCommander(sharedClassAudit, 0x58)
+	r.census = SharedClassChangeCensus{Untracked: 2}
+	r.refused(1)
+	if rep := r.tick(t0); !rep.overLimitHeld {
+		t.Fatalf("Audit refusal: %+v, want held", rep)
+	}
+	r.setClass(sharedClassStrict)
+	if rep := r.tick(t0.Add(5 * time.Second)); rep.overLimitHeld || !rep.refusedTaskActive {
+		t.Fatalf("switched to Strict: %+v, want the hold dropped, the window still active", rep)
+	}
+	r.setClass(sharedClassAudit)
+	if rep := r.tick(t0.Add(10 * time.Second)); rep.overLimitHeld {
+		t.Fatalf("back to Audit with no new refusal: %+v, want not held", rep)
+	}
+	if rep := r.tick(past); rep.refusedTaskActive || rep.overLimitHeld {
+		t.Fatalf("past the window: %+v, want cleared", rep)
+	}
+}
+
+// TestOverLimitHoldUnreadableRefusals: the hold clears only with a known,
+// expired window. A tick whose refusal counter cannot be read keeps it, also
+// with a readable census of 0, and so does a tick inside the window once the
+// counter reads again; the first census of 0 with the window known to have
+// run out clears it.
+func TestOverLimitHoldUnreadableRefusals(t *testing.T) {
+	o := newOverLimitCommander(sharedClassAudit, 0x59)
+	t0 := time.Unix(3_000_000, 0)
+	o.census = SharedClassChangeCensus{Untracked: 2}
+	o.refused(1)
+	if rep := o.tick(t0); !rep.overLimitHeld {
+		t.Fatalf("Audit refusal: %+v, want held", rep)
+	}
+	roots := o.c.roots
+	o.c.roots = sharedFakeMap{} // the counter cannot be read
+	o.census = SharedClassChangeCensus{Iterated: 3}
+	if rep := o.tick(t0.Add(5 * time.Second)); !rep.overLimitHeld || !rep.refusedTaskActive {
+		t.Fatalf("refusals unreadable, census 0: %+v, want still held", rep)
+	}
+	o.c.roots = roots
+	if rep := o.tick(t0.Add(10 * time.Second)); !rep.overLimitHeld || !rep.refusedTaskActive {
+		t.Fatalf("counter readable again inside the window, census 0: %+v, want still held", rep)
+	}
+	o.c.roots = sharedFakeMap{}
+	past := t0.Add(sharedRefusalWindow + 5*time.Second)
+	if rep := o.tick(past); !rep.overLimitHeld {
+		t.Fatalf("past the window, refusals unreadable: %+v, want still held", rep)
+	}
+	o.c.roots = roots
+	if rep := o.tick(past.Add(5 * time.Second)); rep.overLimitHeld || rep.refusedTaskActive {
+		t.Fatalf("past the window, counter read, census 0: %+v, want cleared", rep)
+	}
+}

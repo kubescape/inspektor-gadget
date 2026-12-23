@@ -192,9 +192,10 @@ type SharedBindingStatus struct {
 	// unavailable, so neither active nor cleared is asserted. A report only,
 	// never a Fault.
 	RefusedTaskActive, RefusedWorkActive bool
-	// OverLimitHeld is true when an Audit binding had a TASK refusal and the
-	// class-change census has not yet read 0 processes running unchecked in
-	// its cgroup after the refusal window. Under Audit a fork over the limit
+	// OverLimitHeld is true when a TASK refusal was observed while the route
+	// is Audit (a refusal counted under Strict never sets it after a switch to
+	// Audit) and the class-change census has not yet read 0 processes running
+	// unchecked in its cgroup with the refusal window known to have run out. Under Audit a fork over the limit
 	// runs unchecked, with every process it starts; the census cannot tell
 	// these from a runtime exec entry (kubectl exec) and its processes, which
 	// also run unchecked, so it counts both: "N processes running unchecked
@@ -202,9 +203,11 @@ type SharedBindingStatus struct {
 	// N, valid only with OverLimitKnown; OverLimitKnown is false when the
 	// census could not be read (an error, the route's Audit history unknown,
 	// or an image without the census), and the hold then stays. The hold
-	// clears, with the refusal latch, at the first readable census of 0 after
-	// the window, so a later runtime exec alone does not set it again. It is
-	// independent of RefusalsKnown. Strict bindings never hold.
+	// clears, with the refusal latch, at the first readable census of 0 on a
+	// tick whose refusal counter reads with the window run out, so a later
+	// runtime exec alone does not set it again; a counter that cannot be read
+	// keeps it. It is reported independent of RefusalsKnown. Strict bindings
+	// never hold.
 	OverLimitHeld    bool
 	OverLimitRunning uint64
 	OverLimitKnown   bool

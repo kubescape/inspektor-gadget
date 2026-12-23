@@ -300,7 +300,10 @@ func (c *productCommander) observeBindingLeak(ctx context.Context, slot uint32, 
 	}
 
 	report := prev.report
-	c.holdOverLimit(ctx, slot, route, refusalsKnown && rTaskActive, &report)
+	// The hold is armed only by a TASK refusal counted since the last read
+	// (the counter moved), so a refusal of an earlier class of this scope never
+	// arms it; it clears only once the counter reads with its window run out.
+	c.holdOverLimit(ctx, slot, route, refusalsKnown && task != prev.taskPrev, refusalsKnown && !rTaskActive, &report)
 	report.refusedTaskActive, report.refusedWorkActive = rTaskActive || report.overLimitHeld, rWorkActive
 	report.stalledActive = stalledActive
 	taskUsed, _, _ := c.taskAccount(slot, route.Scope)
@@ -347,14 +350,18 @@ const sharedOverLimitCensusTimeout = 2 * time.Second
 // its descendants; the class-change census counts them Untracked (a key left
 // at a reused task address counts Unreadable). The census cannot tell them
 // from a runtime exec entry and what it forks, which also run unchecked under
-// Audit, so the hold covers both. refused is a TASK refusal within the window
-// now: it sets the hold. While held, every tick runs the census (only held
-// bindings pay for it); a readable census of 0 after the window clears the
+// Audit, so the hold covers both. refused is a TASK refusal observed while the
+// route is Audit (the refusal counter moved since its last read, which read
+// while the route was this class or another): it sets the hold. A refusal
+// counted under Strict, whose fork was denied, never sets it after a switch
+// to Audit. expired is the TASK refusal window known to have run out (the
+// counter was read this tick). While held, every tick runs the census (only
+// held bindings pay for it); a readable census of 0 with expired clears the
 // hold, and with it the latch, so a later runtime exec alone never sets it
-// again. An unreadable census, or an image without one, keeps the hold:
-// unknown never clears it. A route of another class drops it (Strict refuses
+// again. An unreadable census, an image without one, or a refusal counter
+// that cannot be read keeps the hold: unknown never clears it. A route of another class drops it (Strict refuses
 // such forks, and an Audit to Strict switch needs a census of 0).
-func (c *productCommander) holdOverLimit(ctx context.Context, slot uint32, route SharedRouteState, refused bool, report *sharedLeakReport) {
+func (c *productCommander) holdOverLimit(ctx context.Context, slot uint32, route SharedRouteState, refused, expired bool, report *sharedLeakReport) {
 	if route.Class != sharedClassAudit {
 		report.overLimitHeld, report.overLimitRunning, report.overLimitKnown = false, 0, false
 		return
@@ -379,7 +386,7 @@ func (c *productCommander) holdOverLimit(ctx context.Context, slot uint32, route
 	}
 	report.overLimitRunning = uint64(census.Untracked) + uint64(census.Unreadable)
 	report.overLimitKnown = true
-	if report.overLimitRunning == 0 && !refused {
+	if report.overLimitRunning == 0 && expired {
 		report.overLimitHeld, report.overLimitKnown = false, false
 	}
 }
