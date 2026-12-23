@@ -63,6 +63,10 @@ fi
 # FWD order in the objects, so prefix maps are not used.
 CANON_REPO=/src/inspektor-gadget
 CANON_BTF=/src/btf
+# Fixed paths of the compile output (moved into place after each compile)
+# and of the signal stack preload (see the heap layout note below).
+CANON_OUT=/src/out
+CANON_PRELOAD=/src/preload/sigstack.so
 # ---------------------------------------------------------------------------
 CLANG_VERSION='Debian clang version 21.1.8 (3~bpo13+2)'
 LIBBPF_VERSION='1:1.5.0-3'
@@ -183,6 +187,47 @@ if ! setarch -R true 2>/dev/null; then
 	echo "setarch -R fails (personality(ADDR_NO_RANDOMIZE) refused); run the container with --security-opt seccomp=unconfined" >&2
 	exit 1
 fi
+# With randomization off the FWD order still follows the heap layout, so
+# everything that moves the heap before the debug metadata is allocated is
+# fixed too. Measured with this toolchain (arm64 objects):
+#   - the -o path: its length changed the order, so every compile writes to
+#     $CANON_OUT and the object is then moved into place;
+#   - the environment: clang runs under env -i with a fixed environment, in
+#     $CANON_REPO;
+#   - the CPU: at start LLVM allocates its alternate signal stack with
+#     MINSIGSTKSZ + 64 KiB bytes, and MINSIGSTKSZ is sysconf(_SC_MINSIGSTKSZ),
+#     the kernel's AT_MINSIGSTKSZ, which grows with the CPU's xsave state
+#     (AVX-512, AMX), so one build gave other FWD orders on other CPUs. A
+#     preload built here pins sysconf(_SC_MINSIGSTKSZ) to 16384 and
+#     sysconf(_SC_SIGSTKSZ) to 65536 for clang, larger than any CPU's
+#     AT_MINSIGSTKSZ, so the signal stack is never smaller than the kernel
+#     needs. It is never committed as a binary, and the build fails unless
+#     clang's libLLVM binds sysconf to it.
+mkdir -p -- "${CANON_PRELOAD%/*}"
+cat >"${CANON_PRELOAD%.so}.c" <<'PRELOAD'
+#include <unistd.h>
+
+extern long __sysconf(int name);
+
+long sysconf(int name)
+{
+	if (name == _SC_MINSIGSTKSZ)
+		return 16384;
+	if (name == _SC_SIGSTKSZ)
+		return 65536;
+	return __sysconf(name);
+}
+PRELOAD
+"$clang" -shared -fPIC -O2 -o "$CANON_PRELOAD" "${CANON_PRELOAD%.so}.c" ||
+	{ echo "cannot build the signal stack preload $CANON_PRELOAD" >&2; exit 1; }
+CLANG_ENV=(PATH=/usr/bin:/bin LANG=C PWD="$CANON_REPO" LD_PRELOAD="$CANON_PRELOAD")
+# The loader's binding trace of a clang run in the build environment (a
+# separate run: LD_DEBUG changes the environment).
+bindings=$(env -i "${CLANG_ENV[@]}" LD_DEBUG=bindings setarch -R "$clang" --version 2>&1 >/dev/null) || true
+if ! grep -qE "binding file [^ ]*/libLLVM[^ ]* \\[0\\] to $CANON_PRELOAD \\[0\\]: normal symbol .sysconf'" <<<"$bindings"; then
+	echo "$clang does not bind sysconf to $CANON_PRELOAD (libLLVM not preloaded); the object bytes would depend on the CPU" >&2
+	exit 1
+fi
 for profile in "${PROFILES[@]}"; do
 	read -r name task work <<<"$profile"
 	obj=$out/$name.bpf.o
@@ -190,13 +235,16 @@ for profile in "${PROFILES[@]}"; do
 	# run's object; it is kept only when this run fails.
 	rm -f -- "$out/$name.rebuilt.bpf.o"
 	build() {
+		rm -rf -- "$CANON_OUT" && mkdir -p -- "$CANON_OUT"
 		# shellcheck disable=SC2046 # q prints separate flags
-		setarch -R "$clang" -target bpf -O2 -g -D"__TARGET_ARCH_$TARGET_ARCH" \
+		env -i "${CLANG_ENV[@]}" setarch -R "$clang" -target bpf -O2 -g -D"__TARGET_ARCH_$TARGET_ARCH" \
 			"${BASE[@]}" "${PKG[@]}" $(q "$task" "$work") \
 			-Wno-missing-declarations -I "$CANON_BTF/$kernel" -I "$CANON_REPO/include" -I "$CANON_REPO/gadgets/enforce_exec/full" \
 			-I "$CANON_REPO/gadgets/enforce_exec/fullpolicy/bpf" \
-			-c "$CANON_REPO/gadgets/enforce_exec/fullruntime/bpf/opaque_real_owner_child_candidate.bpf.c" -o "$1" 2>"$obj.log" ||
+			-c "$CANON_REPO/gadgets/enforce_exec/fullruntime/bpf/opaque_real_owner_child_candidate.bpf.c" \
+			-o "$CANON_OUT/$name.bpf.o" 2>"$obj.log" ||
 			{ cat "$obj.log" >&2; echo "BUILD FAIL $name" >&2; exit 1; }
+		mv -- "$CANON_OUT/$name.bpf.o" "$1"
 	}
 	build "$obj"
 	# No build-host path may reach a published object.
