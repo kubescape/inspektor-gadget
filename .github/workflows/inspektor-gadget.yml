@@ -1559,9 +1559,7 @@ jobs:
     - name: Race tests and vet
       run: |
         packages=(
-          ./gadgets/enforce_exec/policy
           ./gadgets/enforce_exec/fullpolicy
-          ./gadgets/enforce_exec/runtime
           ./gadgets/enforce_exec/fullruntime
           ./gadgets/enforce_exec/test/enterprise
           ./gadgets/enforce_exec/test/product-load

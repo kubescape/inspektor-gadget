@@ -191,11 +191,10 @@ remains the trust model.
 
 ### Native enforcement control
 
-`enforce_exec` uses native, host-owned compiled map data and immutable rules per
-instance. `ig enforce-exec` provides the standalone CLI; an embedded owner can
-use the shared compiler, native binding controller and instance manager. Rule
-changes use create-before-remove replacement with startup and cleanup waits.
-There is no policy parameter update protocol, ConfigMap/file update reconciler,
-public policy RPC or process binding in this implementation. Ordinary upstream
-stores retain their existing behavior. See the [gadget guide](../../../gadgets/enforce_exec/README.md)
-for the control interface and replacement contract.
+`enforce_exec` is controlled natively by an embedding owner, not from the `ig`
+CLI: the owner starts the shared exec engine (`fullruntime.StartNode`) and
+supplies compiled policy and container bindings through its Go API. There is no
+policy parameter update protocol, ConfigMap/file update reconciler, public
+policy RPC or process binding in this implementation. Ordinary upstream stores
+retain their existing behavior. See the [shared engine guide](../../../gadgets/enforce_exec/fullruntime/README.md)
+for the control interface.
