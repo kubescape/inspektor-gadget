@@ -1029,7 +1029,8 @@ the default (32) builds the product object.
 `test/product-load/bindings-measure` loads such an object and reports each
 program's verifier statistics and each map's memlock, and
 `TestBindingsLeakTickTiming` (build tag `bindings_measure`) times its leak
-tick.
+tick with no check due (it fails if such a tick reads a charge) and one due
+charge scan of every binding.
 
 User-approved G025 capacity thresholds:
 

@@ -62,9 +62,12 @@ func TestBindingsLeakTickTiming(t *testing.T) {
 	c.taskAccounts = real(sharedTaskAccountsMap)
 	c.workAccounts = real(sharedWorkAccountsMap)
 	c.exitAccounts = real(sharedExitAccountsMap)
-	c.taskCharges = real(sharedTaskChargesMap)
-	c.workCharges = real(sharedWorkChargesMap)
-	c.taskMeta = real(sharedTaskMetaMap)
+	// Without the overflow gauge every tick is due (its count is unknown).
+	c.exitOverflow = real(sharedExitOverflowMap)
+	var reads uint64
+	c.taskCharges = &bindingsMeasureCounted{real(sharedTaskChargesMap), &reads}
+	c.workCharges = &bindingsMeasureCounted{real(sharedWorkChargesMap), &reads}
+	c.taskMeta = &bindingsMeasureCounted{real(sharedTaskMetaMap), &reads}
 
 	const ticks = 200
 	now := time.Unix(20_000_000, 0)
@@ -74,6 +77,10 @@ func TestBindingsLeakTickTiming(t *testing.T) {
 		c.runLeakChecks(context.Background(), now)
 	}
 	tick := time.Since(start) / ticks
+	// tick_not_due must time ticks with no check due: no charge was read.
+	if reads != 0 {
+		t.Fatalf("%d charge reads in %d not-due ticks", reads, ticks)
+	}
 
 	start = time.Now()
 	for range ticks {
@@ -89,4 +96,15 @@ func TestBindingsLeakTickTiming(t *testing.T) {
 	}
 	scan := time.Since(start) / ticks
 	t.Logf("MEASURE bindings=%d tick_not_due=%v due_scan_all=%v due_scan_per_binding=%v", n, tick, scan, scan/time.Duration(n))
+}
+
+// bindingsMeasureCounted counts the charge and owner reads of the leak check.
+type bindingsMeasureCounted struct {
+	m     *ebpf.Map
+	reads *uint64
+}
+
+func (b *bindingsMeasureCounted) LookupBytes(key interface{}) ([]byte, error) {
+	*b.reads++
+	return b.m.LookupBytes(key)
 }
