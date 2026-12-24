@@ -533,15 +533,22 @@ func TestSharedRefusedAdoptionsFreeSlotsWhileBound(t *testing.T) {
 		defer n.mu.Unlock()
 		return n.host.scopeSlots[slot] == nil
 	}
+	// Bind reserves the route slot. Every slot is taken before either
+	// refusal, so no filler can take the slot a refusal frees in the
+	// background, and the third container below binds only into a slot a
+	// refused route freed.
 	strict := bind(61)
-	strictSlot := refuse(strict, 2)
 	audit := bind(62)
-	auditSlot := refuse(audit, 1)
-	// Every other slot is held by a bound container, so the third container
-	// below binds only into a slot a refused route freed.
 	var fillers []*BindingSession
 	for i := uint64(2); i < n.config.Profile.Bindings; i++ {
 		fillers = append(fillers, bind(1000+i))
+	}
+	strictSlot := refuse(strict, 2)
+	auditSlot := refuse(audit, 1)
+	for _, f := range fillers {
+		if st := f.Inspect(); !st.RouteReserved || st.RouteSlot == strictSlot || st.RouteSlot == auditSlot {
+			t.Fatalf("filler cgroup %d: %+v holds a refused slot (%d, %d)", f.cgroup, st, strictSlot, auditSlot)
+		}
 	}
 	// Audit is withdrawn and recycled at once: its slot is free while the
 	// session is still bound. Strict stays latched while its cgroup has tasks.
