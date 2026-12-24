@@ -20,7 +20,10 @@
 # records (so the load proves the object the images carry), when the kernel
 # verifier rejects the object, a program or its BTF ("FAIL <object>: rejected
 # by the kernel verifier": verdict-load
-# exits 3 with its VERIFIER-REJECT line), when the load fails for any other
+# exits 3 with its VERIFIER-REJECT line), when the kernel's BTF has no attach
+# target of a program ("FAIL <object>: rejected by the kernel BTF":
+# verdict-load exits 4 with a TARGET-MISSING line per program), when the
+# load fails for any other
 # reason ("FAIL <object>: load error": the kernel judged nothing), when a
 # loaded program reports no verified instruction count,
 # when the summary cannot be written (exit 2),
@@ -81,6 +84,15 @@ for p in $PRODUCT_LOAD_ALL_PROFILES; do
 	ncounted=$(grep -c . <<<"$top")
 	# Only verdict-load's verifier result is a kernel rejection; any other
 	# failure (no object, no spec, memlock, a loader that never ran) is not.
+	# The kernel's BTF has no attach target of a program: it cannot run
+	# the object (verdict-load checks the targets in name order before the
+	# load, so this result does not depend on the load order).
+	if [[ $rc == 4 && $nspec != 0 ]] && grep -q '^TARGET-MISSING ' <<<"$out"; then
+		echo "FAIL $o: rejected by the kernel BTF: no attach target for $(grep '^TARGET-MISSING ' <<<"$out" | awk '{print $2 " (" $3 " " $4 ")"}' | paste -sd, -)"
+		rows+="| $o | rejected by the kernel BTF: no attach target ($(grep -c '^TARGET-MISSING ' <<<"$out") programs) | |"$'\n'
+		fail=1
+		continue
+	fi
 	if [[ $rc == 3 && $nspec != 0 ]] && grep -q '^VERIFIER-REJECT ' <<<"$out"; then
 		echo "FAIL $o: rejected by the kernel verifier ($nloaded of $nspec programs loaded)"
 		rows+="| $o | rejected by the kernel verifier: $(grep -m1 'load failed' <<<"$out" | tr '|' '/' | cut -c1-200) | |"$'\n'
