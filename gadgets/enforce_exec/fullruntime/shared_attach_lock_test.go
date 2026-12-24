@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -256,7 +257,9 @@ func TestSharedNodeAttachBackoffCancelLeavesNothing(t *testing.T) {
 // runs the next attempt, so a node never has two attempts alive. (The fake's
 // one-slot capacity is enforced by the fake itself; holding it twice is not
 // observable, so the checks are attempt overlap, attaches per node and
-// leftovers.)
+// leftovers.) The first attached attempt holds the slot (its stop waits)
+// until every other node has been refused once, so each run has contention
+// and retries; without the hold the starts can run one after another.
 func TestSharedNodeAttachConcurrentStartsNoDoubleAttach(t *testing.T) {
 	sharedEnableTestStart(t)
 	// The kernel probe of the optional settle program is not under test, and
@@ -272,6 +275,9 @@ func TestSharedNodeAttachConcurrentStartsNoDoubleAttach(t *testing.T) {
 	results := make(chan error, nodes)
 	var overlapMu sync.Mutex
 	live, runs, overlaps := map[string]int{}, 0, 0
+	refused := map[string]bool{}
+	allRefused := make(chan struct{})
+	var holding, holdTimedOut atomic.Bool
 	for k := range nodes {
 		go func() {
 			id := fmt.Sprintf("node-%d", k)
@@ -285,7 +291,24 @@ func TestSharedNodeAttachConcurrentStartsNoDoubleAttach(t *testing.T) {
 				}
 				overlapMu.Unlock()
 				stop, done, err := inner(ctx, opt)
+				var capErr *nativeattach.ErrAttachCapacity
+				if errors.As(err, &capErr) {
+					overlapMu.Lock()
+					if !refused[id] && len(refused) == nodes-2 {
+						close(allRefused)
+					}
+					refused[id] = true
+					overlapMu.Unlock()
+				}
+				hold := err == nil && holding.CompareAndSwap(false, true)
 				return func(ctx context.Context) error {
+					if hold {
+						select {
+						case <-allRefused:
+						case <-time.After(10 * time.Second):
+							holdTimedOut.Store(true)
+						}
+					}
 					err := stop(ctx)
 					if err == nil {
 						overlapMu.Lock()
@@ -310,6 +333,9 @@ func TestSharedNodeAttachConcurrentStartsNoDoubleAttach(t *testing.T) {
 		default:
 			t.Fatalf("StartNode %v, want attached or a NotReady capacity refusal", err)
 		}
+	}
+	if holdTimedOut.Load() {
+		t.Fatal("the other nodes were not all refused while the first attach held the slot")
 	}
 	holders, attaches := f.state()
 	if holders != 0 || attaches != attached || attached == 0 {
