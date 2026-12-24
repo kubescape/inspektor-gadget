@@ -1480,8 +1480,8 @@ var ErrSharedExitCreditDegraded = errors.New("credit at exit Degraded")
 //   - account-overflow: one binding's own exit-tombstone share full of its own
 //     exited, not-yet-reaped processes. Windowed from the last refusal.
 //   - the high-water mark: the node table reaching ExitCreditHighWaterPercent
-//     of capacity. The shares sum to the map size (two bindings, 4096 each,
-//     8192 total), so the shares alone cannot overflow the table; the mark is a
+//     of capacity. The shares sum to the map size (32 bindings, 4096 each,
+//     131072 total), so the shares alone cannot overflow the table; the mark is a
 //     warning, not a lost-credit fault. Windowed: Degraded for
 //     FailClosedRateDegradedWindow after the last crossing - a new HighCrossed
 //     (that counter rises only on an upward crossing, so a peak that drained

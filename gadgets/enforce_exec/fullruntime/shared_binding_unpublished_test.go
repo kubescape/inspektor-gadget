@@ -39,8 +39,8 @@ func TestSharedRemoveUnpublishedFreesSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	installSharedPinTest(n)
-	if n.config.Profile.Bindings != 2 {
-		t.Fatalf("profile has %d bindings, want 2", n.config.Profile.Bindings)
+	if n.config.Profile.Bindings != sharedProductBindings {
+		t.Fatalf("profile has %d bindings, want %d", n.config.Profile.Bindings, sharedProductBindings)
 	}
 
 	argvPolicy := sharedTestSourcePolicy("argv", "1", "app")
@@ -68,9 +68,9 @@ func TestSharedRemoveUnpublishedFreesSlot(t *testing.T) {
 		}
 	}
 
-	// Run more unpublished bindings than the node's 2 route slots across the
+	// Run more unpublished bindings than the node's route slots across the
 	// pre-publish failure paths.
-	for i := range 6 {
+	for i := range int(n.config.Profile.Bindings) + 4 {
 		cgroup := uint64(100 + i)
 		lease := &sharedTestLease{}
 		s, err := n.Bind(t.Context(), SharedBindingConfig{
@@ -135,7 +135,7 @@ func TestSharedRemoveUnpublishedFreesSlot(t *testing.T) {
 	}
 	assertSlotFreed(t, rebound, rebindLease, 100, reboundSlot)
 
-	// Both route slots remain usable for normal containers afterwards.
+	// Route slots remain usable for normal containers afterwards.
 	normalA, err := n.Bind(t.Context(), SharedBindingConfig{
 		CgroupID:    201,
 		InitHostPID: 1,

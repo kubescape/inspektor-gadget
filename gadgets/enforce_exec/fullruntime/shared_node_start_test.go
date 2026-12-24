@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,7 +32,7 @@ const (
 )
 
 // sharedProductTestProfile is the geometry candidate/gadget.yaml
-// declares: the product q(128,32) object (g19pkg128), 2 bindings x 128 TASK /
+// declares: the product q(128,32) object (g19pkg128), 32 bindings x 128 TASK /
 // 32 WORK, with the product revision headroom (sharedProductPolicySlots) and
 // burst-sized tombstone table (which equals the legacy 32 x TASKS default at
 // this quota). G019 burst gate (user decision: 8 burst streams zero-gated):
@@ -46,23 +47,27 @@ func sharedProductTestProfile() SharedProfile {
 }
 
 // sharedProductPolicySlots are the policy objects of every product object
-// (-DSE_PROFILE_SLOTS_256=4 in compile-pkg.sh, G020 carryover D3): 2 x
+// (-DSE_PROFILE_SLOTS_256=64 in build-product.sh, G020 carryover D3): 2 x
 // Bindings, the PoC default. Revision is make-before-break (it stages into a
 // FREE object before the old one is released), so the admission floor stays
 // Bindings + 1 (objects > bindings); 2 x Bindings also keeps one binding's
-// long-held RETIRING record from starving the other binding's revision. The
+// long-held RETIRING record from starving the other bindings' revisions. The
 // diagnostic twins (compile.sh) keep two (sharedCandidateProfileFor).
-var sharedProductPolicySlots = [4]uint64{4, 0, 0, 0}
+var sharedProductPolicySlots = [4]uint64{2 * sharedProductBindings, 0, 0, 0}
 
 // sharedProductProfileFor is the profile of a product q(task, work) object:
-// the twin geometry of sharedCandidateProfileFor with the product policy
-// objects.
+// the per-binding geometry of sharedCandidateProfileFor at the product's
+// sharedProductBindings, with the product policy objects.
 func sharedProductProfileFor(task, work uint64) SharedProfile {
+	const b = sharedProductBindings
 	p := sharedCandidateProfileFor(task, work)
+	p.Bindings = b
+	p.Tasks, p.Scratch = b*task, b*work
 	p.PolicySlots = sharedProductPolicySlots
+	p.AcceptedUIDs, p.InodeFacts = b*p.PerBinding.AcceptedUIDs, b*p.PerBinding.InodeFacts
 	// G020: the image index holds 128 lower-layer roots per binding
-	// (-DSE_PROFILE_IMAGES=256 -DSE_PROFILE_IMAGE_QUOTA=128 in the product
-	// builds; the twins keep 2/1).
+	// (-DSE_PROFILE_IMAGE_QUOTA=128 in the product builds; the twins keep
+	// 2/1).
 	p.Images, p.PerBinding.Images = p.Bindings*sharedImageLayersMax, sharedImageLayersMax
 	return p
 }
@@ -102,10 +107,10 @@ func TestSharedProductProfileNamedMatchesImageProfile(t *testing.T) {
 }
 
 // sharedProductExitTombstones is the burst-sized tombstone table of every
-// product object (-DSE_PROFILE_EXIT_TOMBSTONES=8192 in build-g19pkg.sh): the
-// measured live-tombstone peak in the G019 burst/steady/churn runs is 824
-// node-wide (an older build held ~4.3k), far below the 75% high mark (6144).
-const sharedProductExitTombstones = 8192
+// product object (4096 per binding in build-product.sh): the measured
+// live-tombstone peak in the G019 burst/steady/churn runs is 824 node-wide
+// (an older build held ~4.3k), far below one binding's 4096 share.
+const sharedProductExitTombstones = 4096 * sharedProductBindings
 
 // sharedCandidateProfileFor is the profile of a q(task, work) object: per
 // binding task TASK and work WORK credits, two bindings.
@@ -814,8 +819,21 @@ func TestSharedStartNodeLoadsOneCollection(t *testing.T) {
 	if n.host.scopeSlots[sa.RouteSlot] != a.account || n.host.scopeSlots[sb.RouteSlot] != b.account {
 		t.Fatal("bindings do not own their route slots of the one collection")
 	}
-	if _, err := n.Bind(t.Context(), SharedBindingConfig{CgroupID: 13, InitHostPID: 1, Acquire: lease}); err == nil {
-		t.Fatal("third binding exceeded the profile's route slots")
+	var rest []*BindingSession
+	for cgroup := uint64(13); cgroup < 11+n.config.Profile.Bindings; cgroup++ {
+		s, err := n.Bind(t.Context(), SharedBindingConfig{CgroupID: cgroup, InitHostPID: 1, Acquire: lease})
+		if err != nil {
+			t.Fatalf("binding %d of %d: %v", cgroup-10, n.config.Profile.Bindings, err)
+		}
+		rest = append(rest, s)
+	}
+	if _, err := n.Bind(t.Context(), SharedBindingConfig{CgroupID: 11 + n.config.Profile.Bindings, InitHostPID: 1, Acquire: lease}); !errors.Is(err, ErrSharedBindingCapacity) {
+		t.Fatalf("binding past the profile's route slots: %v, want ErrSharedBindingCapacity", err)
+	}
+	for _, s := range rest {
+		if err := s.Remove(t.Context(), 0); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// An external link removal is a typed NotReady naming the hook.
 	host.removedLinkID = n.host.live.receipts["opaque_real_owner_reader_begin_probe"].LinkID
@@ -1344,8 +1362,11 @@ func TestSharedBindRefusalReasons(t *testing.T) {
 		{"stopping", func(n *NodeEnforcer) { n.closing = true }, "node stopping"},
 		{"duplicate cgroup", func(n *NodeEnforcer) { n.bindings[11] = &BindingSession{} }, "cgroup 11 already has a binding"},
 		{"preparations full", func(n *NodeEnforcer) {
-			n.preparations = map[*BindingSession]struct{}{{}: {}, {}: {}}
-		}, "2 binding preparations in flight (profile allows 2 bindings)"},
+			n.preparations = map[*BindingSession]struct{}{}
+			for range n.config.Profile.Bindings {
+				n.preparations[&BindingSession{}] = struct{}{}
+			}
+		}, fmt.Sprintf("%d binding preparations in flight (profile allows %d bindings)", sharedProductBindings, sharedProductBindings)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, err := NewNodeEnforcer(sharedTestConfig())
@@ -1609,18 +1630,19 @@ func TestSharedProfileExitTombstones(t *testing.T) {
 	if legacy.exitTombstones() != 32*512 {
 		t.Fatalf("legacy default %d", legacy.exitTombstones())
 	}
-	product := sharedCandidateProfileFor(512, 16)
+	const want = 4096 * sharedProductBindings
+	product := sharedProductProfileFor(512, 16)
 	product.ExitTombstones = sharedProductExitTombstones
-	if _, err := product.Validate(); err != nil || product.exitTombstones() != 8192 {
+	if _, err := product.Validate(); err != nil || product.exitTombstones() != want {
 		t.Fatalf("product 512/16: %v %d", err, product.exitTombstones())
 	}
-	if got := sharedExitCreditGeometry(product)["se_exit_tombstones"].MaxEntries; got != 8192 {
-		t.Fatalf("geometry pins %d tombstones, want 8192", got)
+	if got := sharedExitCreditGeometry(product)["se_exit_tombstones"].MaxEntries; got != want {
+		t.Fatalf("geometry pins %d tombstones, want %d", got, want)
 	}
-	if sharedGeometryAnnotations(product)["annotations.enforce-exec-shared-exit-tombstones"] != "8192" {
+	if sharedGeometryAnnotations(product)["annotations.enforce-exec-shared-exit-tombstones"] != strconv.Itoa(want) {
 		t.Fatal("geometry annotation missing exit-tombstones")
 	}
-	for name, tombstones := range map[string]uint64{"not a multiple of bindings": 8191, "above 1<<20": 1<<20 + 2} {
+	for name, tombstones := range map[string]uint64{"not a multiple of bindings": want - 1, "above 1<<20": 1<<20 + sharedProductBindings} {
 		p := product
 		p.ExitTombstones = tombstones
 		if _, err := p.Validate(); err == nil {
@@ -1631,8 +1653,9 @@ func TestSharedProfileExitTombstones(t *testing.T) {
 	// profile (and the other way round): never adapted.
 	manifest := sharedCandidateFakeManifest()
 	maps.Copy(manifest.Maps, sharedExitCreditGeometry(product))
-	big := sharedCandidateProfileFor(512, 16)
-	geometry, _, err := sharedOpaqueOwnerGeometry(big)
+	big := product
+	big.ExitTombstones = 0 // the legacy 32 x TASKS table
+	geometry, _, err := sharedOpaqueOwnerGeometry(product)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1641,7 +1664,7 @@ func TestSharedProfileExitTombstones(t *testing.T) {
 		t.Fatalf("product 512/16 manifest: %v", err)
 	}
 	if err := validateSharedCandidateGeometry(big, manifest); err == nil {
-		t.Error("legacy 32 x TASKS profile admitted the 8192-tombstone object")
+		t.Error("legacy 32 x TASKS profile admitted the burst-sized tombstone object")
 	}
 }
 

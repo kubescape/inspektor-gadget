@@ -247,7 +247,7 @@ What is proved on every admitted kernel, at start and while it runs:
 What is not proved: hook ordering and verdict semantics across the exec
 paths (see [What the probes cannot prove](#what-the-probes-cannot-prove)).
 There is no startup deny self-test: a test binding would hold one of the
-node's two route slots until teardown.
+node's route slots until teardown.
 
 Ftrace and livepatch are re-read at every `Ready` (`CheckKernelRuntime`).
 Ftrace is detected, not guarded: `sysctl kernel.ftrace_enabled=0` is
@@ -613,9 +613,16 @@ product object and a new qualification.
   so there is **no shared enforcement** on such hosts (for example 96- or
   192-vCPU instances). The product profile sets `PossibleCPUs` to 64.
 
-- **2 bindings per node** in every product object (`SE_PROFILE_BINDINGS=2`):
-  at most two enforced containers per node. A third `Bind` is refused with
-  `ErrSharedBindingCapacity`. A removed binding still counts until its route
+- **32 bindings per node** in every product object (`SE_PROFILE_BINDINGS=32`):
+  at most 32 enforced containers per node. The 33rd `Bind` is refused with
+  `ErrSharedBindingCapacity` (`TestSharedProductBindingCapacityAttached`).
+  The per-binding sizes are unchanged from the earlier 2-binding profile, so
+  the maps grow with the count: measured on 6.12.113 (amd64, 4 CPUs), the
+  product object's maps lock 55 MiB of kernel memory, about 1.7 MiB per
+  binding, allocated at start whether or not the slots are used. The route
+  recycle program's verifier work grows with the count (its loop over the
+  accepted-UID banks, 4 per binding): 137k of the 1M instruction limit at 32,
+  395k at 64, and above the limit at 128. A removed binding still counts until its route
   is recycled (its TASK credits returned), so a slot can be busy for a short
   time after `Remove`. On a live node, a binding removed before its first
   publication frees its route slot without withdrawing the cgroup, except after
@@ -922,7 +929,7 @@ objects carry a gate for this (`full/shared_exec_map.h`): `em_mmap_file`
    - Cons: proves only the exercised paths (races, binfmt_misc, ptrace and rare
      paths stay unproven); needs a test cgroup on production nodes; adds startup
      latency; a false pass is a silent bypass; a test binding would hold one
-     of the node's two route slots.
+     of the node's route slots.
 2. **Audit-first, promoted to Strict after a clean period.**
    - Pro: no outage risk; reuses the fail-closed witness thresholds.
    - Cons: missed hooks look clean; the clean period is arbitrary; no protection
@@ -1014,10 +1021,22 @@ The final-free physical-reuse fix (`se_of_withdraw_directory` in
 `lsm/task_free`) is part of every build of the candidate's final-free program,
 not of the rate witness: the object refuses to compile without it.
 
+For a measurement only, `ENFORCE_EXEC_PRODUCT_BINDINGS=<N>` makes
+`build-product.sh` build `g19pkg128b<N>`, with every per-binding size scaled
+to N bindings (TASK, WORK, inode facts, accepted UIDs, image roots, 2 policy
+objects and 4096 exit tombstones per binding). It is never a product object;
+the default (32) builds the product object.
+`test/product-load/bindings-measure` loads such an object and reports each
+program's verifier statistics and each map's memlock, and
+`TestBindingsLeakTickTiming` (build tag `bindings_measure`) times its leak
+tick with no check due (it fails if such a tick reads a charge) and one due
+charge scan of every binding.
+
 User-approved G025 capacity thresholds:
 
 - **128/16 is the qualified default profile for the opaque candidate build**
-  (TASK/WORK quota per binding, two bindings; WORK start retries
+  (TASK/WORK quota per binding, two bindings in these qualification builds;
+  WORK start retries
   min(16, WORK quota)). 64/8 and 256/32 are qualified alternatives; 256/32 has
   no stack headroom. The candidate source has no default: the build passes
   every value as `-D` flags, all with `-DSE_PROFILE_BINDINGS=2`:
@@ -1803,12 +1822,13 @@ User-approved G025 capacity thresholds:
     so with `Bindings + 1` objects one long-held record (a traced or
     stopped exec) starves every other binding's revision until it drains
     (`RevisionObjectStarved`). The PoC default product profile is therefore
-    `2 × Bindings` objects: `-DSE_PROFILE_SLOTS_256=4` for the two bindings
-    in the product build (compile-pkg; was 3) and
-    `enforce-exec-shared-slots-256: "4"` in `candidate/gadget.yaml`. A held
+    `2 × Bindings` objects: `-DSE_PROFILE_SLOTS_256=64` for the 32 bindings
+    in the product build (`build-product.sh`; 4 for the earlier two
+    bindings, was 3) and
+    `enforce-exec-shared-slots-256: "64"` in `candidate/gadget.yaml`. A held
     record then only affects its own slot (the residual above); the other
-    binding keeps revising (`TestProductCommanderNotStarvedAtDefault`).
-    Cost: one more 256-cell policy object per node, one 80-byte
+    bindings keep revising (`TestProductCommanderNotStarvedAtDefault`).
+    Cost (measured at two bindings): one more 256-cell policy object per node, one 80-byte
     `se_objects` entry and 256 288-byte `se_arena` cells: +74,836 bytes of
     map keys and values (g19pkg128: 2,375,132 -> 2,449,968), independent of
     the TASK/WORK profile; every program of every product object still
@@ -1826,11 +1846,11 @@ User-approved G025 capacity thresholds:
   the exact identity to `task_free`.
   - Sizing rule: the tombstone table is sized for the **exit burst** (exit
     rate × exit-to-free latency), never by TASK count. Every product profile
-    uses 8192 entries whatever its TASK quota: the measured live-tombstone
-    peak of the G019 burst (1000 births), steady (400/s) and churn runs is
-    824 node-wide (an older build without exit-time birth-receipt retirement
-    held about 4.3k), far below the 75 % high mark (6144), and each of two
-    bindings owns 4096. The 32 × `SE_PROFILE_TASKS` default when the macro is
+    uses 4096 entries per binding whatever its TASK quota (131,072 for 32
+    bindings): the measured live-tombstone peak of the G019 burst (1000
+    births), steady (400/s) and churn runs is 824 node-wide (an older build
+    without exit-time birth-receipt retirement held about 4.3k), far below
+    one binding's 4096 share. The 32 × `SE_PROFILE_TASKS` default when the macro is
     unset exists only so the pre-existing qualification objects stay
     byte-identical. The Go profile carries the same value
     (`SharedProfile.ExitTombstones`, annotation
@@ -1851,7 +1871,7 @@ User-approved G025 capacity thresholds:
       (`SE_EXIT_TOMBSTONE_ACCOUNT`, 4096) full of its own exited, not-yet-reaped
       processes. Windowed from the last refusal.
     - **the high-water mark** - the node table reaching 75 %
-      (`ExitCreditHighWaterPercent`, 6144 of 8192). Degraded for the 60 s window
+      (`ExitCreditHighWaterPercent`, 98,304 of 131,072). Degraded for the 60 s window
       after the last crossing: a new `HighCrossed` (that counter rises only on an
       upward crossing, so a peak that drained between two checks is still
       caught), the `HighWater` gauge rising to at or above the mark, or Live at
@@ -1860,8 +1880,8 @@ User-approved G025 capacity thresholds:
       ever against the fixed baseline, so a single transient crossing does not
       keep the node Degraded and a long period above the mark still clears the
       full window after Live drops.
-      Safe to treat as a warning, not a lost-credit fault: the two bindings own
-      4096 each and the shares sum to the map size (8192), so the per-binding
+      Safe to treat as a warning, not a lost-credit fault: the 32 bindings own
+      4096 each and the shares sum to the map size (131,072), so the per-binding
       shares alone cannot overflow the table. The gauge in
       `opaque_real_exit_accounts` belongs to the TASK range, not the container,
       and is never reset; when a range is recycled while an old container's
@@ -2260,7 +2280,7 @@ allows every remaining task. It reports withdraw pending, and only the
 slot's poller releases it. The release frees the slot and its binding
 capacity at once, also while the refused session is still bound: a host
 that keeps the binding until its container ends does not hold one of the
-node's two slots for the container's whole life.
+node's slots for the container's whole life.
 
 A normal `Remove` withdraws the route, then recycles it in the background,
 retrying while TASK credits are still held, and frees the slot for reuse.
@@ -2725,7 +2745,7 @@ TASK in `se_opaque_keys`. That map holds the TASKs of every binding, so a task
 of ANOTHER enforced binding counts as a member and the walk continues through
 it; its executable must then be reachable from this binding's anchored root,
 else the whole ancestor fact is UNKNOWN. Over-inclusion therefore needs both a
-root shared by the two bindings and a cross-binding parent, which only cgroup
+root shared by two bindings and a cross-binding parent, which only cgroup
 migration produces (the migration relabel residual below). Scoping membership
 to the pass's binding would need the TASK's lease/open per ancestor (its scope
 lives only in the TASK payload), too heavy for the walk.

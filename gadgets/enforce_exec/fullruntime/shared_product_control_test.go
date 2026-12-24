@@ -280,28 +280,29 @@ func TestSharedProductControlAdmission(t *testing.T) {
 // spare policy object (objects <= bindings) is refused, each manifest built
 // for its own profile (no geometry mismatch hides the refusal).
 func TestSharedProductControlRevisionHeadroom(t *testing.T) {
+	const b = sharedProductBindings
 	for _, c := range []struct {
 		slots [4]uint64
 		ok    bool
 	}{
-		{[4]uint64{2, 0, 0, 0}, false},
-		{[4]uint64{1, 1, 0, 0}, false},
-		{[4]uint64{3, 0, 0, 0}, true},
-		{[4]uint64{2, 1, 0, 0}, true},
-		{[4]uint64{4, 0, 0, 0}, true}, // the PoC default: 2 x Bindings
+		{[4]uint64{b, 0, 0, 0}, false},
+		{[4]uint64{b - 1, 1, 0, 0}, false},
+		{[4]uint64{b + 1, 0, 0, 0}, true},
+		{[4]uint64{b, 1, 0, 0}, true},
+		{[4]uint64{2 * b, 0, 0, 0}, true}, // the PoC default: 2 x Bindings
 	} {
 		p := sharedProductProfileFor(128, 16)
 		p.ExitTombstones = sharedProductExitTombstones
 		p.PolicySlots = c.slots
-		if p.Bindings != 2 {
-			t.Fatalf("profile has %d bindings, want 2", p.Bindings)
+		if p.Bindings != b {
+			t.Fatalf("profile has %d bindings, want %d", p.Bindings, b)
 		}
 		err := validateSharedProductControl(p, sharedProductManifest(p))
 		switch {
 		case c.ok && err != nil:
-			t.Errorf("%v / 2 bindings refused: %v", c.slots, err)
+			t.Errorf("%v / %d bindings refused: %v", c.slots, b, err)
 		case !c.ok && (err == nil || !strings.Contains(err.Error(), "revision needs at least one spare object")):
-			t.Errorf("%v / 2 bindings: %v, want the revision headroom refusal", c.slots, err)
+			t.Errorf("%v / %d bindings: %v, want the revision headroom refusal", c.slots, b, err)
 		}
 	}
 }
@@ -339,7 +340,7 @@ func TestSharedProductControlInstallsAdminOnItsThread(t *testing.T) {
 			t.Fatalf("se_admin holds %v, config %+v", nonce, c.config)
 		}
 	}
-	if got := configuration.puts[0]; got != c.config || c.config.Bindings != 2 {
+	if got := configuration.puts[0]; got != c.config || c.config.Bindings != sharedProductBindings {
 		t.Fatalf("configuration %+v, want %+v", got, c.config)
 	}
 	fakes["opaque_real_adopt_task"].code = 2

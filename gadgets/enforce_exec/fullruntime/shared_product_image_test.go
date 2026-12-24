@@ -53,7 +53,7 @@ func encodeSharedImageBinding(b sharedImageBinding) []byte {
 // releases it (the last release retires it).
 type sharedImageFakeKernel struct {
 	mu    sync.Mutex
-	state [2]sharedImageBinding
+	state [sharedProductBindings]sharedImageBinding
 	keys  map[[2]uint64]SharedImageLayerKey // {handle, ino}
 	// uncertain: the n-th key operation (1-based, inserts and deletes)
 	// reports UNCERTAIN; applied says whether it physically happened.
@@ -78,7 +78,7 @@ func (k *sharedImageFakeKernel) LookupBytes(key interface{}) ([]byte, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	slot := key.(uint32)
-	if slot >= 2 {
+	if slot >= sharedProductBindings {
 		return nil, fmt.Errorf("fake image binding %d", slot)
 	}
 	return encodeSharedImageBinding(k.state[slot]), nil
@@ -97,7 +97,7 @@ func (k *sharedImageFakeKernel) command(request []byte) uint32 {
 	b := request[sharedProductHeaderBytes:]
 	scope, handle := le.Uint64(b[0:]), le.Uint64(b[8:])
 	op, slot, index, expected, dev, count := le.Uint32(b[16:]), le.Uint32(b[20:]), le.Uint32(b[24:]), le.Uint32(b[28:]), le.Uint32(b[32:]), le.Uint32(b[36:])
-	if slot >= 2 || index >= 2 || scope == 0 {
+	if slot >= sharedProductBindings || index >= 2 || scope == 0 {
 		return sharedProductRetry
 	}
 	s := &k.state[slot]
