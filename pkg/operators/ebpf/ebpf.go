@@ -333,6 +333,9 @@ func (i *ebpfInstance) analyze(gadgetCtx operators.GadgetContext, paramValues ap
 				if s == gadgets.NestedMntNsMapName {
 					return gadgets.NestedMntNsMapName, true
 				}
+				if s == gadgets.NestedNetnsMapName {
+					return gadgets.NestedNetnsMapName, true
+				}
 				if s == socketenricher.SocketsMapName {
 					return socketenricher.SocketsMapName, true
 				}
@@ -1437,6 +1440,15 @@ func init() {
 // the map gets a single entry (a map is allocated with its full size when it
 // is created).
 func disableNestedFilterWithoutMap(spec *ebpf.CollectionSpec, replacements map[string]*ebpf.Map) {
+	// The map of the network namespaces that hold a nested container is
+	// handled alone: when it is not replaced, the gadget reads its own,
+	// empty one and keeps no packet without socket record, as without the
+	// option.
+	if _, replaced := replacements[gadgets.NestedNetnsMapName]; !replaced {
+		if m, ok := spec.Maps[gadgets.NestedNetnsMapName]; ok {
+			m.MaxEntries = 1
+		}
+	}
 	if _, replaced := replacements[gadgets.NestedMntNsMapName]; replaced {
 		return
 	}

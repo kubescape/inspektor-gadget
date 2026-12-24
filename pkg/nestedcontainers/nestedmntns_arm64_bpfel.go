@@ -20,11 +20,19 @@ type nestedmntnsNestedEntry struct {
 	AncestorGen [4]uint64
 }
 
+type nestedmntnsUnshareEnter struct {
+	_     structs.HostLayout
+	Mntns uint64
+	Netns uint32
+	_     [4]byte
+}
+
 // Names of all BPF objects in the ELF.
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
 	nestedmntnsMapGadgetNestedMntnsMap = "gadget_nested_mntns_map"
+	nestedmntnsMapGadgetNestedNetnsMap = "gadget_nested_netns_map"
 	nestedmntnsMapIgNestedUnshare      = "ig_nested_unshare"
 	nestedmntnsProgIgMntnsFork         = "ig_mntns_fork"
 	nestedmntnsProgIgMntnsUnshareE     = "ig_mntns_unshare_e"
@@ -84,6 +92,7 @@ type nestedmntnsProgramSpecs struct {
 // It can be passed ebpf.CollectionSpec.Assign.
 type nestedmntnsMapSpecs struct {
 	GadgetNestedMntnsMap *ebpf.MapSpec `ebpf:"gadget_nested_mntns_map"`
+	GadgetNestedNetnsMap *ebpf.MapSpec `ebpf:"gadget_nested_netns_map"`
 	IgNestedUnshare      *ebpf.MapSpec `ebpf:"ig_nested_unshare"`
 }
 
@@ -115,12 +124,14 @@ func (o *nestedmntnsObjects) Close() error {
 // It can be passed to loadNestedmntnsObjects or ebpf.CollectionSpec.LoadAndAssign.
 type nestedmntnsMaps struct {
 	GadgetNestedMntnsMap *ebpf.Map `ebpf:"gadget_nested_mntns_map"`
+	GadgetNestedNetnsMap *ebpf.Map `ebpf:"gadget_nested_netns_map"`
 	IgNestedUnshare      *ebpf.Map `ebpf:"ig_nested_unshare"`
 }
 
 func (m *nestedmntnsMaps) Close() error {
 	return _NestedmntnsClose(
 		m.GadgetNestedMntnsMap,
+		m.GadgetNestedNetnsMap,
 		m.IgNestedUnshare,
 	)
 }

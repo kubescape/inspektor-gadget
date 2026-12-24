@@ -66,7 +66,10 @@ type GadgetRunnerOpts[T any] struct {
 	NestedMntnsMap *ebpf.Map
 	// HostNetns is given to the gadget as the network namespace of the
 	// host, with NestedMntnsMap.
-	HostNetns          uint32
+	HostNetns uint32
+	// NestedNetnsMap is given to the gadget as the map of the network
+	// namespaces that hold a nested container, with NestedMntnsMap.
+	NestedNetnsMap     *ebpf.Map
 	ParamValues        api.ParamValues
 	GlobalParamsValues api.ParamValues
 	OrasReadonlyTarget oras.ReadOnlyTarget
@@ -82,6 +85,7 @@ type GadgetRunner[T any] struct {
 	mntnsFilterMap     *ebpf.Map
 	nestedMntnsMap     *ebpf.Map
 	hostNetns          uint32
+	nestedNetnsMap     *ebpf.Map
 	paramValues        api.ParamValues
 	globalParamValues  api.ParamValues
 	orasReadonlyTarget oras.ReadOnlyTarget
@@ -138,6 +142,7 @@ func NewGadgetRunner[T any](t *testing.T, opts GadgetRunnerOpts[T]) *GadgetRunne
 		mntnsFilterMap:     opts.MntnsFilterMap,
 		nestedMntnsMap:     opts.NestedMntnsMap,
 		hostNetns:          opts.HostNetns,
+		nestedNetnsMap:     opts.NestedNetnsMap,
 		testCtx:            t,
 
 		onGadgetRun:     opts.OnGadgetRun,
@@ -190,6 +195,9 @@ func (g *GadgetRunner[T]) RunGadget() {
 					gadgetCtx.SetVar(gadgets.NestedMntNsMapName, g.nestedMntnsMap)
 					gadgetCtx.SetVar(gadgets.FilterNestedName, true)
 					gadgetCtx.SetVar(gadgets.HostNetnsName, g.hostNetns)
+					if g.nestedNetnsMap != nil {
+						gadgetCtx.SetVar(gadgets.NestedNetnsMapName, g.nestedNetnsMap)
+					}
 				}
 
 				return nil

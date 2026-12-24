@@ -46,16 +46,25 @@ type goneEntry struct {
 	since time.Time
 }
 
-// liveMntns returns the mount namespaces that have a task. A thread can be in
-// another mount namespace than its process, so every thread is looked at. It
-// returns nil when procRoot cannot be read.
+// liveMntns returns the mount namespaces that have a task (see
+// liveNamespaces).
 func liveMntns(procRoot string) map[uint64]bool {
+	live, _ := liveNamespaces(procRoot)
+	return live
+}
+
+// liveNamespaces returns the mount namespaces that have a task, and for each
+// of them the network namespaces its tasks are in. A thread can be in other
+// namespaces than its process, so every thread is looked at. It returns nil
+// when procRoot cannot be read.
+func liveNamespaces(procRoot string) (map[uint64]bool, map[uint64]map[uint32]bool) {
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	live := make(map[uint64]bool)
-	var st syscall.Stat_t
+	netns := make(map[uint64]map[uint32]bool)
+	var st, netSt syscall.Stat_t
 	for _, entry := range entries {
 		if _, err := strconv.Atoi(entry.Name()); err != nil {
 			continue
@@ -66,12 +75,85 @@ func liveMntns(procRoot string) map[uint64]bool {
 			continue
 		}
 		for _, task := range tasks {
-			if err := syscall.Stat(filepath.Join(taskDir, task.Name(), "ns", "mnt"), &st); err == nil {
-				live[st.Ino] = true
+			if err := syscall.Stat(filepath.Join(taskDir, task.Name(), "ns", "mnt"), &st); err != nil {
+				continue
+			}
+			live[st.Ino] = true
+			if err := syscall.Stat(filepath.Join(taskDir, task.Name(), "ns", "net"), &netSt); err != nil {
+				continue
+			}
+			if netns[st.Ino] == nil {
+				netns[st.Ino] = make(map[uint32]bool)
+			}
+			netns[st.Ino][uint32(netSt.Ino)] = true
+		}
+	}
+	return live, netns
+}
+
+// syncNetns brings the map of the network namespaces that hold a nested
+// container in line with the entries of the tracker: the network namespaces
+// of the tasks whose mount namespace has an entry. netnsByMntns is the second
+// result of liveNamespaces.
+//
+// The eBPF programs add a network namespace when a nested mount namespace is
+// created in it. This adds the ones that existed before the tracker started,
+// and deletes the ones that hold no such task any more, the second time in a
+// row they are found so: a namespace that was added since netnsByMntns was
+// read is found in use by the next run.
+//
+// The mount namespace of a container that had a nested container keeps its
+// entry while it has a task, so its network namespace stays in the map as
+// long as the container runs.
+func (t *tracker) syncNetns(netnsByMntns map[uint64]map[uint32]bool) {
+	// Without the namespaces in use, everything would look gone.
+	if t.netns == nil || len(netnsByMntns) == 0 {
+		return
+	}
+
+	wanted := make(map[uint32]bool)
+	var mntns uint64
+	var e Entry
+	iter := t.nested.Iterate()
+	for iter.Next(&mntns, &e) {
+		for netns := range netnsByMntns[mntns] {
+			// A packet without socket record is never kept in the
+			// network namespace of the host.
+			if netns != 0 && netns != t.hostNetns {
+				wanted[netns] = true
 			}
 		}
 	}
-	return live
+
+	for netns := range wanted {
+		t.netns.Update(netns, uint32(1), ebpf.UpdateNoExist)
+		delete(t.netnsGone, netns)
+	}
+
+	var stale []uint32
+	var netns, val uint32
+	present := make(map[uint32]bool)
+	netIter := t.netns.Iterate()
+	for netIter.Next(&netns, &val) {
+		present[netns] = true
+		if wanted[netns] {
+			continue
+		}
+		if t.netnsGone[netns] {
+			stale = append(stale, netns)
+		} else {
+			t.netnsGone[netns] = true
+		}
+	}
+	for _, netns := range stale {
+		t.netns.Delete(netns)
+		delete(t.netnsGone, netns)
+	}
+	for netns := range t.netnsGone {
+		if !present[netns] {
+			delete(t.netnsGone, netns)
+		}
+	}
 }
 
 // cleanup deletes the entries of the namespaces that are not in live and were
@@ -149,7 +231,9 @@ func (t *tracker) cleanupLoop(interval, grace time.Duration) {
 		case <-t.done:
 			return
 		case now := <-ticker.C:
-			t.cleanup(now, liveMntns(host.HostProcFs), grace)
+			live, netnsByMntns := liveNamespaces(host.HostProcFs)
+			t.cleanup(now, live, grace)
+			t.syncNetns(netnsByMntns)
 		}
 	}
 }

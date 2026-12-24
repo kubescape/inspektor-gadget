@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/ebpf"
 	"github.com/stretchr/testify/require"
 
 	gadgettesting "github.com/inspektor-gadget/inspektor-gadget/gadgets/testing"
@@ -114,6 +115,9 @@ func TestTraceDnsNested(t *testing.T) {
 		// host: another one than the one it is attached to, the one it is
 		// attached to, or none.
 		hostNetns hostNetnsKind
+		// netnsWithoutNested: the network namespace the gadget is attached
+		// to is not one that holds a nested container.
+		netnsWithoutNested bool
 		// wantFromChild: an event with the process of the child.
 		wantFromChild bool
 		// wantNoProcess: events without process (no socket record). Only
@@ -137,6 +141,12 @@ func TestTraceDnsNested(t *testing.T) {
 		// Without the network namespace of the host, nothing tells that
 		// the gadget is not attached to it.
 		"no_socket_record_on_unknown_host_netns": {nested: true, selectRunner: true, hostNetns: hostNetnsUnknown},
+		// A network namespace without nested container gets no more
+		// events than without the option.
+		"no_socket_record_on_netns_without_nested": {nested: true, selectRunner: true, netnsWithoutNested: true},
+		// A packet with socket record does not need the network namespace
+		// to be known.
+		"same_netns_on_netns_without_nested": {nested: true, selectRunner: true, socketRecord: true, netnsWithoutNested: true, wantFromChild: true},
 		// A packet without socket record has no process to compare.
 		"no_socket_record_on_comm": {nested: true, selectRunner: true, commFilter: true},
 	}
@@ -183,6 +193,17 @@ func TestTraceDnsNested(t *testing.T) {
 			}
 			if testCase.nested {
 				opts.NestedMntnsMap = nestedcontainers.Map()
+				// A map of the test, not the one of the tracker: the
+				// children of the other cases leave the network
+				// namespace of the test in that one.
+				netnsSpec := nestedcontainers.NetnsMapSpec
+				netnsMap, err := ebpf.NewMap(&netnsSpec)
+				require.NoError(t, err)
+				t.Cleanup(func() { netnsMap.Close() })
+				if !testCase.netnsWithoutNested {
+					require.NoError(t, netnsMap.Put(ownNetns, uint32(1)))
+				}
+				opts.NestedNetnsMap = netnsMap
 				switch testCase.hostNetns {
 				case hostNetnsOther:
 					opts.HostNetns = ownNetns + 1

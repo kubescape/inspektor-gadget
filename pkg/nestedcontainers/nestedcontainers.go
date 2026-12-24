@@ -76,6 +76,17 @@ var MapSpec = ebpf.MapSpec{
 	MaxEntries: 16384,
 }
 
+// NetnsMapSpec is the spec of the second map of the tracker: the ids of the
+// network namespaces that hold a nested container. It must stay compatible
+// with gadget_nested_netns_map in include/gadget/filter.h, or the eBPF
+// operator does not replace the map of a gadget with the one of the tracker.
+var NetnsMapSpec = ebpf.MapSpec{
+	Type:       ebpf.LRUHash,
+	KeySize:    4,
+	ValueSize:  4,
+	MaxEntries: 4096,
+}
+
 // scanGenBase is the first generation given by the scan. The eBPF programs
 // take theirs from the clock, which does not get that far.
 const scanGenBase = uint64(1) << 63
@@ -83,6 +94,9 @@ const scanGenBase = uint64(1) << 63
 type tracker struct {
 	coll   *ebpf.Collection
 	nested *ebpf.Map
+	// netns holds the network namespaces that hold a nested container
+	// (see NetnsMapSpec).
+	netns  *ebpf.Map
 	links  []link.Link
 	hostNs uint64
 	// hostNetns is the network namespace of the host, for SetFilterVars.
@@ -91,10 +105,11 @@ type tracker struct {
 	// users counts the calls of Start that were not followed by Stop yet.
 	users int
 
-	// gone is used by the cleanup only.
-	gone map[uint64]goneEntry
-	done chan struct{}
-	wg   sync.WaitGroup
+	// gone and netnsGone are used by the cleanup only.
+	gone      map[uint64]goneEntry
+	netnsGone map[uint32]bool
+	done      chan struct{}
+	wg        sync.WaitGroup
 }
 
 func (t *tracker) close() {
@@ -160,10 +175,12 @@ func load(hostNs uint64) (*tracker, error) {
 		return nil, fmt.Errorf("loading the eBPF programs: %w", err)
 	}
 	t := &tracker{
-		coll:   coll,
-		nested: coll.Maps[gadgets.NestedMntNsMapName],
-		hostNs: hostNs,
-		gone:   make(map[uint64]goneEntry),
+		coll:      coll,
+		nested:    coll.Maps[gadgets.NestedMntNsMapName],
+		netns:     coll.Maps[gadgets.NestedNetnsMapName],
+		hostNs:    hostNs,
+		gone:      make(map[uint64]goneEntry),
+		netnsGone: make(map[uint32]bool),
 	}
 
 	attach := func(l link.Link, err error) error {
@@ -224,6 +241,8 @@ func Start() error {
 	t.hostNetns = uint32(netns)
 
 	t.scan(readProcs(host.HostProcFs))
+	_, netnsByMntns := liveNamespaces(host.HostProcFs)
+	t.syncNetns(netnsByMntns)
 
 	t.users = 1
 	t.done = make(chan struct{})
@@ -276,6 +295,19 @@ func Stop() {
 	}
 	current.close()
 	current = nil
+}
+
+// NetnsMap returns the map of the network namespaces that hold a nested
+// container (see NetnsMapSpec), or nil when the tracker does not run. The map
+// is owned by the tracker.
+func NetnsMap() *ebpf.Map {
+	mu.RLock()
+	defer mu.RUnlock()
+
+	if current == nil {
+		return nil
+	}
+	return current.netns
 }
 
 // Map returns the map of the tracker (see MapSpec), or nil when the tracker
@@ -342,7 +374,7 @@ type VarSetter interface {
 	SetVar(name string, value any)
 }
 
-// SetFilterVars gives the map of the tracker to a gadget and turns on its
+// SetFilterVars gives the maps of the tracker to a gadget and turns on its
 // filter for nested mount namespaces. It does nothing when the tracker does
 // not run, so the gadget then filters as if the option did not exist. To call
 // where the mount namespace filter of the gadget is set.
@@ -352,6 +384,9 @@ func SetFilterVars(vars VarSetter) {
 		return
 	}
 	vars.SetVar(gadgets.NestedMntNsMapName, m)
+	if n := NetnsMap(); n != nil {
+		vars.SetVar(gadgets.NestedNetnsMapName, n)
+	}
 	vars.SetVar(gadgets.FilterNestedName, true)
 	vars.SetVar(gadgets.HostNetnsName, hostNetns())
 }

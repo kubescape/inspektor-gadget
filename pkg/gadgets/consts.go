@@ -43,4 +43,11 @@ const (
 	// in another network namespace than this one.
 	// Keep in sync with variable defined in include/gadget/filter.h.
 	HostNetnsName = "gadget_host_netns"
+
+	// Name of the map that stores the network namespaces that hold a nested
+	// container. With nested containers, a network gadget keeps a packet
+	// without socket record only in these. It is filled by
+	// pkg/nestedcontainers.
+	// Keep in sync with name used in include/gadget/filter.h.
+	NestedNetnsMapName = "gadget_nested_netns_map"
 )

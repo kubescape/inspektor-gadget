@@ -123,15 +123,45 @@ packet on the socket record of the socket enricher
 | Nested container | What happens |
 | --- | --- |
 | Shares the network namespace of the selected container | Its socket has a record with its own mount namespace, and the filter above resolves it. The event has the process of the nested container |
-| Has a network namespace of its own (a Docker bridge network, an image build step) | Its packets are forwarded through the network namespace of the selected container, where no socket matches them. With `gadget_filter_nested` set, a packet without socket record is kept. The event has no process fields |
+| Has a network namespace of its own (a Docker bridge network, an image build step) | Its packets are forwarded through the network namespace of the selected container, where no socket matches them. With `gadget_filter_nested` set, a packet without socket record is kept in a network namespace that holds a nested container. The event has no process fields |
 
 A process filter (pid, tid, uid, gid, command name) still drops a packet
 without socket record: there is no process to compare.
 
-Keeping these packets is not limited to nested containers: the gadget keeps
-every packet without socket record that passes a network namespace it is
-attached to. In the network namespace of a pod, these are the packets of its
-nested containers.
+### Only where a nested container is
+
+A packet without socket record is kept only in a network namespace that holds
+a nested container. In any other network namespace it is dropped, as without
+the option: a node without nested containers gets no more events than before,
+and on a node with nested containers only the containers that have them do.
+
+The tracker keeps these network namespaces in a second map,
+`gadget_nested_netns_map` (`nestedcontainers.NetnsMapSpec`, `NetnsMap()`), key
+the network namespace ID:
+
+- Its eBPF programs add the network namespace of the task that creates a
+  mount namespace inside a container, at that moment. For `clone()` it is the
+  one of the parent, for `unshare()` the one the task was in before the call:
+  the new namespace can get a network namespace of its own, and its packets
+  pass through the one it was created in.
+- When the tracker starts, and with every cleanup, user space adds the
+  network namespaces of the tasks whose mount namespace has an entry in
+  `gadget_nested_mntns_map` (`syncNetns()`), and deletes the ones that have no
+  such task, the second time in a row it finds them so.
+
+`nestedcontainers.SetFilterVars()` gives the map to the gadget
+(`gadgets.NestedNetnsMapName`), and the eBPF operator replaces the map of the
+gadget with it. A gadget whose map is not replaced reads its own, empty map
+and keeps no packet without socket record. A gadget image built before the
+map existed does not declare it and keeps these packets in every network
+namespace it is attached to, except the one of the host.
+
+Within such a network namespace, keeping these packets is not limited to
+nested containers: the gadget keeps every packet without socket record that
+passes it. The mount namespace of a container that had a nested container
+keeps its entry while the container runs, so its network namespace stays in
+the map that long. A container whose process creates a mount namespace for
+another reason (a sandbox, `unshare`) is handled the same way.
 
 ### The network namespace of the host
 

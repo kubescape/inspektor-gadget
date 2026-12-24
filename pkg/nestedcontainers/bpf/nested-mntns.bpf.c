@@ -46,13 +46,37 @@ struct {
 	__uint(max_entries, 16384);
 } gadget_nested_mntns_map SEC(".maps");
 
-// Keeps the mount namespace id of a task between the entry and the exit of
+// The network namespaces that hold a nested container: the network namespace
+// of each task that created a mount namespace inside another one than the one
+// of the host. Key: network namespace id. Keep compatible with the map of the
+// same name in include/gadget/filter.h and with NetnsMapSpec in the Go
+// package.
+//
+// A nested container with a network namespace of its own sends its packets
+// through the network namespace it was created in, where no socket matches
+// them. A network gadget keeps such a packet only in the network namespaces
+// of this map. User space adds the namespaces that exist when the tracker
+// starts and deletes the ones that hold no nested container any more.
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__type(key, __u32);
+	__type(value, __u32);
+	__uint(max_entries, 4096);
+} gadget_nested_netns_map SEC(".maps");
+
+// What unshare() needs from its entry at its exit.
+struct unshare_enter {
+	__u64 mntns;
+	__u32 netns;
+};
+
+// Keeps the namespaces of a task between the entry and the exit of
 // unshare(). Key: pid_tgid. An LRU map: an entry whose exit never came (a
 // task killed inside the system call) must not stay for ever.
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__type(key, __u64);
-	__type(value, __u64);
+	__type(value, struct unshare_enter);
 	__uint(max_entries, 1024);
 } ig_nested_unshare SEC(".maps");
 
@@ -77,9 +101,17 @@ static __always_inline __u64 task_mntns(struct task_struct *task)
 	return BPF_CORE_READ(task, nsproxy, mnt_ns, ns.inum);
 }
 
-// record stores the entry of the mount namespace new_id, created from old_id.
-static __always_inline void record(__u64 old_id, __u64 new_id)
+static __always_inline __u32 task_netns(struct task_struct *task)
 {
+	return BPF_CORE_READ(task, nsproxy, net_ns, ns.inum);
+}
+
+// record stores the entry of the mount namespace new_id, created from old_id
+// by a task that was in the network namespace netns.
+static __always_inline void record(__u64 old_id, __u64 new_id, __u32 netns)
+{
+	__u32 one = 1;
+
 	struct nested_entry entry;
 	struct nested_entry *parent;
 
@@ -136,6 +168,10 @@ static __always_inline void record(__u64 old_id, __u64 new_id)
 
 	// Replaces the entry of an earlier namespace with this id.
 	bpf_map_update_elem(&gadget_nested_mntns_map, &new_id, &entry, BPF_ANY);
+
+	if (netns != 0)
+		bpf_map_update_elem(&gadget_nested_netns_map, &netns, &one,
+				    BPF_ANY);
 }
 
 // A mount namespace is created by clone() or clone3() with CLONE_NEWNS, or by
@@ -159,7 +195,9 @@ int ig_mntns_fork(struct bpf_raw_tracepoint_args *ctx)
 	if (old_id == new_id)
 		return 0;
 
-	record(old_id, new_id);
+	// The child can be in a new network namespace: the one of the parent
+	// is where its packets pass.
+	record(old_id, new_id, task_netns(parent));
 	return 0;
 }
 
@@ -169,9 +207,12 @@ SEC("tracepoint/syscalls/sys_enter_unshare")
 int ig_mntns_unshare_e(struct syscall_trace_enter *ctx)
 {
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
-	__u64 old_id = task_mntns((struct task_struct *)bpf_get_current_task());
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+	struct unshare_enter enter = {};
 
-	bpf_map_update_elem(&ig_nested_unshare, &pid_tgid, &old_id, BPF_ANY);
+	enter.mntns = task_mntns(task);
+	enter.netns = task_netns(task);
+	bpf_map_update_elem(&ig_nested_unshare, &pid_tgid, &enter, BPF_ANY);
 	return 0;
 }
 
@@ -179,20 +220,23 @@ SEC("tracepoint/syscalls/sys_exit_unshare")
 int ig_mntns_unshare_x(struct syscall_trace_exit *ctx)
 {
 	__u64 pid_tgid = bpf_get_current_pid_tgid();
-	__u64 *old_idp;
-	__u64 old_id;
+	struct unshare_enter *enterp;
+	struct unshare_enter enter;
 
-	old_idp = bpf_map_lookup_elem(&ig_nested_unshare, &pid_tgid);
-	if (!old_idp)
+	enterp = bpf_map_lookup_elem(&ig_nested_unshare, &pid_tgid);
+	if (!enterp)
 		return 0;
-	old_id = *old_idp;
+	enter = *enterp;
 	bpf_map_delete_elem(&ig_nested_unshare, &pid_tgid);
 
 	if (ctx->ret != 0)
 		return 0;
 
-	record(old_id,
-	       task_mntns((struct task_struct *)bpf_get_current_task()));
+	// unshare() can also have moved the task to a new network namespace:
+	// the one it was in before is where its packets pass.
+	record(enter.mntns,
+	       task_mntns((struct task_struct *)bpf_get_current_task()),
+	       enter.netns);
 	return 0;
 }
 
