@@ -589,6 +589,9 @@ type sharedNodeSeams struct {
 	// factStats replaces the per-pass fact witness borrowed from the host
 	// gadget context (borrowSharedFactStats). Package tests only.
 	factStats func(gc operators.GadgetContext) (sharedFactStatsRead, error)
+	// argvStats replaces the argv witness borrowed from the host gadget
+	// context (borrowSharedArgvStats). Package tests only.
+	argvStats func(gc operators.GadgetContext) (sharedArgvStatsRead, error)
 	// failClosed replaces the fail-closed rate witness borrowed from the
 	// host gadget context (borrowSharedFailClosed), failClosedClock its
 	// clock. Package tests only.

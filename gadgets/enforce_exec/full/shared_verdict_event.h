@@ -93,6 +93,20 @@ const volatile __u64 se_verdict_load_epoch = SE_VERDICT_LOAD_EPOCH_INIT;
 #define SE_VERDICT_UNKNOWN_ACTOR_PATH 0x40U
 #define SE_VERDICT_UNKNOWN_IMAGE 0x80U
 #define SE_VERDICT_UNKNOWN_ALL 0xffU
+/* Why argv is UNKNOWN (with SE_VERDICT_UNKNOWN_ARGV; SUB-10871): the reason
+ * full/shared_pass_argv.h left in fe_facts argc. None set: the binding has
+ * no argv rule, so argv was not read. */
+#define SE_VERDICT_ARGV_OVER_COUNT 0x100U /* more than 64 arguments */
+#define SE_VERDICT_ARGV_OVER_BYTES 0x200U /* more than 4096 bytes */
+#define SE_VERDICT_ARGV_READ_FAULT 0x400U /* a read of the caller's argv failed */
+#define SE_VERDICT_ARGV_INTERP 0x800U /* an interpreter pass (#!, binfmt_misc) */
+#define SE_VERDICT_ARGV_ABI 0x1000U /* compat, x32 or kernel-initiated exec */
+#define SE_VERDICT_ARGV_STORE 0x2000U /* no storage for the commit check */
+/* Commit check events (fault kind, after the point of no return): the
+ * kernel's copy of argv differs from the judged one, or cannot be read.
+ * Strict killed the task, Audit only records it. */
+#define SE_VERDICT_ARGV_CHANGED 0x4000U
+#define SE_VERDICT_ARGV_VERIFY_FAULT 0x8000U
 #define SE_VERDICT_FS_ALL (FE_TMPFS | FE_MEMFD | FE_DELETED | FE_OVERLAY)
 #define SE_VERDICT_PASS_UNKNOWN 0xffffffffU
 
@@ -126,8 +140,31 @@ se_verdict_facts_unknown(const struct fe_facts *f)
 		unknown |= SE_VERDICT_UNKNOWN_ANCESTORS;
 	if ((f->fs_known & SE_VERDICT_FS_ALL) != SE_VERDICT_FS_ALL)
 		unknown |= SE_VERDICT_UNKNOWN_FS;
-	if (!f->argv_complete)
+	if (!f->argv_complete) {
 		unknown |= SE_VERDICT_UNKNOWN_ARGV;
+		/* argc carries the reason while argv is incomplete
+		 * (SE_AV_* of full/shared_pass_argv.h). */
+		switch (f->argc) {
+		case 1:
+			unknown |= SE_VERDICT_ARGV_OVER_COUNT;
+			break;
+		case 2:
+			unknown |= SE_VERDICT_ARGV_OVER_BYTES;
+			break;
+		case 3:
+			unknown |= SE_VERDICT_ARGV_READ_FAULT;
+			break;
+		case 4:
+			unknown |= SE_VERDICT_ARGV_INTERP;
+			break;
+		case 5:
+			unknown |= SE_VERDICT_ARGV_ABI;
+			break;
+		case 6:
+			unknown |= SE_VERDICT_ARGV_STORE;
+			break;
+		}
+	}
 	if (f->stdin_pipe < 0 || f->stdin_pipe > 1)
 		unknown |= SE_VERDICT_UNKNOWN_STDIN;
 	if (!f->actor_path.length || f->actor_path.length > 255)

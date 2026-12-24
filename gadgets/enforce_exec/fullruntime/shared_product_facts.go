@@ -41,7 +41,7 @@ const (
 	// SharedFactSupported: the product evaluator produces the fact
 	// (each such kind carries a producer source pin, see tests).
 	SharedFactSupported
-	// SharedFactRefused: permanently refused for the PoC.
+	// SharedFactRefused: refused by the product evaluator (no kind today).
 	SharedFactRefused
 )
 
@@ -61,7 +61,9 @@ func (s SharedFactSupport) String() string {
 // G020 step 2 landed the per-pass path, fs class, stdin and ancestor facts
 // (full/shared_pass_facts.h), part 4 the image facts (the classifier,
 // full/shared_image_classify.h, against the reader-held snapshot's image
-// index). Only argv stays refused.
+// index). SUB-10871 the argv fact (full/shared_pass_argv.h); a policy that
+// uses it also needs an image that advertises it (SharedArgvAnnotation,
+// BindingSession compile).
 var sharedProductFactSupport = map[SharedPredicateKind]SharedFactSupport{
 	SharedPredicateActorRole:      SharedFactSupported,
 	SharedPredicateActorUID:       SharedFactSupported,
@@ -73,7 +75,7 @@ var sharedProductFactSupport = map[SharedPredicateKind]SharedFactSupport{
 	SharedPredicateTargetImage:    SharedFactSupported,
 	SharedPredicateTargetFSType:   SharedFactSupported,
 	SharedPredicateTargetStdin:    SharedFactSupported,
-	SharedPredicateTargetArgv:     SharedFactRefused,
+	SharedPredicateTargetArgv:     SharedFactSupported,
 }
 
 // SharedProductFactSupport returns a copy of the product fact capability
@@ -101,7 +103,7 @@ type SharedPredicateUnsupportedError struct {
 	Support   SharedFactSupport
 }
 
-const sharedArgvRefusal = "argv predicates are refused for the PoC: the stock-kernel product evaluator has no authoritative argv fact (a documented limitation, follow-up issue)"
+const sharedKindRefusal = "this predicate kind is refused by the product evaluator"
 
 func (e *SharedPredicateUnsupportedError) Error() string {
 	where := fmt.Sprintf("policy %s rule %d", e.Policy, e.Rule)
@@ -109,7 +111,7 @@ func (e *SharedPredicateUnsupportedError) Error() string {
 		where += fmt.Sprintf(" exception %d", e.Exception)
 	}
 	if e.Support == SharedFactRefused {
-		return fmt.Sprintf("%s: %s: %s: %s", ErrSharedPredicateUnsupported, where, e.Kind, sharedArgvRefusal)
+		return fmt.Sprintf("%s: %s: %s: %s", ErrSharedPredicateUnsupported, where, e.Kind, sharedKindRefusal)
 	}
 	return fmt.Sprintf("%s: %s: %s: the product evaluator does not produce this fact yet (it would evaluate UNKNOWN)", ErrSharedPredicateUnsupported, where, e.Kind)
 }

@@ -250,9 +250,10 @@ func TestOpaqueExecCapsuleTaskStorageSourcePins(t *testing.T) {
 	// the two kernel-witness marks (S1 review N1: the task_alloc child's
 	// fork mark, the exec mark reserved at bprm_creds_for_exec), and the
 	// root barrier's setns target stash (K3, the proc_ns_file fexit) and
-	// its fsmount mark.
-	if n := strings.Count(src, "BPF_LOCAL_STORAGE_GET_F_CREATE"); n != 8 {
-		t.Errorf("BPF_LOCAL_STORAGE_GET_F_CREATE appears %d times, want exactly the two CREATE adapters, the birth park's put, the staged verdict event, the two witness marks, the setns target stash and the fsmount mark", n)
+	// its fsmount mark, and the argv judge's storage (SUB-10871, the
+	// exec'ing task's own).
+	if n := strings.Count(src, "BPF_LOCAL_STORAGE_GET_F_CREATE"); n != 9 {
+		t.Errorf("BPF_LOCAL_STORAGE_GET_F_CREATE appears %d times, want exactly the two CREATE adapters, the birth park's put, the staged verdict event, the two witness marks, the setns target stash, the fsmount mark and the argv judge", n)
 	}
 	for _, mark := range []string{
 		"bpf_task_storage_get(\n\t\t&d1_fork_marks, child, 0, BPF_LOCAL_STORAGE_GET_F_CREATE);",

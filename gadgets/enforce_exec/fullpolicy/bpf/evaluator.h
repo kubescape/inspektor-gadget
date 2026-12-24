@@ -710,6 +710,10 @@ struct fe_alt_request {
 #endif
 	fm_u64 value;
 	fm_u32 kind, path_selector, string_key;
+	/* 1: the last rule match tested its argv conjunct on a valid argv
+	 * (the rule's other conjuncts were true or UNKNOWN), so its result
+	 * depends on argv. In the former tail padding (size unchanged). */
+	fm_u32 argv_used;
 #else
 	fm_u64 cookie, value;
 	fm_u32 slot, kind, path_selector, string_key;
@@ -1486,18 +1490,26 @@ int fe_rule_match_global(const struct fe_facts *f, struct fe_scratch *scratch,
 			return 0;
 #endif
 	}
-	if ((r->arg_contains.count || r->arg_prefix.count) &&
-	    !fe_argv_valid(f, scratch)) {
-		unknown = 1;
-	} else {
-		FE_TEST(r->arg_contains, FE_ARG_EXACT);
-		FE_TEST(r->arg_prefix, FE_ARG_PREFIX);
-	}
+	/* stdin before argv (Kleene AND: the order changes no result), so a
+	 * rule that reaches its argv conjunct has every other conjunct true
+	 * or UNKNOWN: its result then depends on argv (argv_used). */
 	if (r->stdin_pipe != -1) {
 		if (f->stdin_pipe < 0 || f->stdin_pipe > 1)
 			unknown = 1;
 		else if (r->stdin_pipe != f->stdin_pipe)
 			return 0;
+	}
+	if ((r->arg_contains.count || r->arg_prefix.count) &&
+	    !fe_argv_valid(f, scratch)) {
+		unknown = 1;
+	} else {
+#if defined(FE_BOUNDED_LOOP_CANDIDATE) && \
+	defined(FE_STAGED_OLD_KERNEL_RULE_WINDOW_DIAGNOSTIC)
+		if (r->arg_contains.count || r->arg_prefix.count)
+			request->argv_used = 1;
+#endif
+		FE_TEST(r->arg_contains, FE_ARG_EXACT);
+		FE_TEST(r->arg_prefix, FE_ARG_PREFIX);
 	}
 #undef FE_TEST
 	return unknown ? -1 : 1;

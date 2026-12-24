@@ -81,6 +81,10 @@ func sharedProductMapGeometry(p SharedProfile) (map[string]operators.NativeMapRe
 		BirthParkStatsMap: array(8, BirthParkStats),
 		// G020: the per-pass fact witness (full/shared_pass_facts.h).
 		FactStatsMap: array(8, FactStats),
+		// SUB-10871: the argv witness and the judged argv per task
+		// (sharedArgvOf requires the same shapes with the annotation).
+		ArgvStatsMap:        sharedArgvStats,
+		sharedArgvJudgedMap: sharedArgvJudged,
 		// struct er_work, the adoption's per-CPU role scratch (BTF: 536 B).
 		"opaque_real_adopt_roles": {Type: uint32(ebpf.PerCPUArray), KeySize: 4, ValueSize: 536, MaxEntries: 1},
 		"se_objects":              array(sharedProductObjectBytes, uint32(admission.PolicyObjects)),

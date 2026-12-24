@@ -54,6 +54,26 @@ const (
 	SharedVerdictUnknownAll uint32 = 1<<iota - 1
 )
 
+// Why argv was UNKNOWN (SUB-10871, with SharedVerdictUnknownArgv;
+// SE_VERDICT_ARGV_* of full/shared_verdict_event.h). None set: the binding
+// has no argv rule, so argv was not read.
+const (
+	SharedVerdictArgvOverCount   uint32 = 0x100  // more than 64 arguments
+	SharedVerdictArgvOverBytes   uint32 = 0x200  // more than 4096 bytes with their NULs
+	SharedVerdictArgvReadFault   uint32 = 0x400  // a read of the caller's argv failed
+	SharedVerdictArgvInterp      uint32 = 0x800  // an interpreter pass (#!, binfmt_misc)
+	SharedVerdictArgvABI         uint32 = 0x1000 // compat, x32 or kernel-initiated exec
+	SharedVerdictArgvStore       uint32 = 0x2000 // no storage for the commit check
+	SharedVerdictArgvChanged     uint32 = 0x4000 // commit check: the kernel's argv differs from the judged one
+	SharedVerdictArgvVerifyFault uint32 = 0x8000 // commit check: the kernel's argv could not be read
+)
+
+// The commit check's event is a fault event (pass SharedVerdictPassUnknown,
+// deny 1, mode the class, uncertain) whose facts_unknown is
+// SharedVerdictUnknownArgv with SharedVerdictArgvChanged or
+// SharedVerdictArgvVerifyFault, and path the final exec file: under Strict
+// the task was killed, under Audit it runs.
+
 // SharedVerdictPassUnknown is the pass field of a fault event.
 const SharedVerdictPassUnknown = ^uint32(0)
 

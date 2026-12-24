@@ -507,6 +507,8 @@ type sharedFakeNativeHost struct {
 	birthParkErr error
 	facts        [FactStats]uint64
 	factsErr     error
+	argv         [ArgvStats]uint64
+	argvErr      error
 	// verdict is the fake verdict counters (G020 emitter, read under exitMu).
 	verdict KernelEventCounters
 	// failClosed* is the fake fail-closed rate witness (read under exitMu).
@@ -576,6 +578,15 @@ func (h *sharedFakeNativeHost) factStats(operators.GadgetContext) (sharedFactSta
 		h.exitMu.Lock()
 		defer h.exitMu.Unlock()
 		return h.facts, h.factsErr
+	}, nil
+}
+
+// argvStats stands in for borrowSharedArgvStats (under exitMu).
+func (h *sharedFakeNativeHost) argvStats(operators.GadgetContext) (sharedArgvStatsRead, error) {
+	return func() ([ArgvStats]uint64, error) {
+		h.exitMu.Lock()
+		defer h.exitMu.Unlock()
+		return h.argv, h.argvErr
 	}, nil
 }
 
@@ -685,7 +696,7 @@ func (h *sharedFakeNativeHost) newReaper(_ operators.GadgetContext, config Reape
 // object's publisher is a fake one: the fake host publishes no product
 // command.
 func (h *sharedFakeNativeHost) seams(publisher func(operators.GadgetContext) (SharedRoutePublisher, error)) sharedNodeSeams {
-	s := sharedNodeSeams{Run: h.run, Publisher: publisher, newReaper: h.newReaper, exitCredit: h.exitCredit, capsuleStats: h.capsuleStats, birthParkStats: h.birthParkStats, factStats: h.factStats, failClosed: h.failClosed, verdictCounters: h.verdictCounters, rootBarrier: h.verifyRootBarrier, rootBarrierFaults: h.rootBarrierFaults, execMap: h.verifyExecMap, execMapFaults: h.execMapFaults}
+	s := sharedNodeSeams{Run: h.run, Publisher: publisher, newReaper: h.newReaper, exitCredit: h.exitCredit, capsuleStats: h.capsuleStats, birthParkStats: h.birthParkStats, factStats: h.factStats, argvStats: h.argvStats, failClosed: h.failClosed, verdictCounters: h.verdictCounters, rootBarrier: h.verifyRootBarrier, rootBarrierFaults: h.rootBarrierFaults, execMap: h.verifyExecMap, execMapFaults: h.execMapFaults}
 	if publisher == nil {
 		s.newProductPublisher = func(operators.GadgetContext, *operators.NativeResources) (SharedRoutePublisher, error) {
 			return newSharedFakePublisher(), nil

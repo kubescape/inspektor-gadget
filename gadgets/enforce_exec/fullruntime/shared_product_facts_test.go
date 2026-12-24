@@ -84,14 +84,14 @@ func TestSharedProductFactTableToday(t *testing.T) {
 		SharedPredicateTargetImage:    SharedFactSupported,
 		SharedPredicateTargetFSType:   SharedFactSupported,
 		SharedPredicateTargetStdin:    SharedFactSupported,
-		SharedPredicateTargetArgv:     SharedFactRefused,
+		SharedPredicateTargetArgv:     SharedFactSupported,
 	}
 	if got := SharedProductFactSupport(); !maps.Equal(got, want) {
 		t.Fatalf("fact table %v, want %v", got, want)
 	}
 	// The exported table is a copy.
-	SharedProductFactSupport()[SharedPredicateTargetArgv] = SharedFactSupported
-	if sharedProductFactSupport[SharedPredicateTargetArgv] != SharedFactRefused {
+	SharedProductFactSupport()[SharedPredicateTargetArgv] = SharedFactRefused
+	if sharedProductFactSupport[SharedPredicateTargetArgv] != SharedFactSupported {
 		t.Fatal("exported table aliases the admission switch")
 	}
 }
@@ -170,29 +170,26 @@ func TestSharedPredicateAdmissionFirstOffendingRule(t *testing.T) {
 	}
 }
 
-// TestSharedPredicateArgvRefusal: argv is permanently refused for the PoC,
-// and says why; stdin (also under Argv) is a separate, supported kind.
-func TestSharedPredicateArgvRefusal(t *testing.T) {
+// TestSharedPredicateArgvAdmitted: argv predicates (Contains and Prefix)
+// are admitted by the table (SUB-10871); a refused kind still says so, and
+// a not-yet kind says it is not produced.
+func TestSharedPredicateArgvAdmitted(t *testing.T) {
 	prefix := sharedPredicateRule(SharedPredicateTargetArgv)
 	prefix.Target.Argv = &fullpolicy.Argv{Prefix: []string{"--"}}
 	for _, r := range []fullpolicy.Rule{sharedPredicateRule(SharedPredicateTargetArgv), prefix} {
-		err := admitSharedProductPolicy(sharedPredicatePolicy(r))
-		var e *SharedPredicateUnsupportedError
-		if !errors.As(err, &e) || e.Kind != SharedPredicateTargetArgv || e.Support != SharedFactRefused {
+		if err := admitSharedProductPolicy(sharedPredicatePolicy(r)); err != nil {
 			t.Fatalf("argv: %v", err)
 		}
-		for _, want := range []string{"target.argv", "refused for the PoC", "stock-kernel", "no authoritative argv fact"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Fatalf("argv message %q lacks %q", err, want)
-			}
-		}
 	}
-	if err := admitSharedProductPolicy(sharedPredicatePolicy(sharedPredicateRule(SharedPredicateTargetStdin))); err != nil {
-		t.Fatalf("stdin: %v", err)
+	withSharedFactSupport(t, SharedPredicateTargetArgv, SharedFactRefused)
+	err := admitSharedProductPolicy(sharedPredicatePolicy(prefix))
+	var e *SharedPredicateUnsupportedError
+	if !errors.As(err, &e) || e.Kind != SharedPredicateTargetArgv || e.Support != SharedFactRefused || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("refused argv: %v", err)
 	}
 	withSharedFactSupport(t, SharedPredicateActorImage, SharedFactNotYet)
-	err := admitSharedProductPolicy(sharedPredicatePolicy(sharedPredicateRule(SharedPredicateActorImage)))
-	if err == nil || strings.Contains(err.Error(), "stock-kernel") || !strings.Contains(err.Error(), "does not produce this fact yet") {
+	err = admitSharedProductPolicy(sharedPredicatePolicy(sharedPredicateRule(SharedPredicateActorImage)))
+	if err == nil || !strings.Contains(err.Error(), "does not produce this fact yet") {
 		t.Fatalf("image: %v", err)
 	}
 }
@@ -206,7 +203,7 @@ func TestSharedPublishRefusesUnsupportedPredicate(t *testing.T) {
 	_, _, a, _ := sharedStartPublishingNode(t, pub)
 	slot := a.Inspect().RouteSlot
 	before, route := pub.publishes[slot], a.account.route.state
-	for _, kind := range []SharedPredicateKind{SharedPredicateTargetImage, SharedPredicateTargetArgv} {
+	for _, kind := range []SharedPredicateKind{SharedPredicateTargetImage} {
 		source := sharedPredicatePolicy(sharedPredicateRule(SharedPredicateActorUID), sharedPredicateRule(kind))
 		_, err := a.Publish(t.Context(), SharedBindingPolicy{Source: source, Container: "app"})
 		var e *SharedPredicateUnsupportedError
@@ -280,6 +277,16 @@ var sharedProductFactProducers = map[SharedPredicateKind][]struct{ file, text st
 	// with the exact kernel's overlay layout.
 	SharedPredicateTargetImage: append(sharedPassFactsPins, sharedImageFactPins...),
 	SharedPredicateActorImage:  append(sharedPassFactsPins, sharedImageFactPins...),
+	// SUB-10871: the prepare frame reads argv on the first pass of an
+	// argv binding, the finish program arms the commit check of a decision
+	// that used it, and the success program runs that check.
+	SharedPredicateTargetArgv: append(sharedPassFactsPins,
+		pin{"bpf/opaque_real_owner_child_candidate.bpf.c", "real_owner_pass_argv(bprm, &work->observation.facts,\nreceipt->invocation,"},
+		pin{"bpf/opaque_real_owner_child_candidate.bpf.c", "reason = se_av_judge(s, uargv, bprm->argc);"},
+		pin{"bpf/opaque_real_owner_child_candidate.bpf.c", "real_owner_argv_arm(bprm, receipt->invocation, mode))\nresult = 0;"},
+		pin{"bpf/opaque_real_owner_child_candidate.bpf.c", "(void)real_owner_argv_commit(ctx, bprm);"},
+		pin{"../fullpolicy/bpf/evaluator.h", "if (r->arg_contains.count || r->arg_prefix.count)\nrequest->argv_used = 1;"},
+		pin{"shared_compiled.go", "if policy.Source != nil && sharedPolicyUsesArgv(policy.Source) && !s.node.SupportsArgv() {"}),
 	SharedPredicateTargetStdin: append(sharedPassFactsPins,
 		pin{"../full/shared_pass_facts.h", "int stdin_pipe = SE_PF_STDIN(task);"},
 		pin{"bpf/opaque_real_owner_child_candidate.bpf.c", "#define SE_PF_STDIN(task) full_stdin_pipe(task)"}),

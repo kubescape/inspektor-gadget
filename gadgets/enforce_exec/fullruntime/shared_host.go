@@ -86,7 +86,10 @@ type sharedHostState struct {
 	commandsJoined                           bool
 	// classChange: the admitted image advertises the live class change
 	// (SharedClassChangeAnnotation, with the K3 map and census command).
-	classChange    bool
+	classChange bool
+	// argv: the admitted image advertises argv facts (SharedArgvAnnotation,
+	// with both argv maps).
+	argv           bool
 	startAttempted bool
 	// product is set only by startLiveSharedNodeAttempt (StartNode with
 	// WithSharedNodeHost after the kernel gate, or a package test's start):
@@ -125,6 +128,9 @@ type sharedHostState struct {
 	// factStats borrows the per-pass fact witness reader (objects with the
 	// G020 facts); nil selects borrowSharedFactStats. Tests only.
 	factStats func(operators.GadgetContext) (sharedFactStatsRead, error)
+	// argvStats borrows the argv witness reader; nil selects
+	// borrowSharedArgvStats. Tests only.
+	argvStats func(operators.GadgetContext) (sharedArgvStatsRead, error)
 	// failClosed borrows the fail-closed rate witness reader; nil selects
 	// borrowSharedFailClosed. failClosedClock is its clock (nil: time.Now).
 	// Tests only override them.
@@ -176,6 +182,8 @@ type sharedLiveCandidate struct {
 	birthPark *sharedLiveBirthPark
 	// facts is the per-pass fact witness (nil: no G020 facts).
 	facts *sharedLiveFactStats
+	// argv is the argv witness (nil: the object has no argv facts).
+	argv *sharedLiveArgvStats
 	// failClosed polls the fail-closed rate witness (nil: the object has
 	// none and is not a product object).
 	failClosed *sharedLiveFailClosed
@@ -656,6 +664,11 @@ func validateSharedProductManifest(resources *operators.NativeResources) error {
 		wantMaps = sharedSortedUnion(wantMaps, sharedClassChangeMaps)
 		wantPrograms = sharedSortedUnion(wantPrograms, sharedClassChangePrograms)
 	}
+	// An argv object (sharedArgvOf) adds its two maps (a no-op for the
+	// product manifest, which lists them).
+	if _, ok := resources.Maps[ArgvStatsMap]; ok {
+		wantMaps = sharedSortedUnion(wantMaps, sharedArgvMaps)
+	}
 	if got := slices.Sorted(maps.Keys(resources.Maps)); !slices.Equal(got, wantMaps) {
 		return fmt.Errorf("map set differs from the product manifest: extra %v, missing %v", sharedSetDiff(got, wantMaps), sharedSetDiff(wantMaps, got))
 	}
@@ -773,6 +786,10 @@ func instantiateSharedNode(gc operators.GadgetContext, metadata *viper.Viper, no
 	if err != nil {
 		return nil, err
 	}
+	argv, err := sharedArgvOf(metadata, resources)
+	if err != nil {
+		return nil, err
+	}
 	// The product node binds the kernel and the image first (kernel
 	// admission, every probe target, the object bytes), before any resource
 	// admission.
@@ -795,6 +812,7 @@ func instantiateSharedNode(gc operators.GadgetContext, metadata *viper.Viper, no
 	}
 	node.host.claimed = true
 	node.host.classChange = classChange
+	node.host.argv = argv
 	node.host.context = gc
 	return sharedOperatorInstance(node), nil
 }
@@ -1307,6 +1325,10 @@ func (n *NodeEnforcer) startLiveCandidate(gc operators.GadgetContext, admitted *
 	if err != nil {
 		return err
 	}
+	argv, err := n.newLiveArgvStats(gc, admitted)
+	if err != nil {
+		return err
+	}
 	verdict, err := n.newLiveVerdict(gc, admitted)
 	if err != nil {
 		return err
@@ -1395,7 +1417,7 @@ func (n *NodeEnforcer) startLiveCandidate(gc operators.GadgetContext, admitted *
 	}
 	defer n.mu.Unlock()
 	n.host.scopeSlots = make([]*sharedPhysicalScope, n.config.Profile.Bindings)
-	n.host.live = &sharedLiveCandidate{receipts: receipts, publisher: publisher, reaper: reaper, exit: exit, capsule: capsule, birthPark: birthPark, facts: facts, failClosed: failClosed, verdict: verdict}
+	n.host.live = &sharedLiveCandidate{receipts: receipts, publisher: publisher, reaper: reaper, exit: exit, capsule: capsule, birthPark: birthPark, facts: facts, argv: argv, failClosed: failClosed, verdict: verdict}
 	verdictInstalled = true
 	n.host.live.witness = witness
 	if witness != nil {
@@ -1724,12 +1746,13 @@ func (n *NodeEnforcer) stopLiveHealth() {
 	var capsule *sharedLiveCapsule
 	var birthPark *sharedLiveBirthPark
 	var facts *sharedLiveFactStats
+	var argv *sharedLiveArgvStats
 	var failClosed *sharedLiveFailClosed
 	var witness *sharedLiveKernelWitness
 	if n.host != nil && n.host.live != nil {
 		reaper, exit, capsule, failClosed = n.host.live.reaper, n.host.live.exit, n.host.live.capsule, n.host.live.failClosed
 		witness = n.host.live.witness
-		birthPark, facts = n.host.live.birthPark, n.host.live.facts
+		birthPark, facts, argv = n.host.live.birthPark, n.host.live.facts, n.host.live.argv
 		// From here on the node is never healthy: health is no longer
 		// watched although hooks may still be attached.
 		n.host.live.healthStopped = true
@@ -1746,6 +1769,9 @@ func (n *NodeEnforcer) stopLiveHealth() {
 	}
 	if facts != nil {
 		facts.close()
+	}
+	if argv != nil {
+		argv.close()
 	}
 	if witness != nil {
 		witness.close()
@@ -1787,6 +1813,9 @@ func (n *NodeEnforcer) liveHealthFault() error {
 	}
 	if n.host.live.facts != nil {
 		result = errors.Join(result, n.host.live.facts.check())
+	}
+	if n.host.live.argv != nil {
+		result = errors.Join(result, n.host.live.argv.check())
 	}
 	if n.host.live.failClosed != nil {
 		result = errors.Join(result, n.host.live.failClosed.stickyFault())
@@ -1846,6 +1875,7 @@ type sharedLiveHealth struct {
 	capsule              *sharedLiveCapsule
 	birthPark            *sharedLiveBirthPark
 	facts                *sharedLiveFactStats
+	argv                 *sharedLiveArgvStats
 	failClosed           *sharedLiveFailClosed
 	witness              *sharedLiveKernelWitness
 	// image is the product publisher's G020 image index (nil without).
@@ -1857,7 +1887,7 @@ func (n *NodeEnforcer) liveHealthLocked() sharedLiveHealth {
 		return sharedLiveHealth{unavailable: true}
 	}
 	live := n.host.live
-	h := sharedLiveHealth{stopped: live.healthStopped, reaper: live.reaper, exit: live.exit, capsule: live.capsule, birthPark: live.birthPark, facts: live.facts, failClosed: live.failClosed}
+	h := sharedLiveHealth{stopped: live.healthStopped, reaper: live.reaper, exit: live.exit, capsule: live.capsule, birthPark: live.birthPark, facts: live.facts, argv: live.argv, failClosed: live.failClosed}
 	h.witness = live.witness
 	for _, receipt := range live.receipts {
 		h.receipts = append(h.receipts, receipt)
@@ -1906,6 +1936,9 @@ func (h sharedLiveHealth) checks() (notReady, degraded []error) {
 	}
 	if h.facts != nil {
 		add(&notReady, h.facts.check())
+	}
+	if h.argv != nil {
+		add(&notReady, h.argv.check())
 	}
 	if h.witness != nil {
 		add(&notReady, h.witness.check())
@@ -2058,6 +2091,7 @@ func startLiveSharedNodeAttempt(ctx context.Context, config SharedNodeConfig, ru
 	n.host.capsuleStats = q.capsuleStats
 	n.host.birthParkStats = q.birthParkStats
 	n.host.factStats = q.factStats
+	n.host.argvStats = q.argvStats
 	n.host.failClosed, n.host.failClosedClock = q.failClosed, q.failClosedClock
 	n.host.rootBarrier, n.host.rootBarrierFaults = q.rootBarrier, q.rootBarrierFaults
 	n.host.execMap, n.host.execMapFaults = q.execMap, q.execMapFaults

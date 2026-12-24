@@ -32,7 +32,7 @@ struct se_pin_ticket {
 /* exec_map_flags: the executable-mapping gate of this binding
  * (full/shared_exec_map.h), SE_EXEC_MAP_*. It changes with the policy and the
  * image handle in one publish, so the gate is never on without the index it
- * judges by. exec_map_reserved stays zero. */
+ * judges by. */
 #define SE_EXEC_MAP_JUDGE 1U /* judge executable file mappings */
 #define SE_EXEC_MAP_DENY_ANON 2U /* also deny anonymous executable memory */
 /* Allow a mapping of the program file that the exec verdict judged for this
@@ -42,12 +42,19 @@ struct se_pin_ticket {
 #define SE_EXEC_MAP_EXE_EXEMPT 4U
 #define SE_EXEC_MAP_KNOWN \
 	(SE_EXEC_MAP_JUDGE | SE_EXEC_MAP_DENY_ANON | SE_EXEC_MAP_EXE_EXEMPT)
+/* fact_flags (SUB-10871, the former exec_map_reserved word): the facts the
+ * binding's policy needs beyond the per-pass facts, set by the publisher
+ * from the policy in the same publish. SE_FACT_ARGV: a rule tests argv, so
+ * the exec reads the caller's argv (full/shared_pass_argv.h). A clear flag
+ * leaves argv UNKNOWN: an argv rule then fails closed, never open. */
+#define SE_FACT_ARGV 1U
+#define SE_FACT_KNOWN SE_FACT_ARGV
 struct se_snapshot_metadata {
 	__u64 root_epochs[8], policy_uids[8], image_handle;
 	__u32 role_writers, required_known, container_length;
 	unsigned char container[256];
 	__u32 image_dev;
-	__u32 exec_map_flags, exec_map_reserved;
+	__u32 exec_map_flags, fact_flags;
 };
 _Static_assert(sizeof(struct se_snapshot_metadata) == 416,
 	       "scoped metadata wire");
@@ -93,7 +100,12 @@ se_snapshot_metadata_valid(const struct se_snapshot_metadata *m, __u32 count,
 	     * reserved word stays zero (IDENT objects unchanged). */
 	    m->image_dev || m->exec_map_flags ||
 #endif
-	    m->exec_map_reserved || !m->container_length ||
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+	    (m->fact_flags & ~SE_FACT_KNOWN) ||
+#else
+	    m->fact_flags ||
+#endif
+	    !m->container_length ||
 	    m->container_length > 255 ||
 	    ((m->role_writers | m->required_known) >> count))
 		return 0;

@@ -5327,6 +5327,12 @@ se_verdict_publish(void *ctx __attribute__((btf_decl_tag("arg:ctx"))))
 	return 0;
 }
 #endif
+#if defined(ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_CANDIDATE) && \
+	defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE)
+static __attribute__((noinline)) int real_owner_argv_arm(__u64 bprm,
+							 __u64 invocation,
+							 __u32 mode);
+#endif
 #define SE_VERDICT_SUSPEND_FAULT() 0
 /* Resume/propose uses new lexical authority, never the suspended-read pointer.
  * Bit 1 means proposal and lexical cleanup succeeded; bit 0 is a policy deny.
@@ -5377,6 +5383,16 @@ real_owner_policy_propose_finished(__u64 physical, __u64 bprm, __u32 mode
 		if (proposed && !error)
 			result = 2 |
 				 (fe_lsm_verdict(mode, 0, 0, decision) != 0);
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+		/* SUB-10871: an allowed decision that used the judged argv
+		 * arms the commit check; one that cannot be armed fails the
+		 * pass closed (Strict denies, Audit allows unchecked). */
+		if ((result & 2) && !(result & 1) &&
+		    work->observation.stage_cursor.argv_used &&
+		    work->observation.facts.argv_complete &&
+		    real_owner_argv_arm(bprm, receipt->invocation, mode))
+			result = 0;
+#endif
 		/* One terminal event per evaluated pass, carrying its final
 		 * verdict (H2). A decision the evaluator finished with an
 		 * UNKNOWN fact or a role conflict is final now (its verdict is
@@ -5916,6 +5932,8 @@ static __always_inline void real_owner_root_miss(const struct se_pf_anchor *a)
 struct real_owner_image_ctx {
 	__u64 handle;
 	__u32 dev, known;
+	/* SE_FACT_* of the same snapshot record (SUB-10871), 0 unless known. */
+	__u32 facts, reserved;
 };
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 #include "shared_image_kernel.h"
@@ -5978,6 +5996,263 @@ real_owner_pass_facts(struct linux_binprm *bprm __arg_trusted,
 {
 	return se_pass_facts_collect(bprm, facts, anchor);
 }
+#ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
+/* SUB-10871 argv fact (full/shared_pass_argv.h). */
+#define SE_AV_READ_USER(dst, size, src) bpf_probe_read_user(dst, size, src)
+#define SE_AV_READ_USER_STR(dst, size, src) \
+	bpf_probe_read_user_str(dst, size, src)
+#define SE_AV_READ_KERNEL(dst, size, src) bpf_probe_read_kernel(dst, size, src)
+#define SE_AV_LOOP(count, callback, ctx) bpf_loop(count, callback, ctx, 0)
+#include "shared_pass_argv.h"
+/* The exec'ing task's judged argv until its commit check (created by the
+ * judge, deleted by the check; task death frees a left one). */
+struct {
+	__uint(type, BPF_MAP_TYPE_TASK_STORAGE);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, int);
+	__type(value, struct se_argv_judged);
+} se_argv_judged SEC(".maps");
+/* Per-reason argv counters (SE_AV_STAT_*), RDONLY to userspace; read by the
+ * Go side (shared_argv.go): a failed Strict kill makes the node NotReady. */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, SE_AV_STATS);
+	__uint(map_flags, BPF_F_RDONLY);
+	__type(key, __u32);
+	__type(value, __u64);
+} opaque_real_argv_stats SEC(".maps");
+static __always_inline void real_owner_argv_stat(__u32 cell)
+{
+	if (cell >= SE_AV_STATS)
+		return;
+	__u64 *count = bpf_map_lookup_elem(&opaque_real_argv_stats, &cell);
+	if (count)
+		__sync_fetch_and_add(count, 1);
+}
+/* SE_AV_STAT_* cell of an SE_AV_* reason. */
+static __always_inline __u32 real_owner_argv_reason_cell(__u32 reason)
+{
+	switch (reason) {
+	case SE_AV_COUNT:
+		return SE_AV_STAT_COUNT;
+	case SE_AV_BYTES:
+		return SE_AV_STAT_BYTES;
+	case SE_AV_ABI:
+		return SE_AV_STAT_ABI;
+	case SE_AV_STORE:
+		return SE_AV_STAT_STORE;
+	case SE_AV_INTERP:
+		return SE_AV_STAT_INTERP;
+	}
+	return SE_AV_STAT_FAULT;
+}
+/* The argv pointer of the exec syscall in progress: native execve and
+ * execveat only. A compat or x32 exec (other numbers) and a kernel-initiated
+ * exec (no exec syscall) give 0 with *ok 0. */
+static __always_inline __u64 real_owner_argv_pointer(struct task_struct *task,
+						     int *ok)
+{
+	*ok = 0;
+	struct pt_regs *regs = (struct pt_regs *)bpf_task_pt_regs(task);
+	if (!regs)
+		return 0;
+#if defined(__TARGET_ARCH_x86)
+	long nr = (long)BPF_CORE_READ(regs, orig_ax);
+	if (nr == 59) {
+		*ok = 1;
+		return BPF_CORE_READ(regs, si);
+	}
+	if (nr == 322) {
+		*ok = 1;
+		return BPF_CORE_READ(regs, dx);
+	}
+#elif defined(__TARGET_ARCH_arm64)
+	int nr = BPF_CORE_READ(regs, syscallno);
+	if (nr == 221) {
+		*ok = 1;
+		return BPF_CORE_READ(regs, regs[1]);
+	}
+	if (nr == 281) {
+		*ok = 1;
+		return BPF_CORE_READ(regs, regs[2]);
+	}
+#else
+#error "argv facts: exec syscall arguments for x86 and arm64 only"
+#endif
+	return 0;
+}
+/* Global (verified once, its own frame): the pass's argv fact. info: the
+ * pass (bits 0-7) and 1 << 8 when the binding's policy has an argv rule
+ * (SE_FACT_ARGV). Every pass resets the fact; only a first pass of an argv
+ * binding reads it. invocation is the exec receipt's, for the arm check. */
+__attribute__((noinline)) int
+real_owner_pass_argv(struct linux_binprm *bprm __arg_trusted,
+		     struct fe_facts *facts, __u64 invocation, __u32 info)
+{
+	if (!bprm || !facts)
+		return -1;
+	facts->argv_complete = 0;
+	facts->argv_bytes = 0;
+	facts->argc = SE_AV_NONE;
+	if (!(info & (1U << 8)))
+		return 0;
+	__u32 reason = SE_AV_INTERP;
+	struct se_argv_judged *s = 0;
+	if (info & 0xffU)
+		goto unknown;
+	struct task_struct *task = bpf_get_current_task_btf();
+	reason = SE_AV_STORE;
+	s = bpf_task_storage_get(&se_argv_judged, task, 0,
+				 BPF_LOCAL_STORAGE_GET_F_CREATE);
+	if (!s)
+		goto unknown;
+	s->state = SE_AV_IDLE;
+	s->bprm = (__u64)bprm;
+	s->invocation = invocation;
+	int ok = 0;
+	__u64 uargv = real_owner_argv_pointer(task, &ok);
+	reason = SE_AV_ABI;
+	if (!ok)
+		goto unknown;
+	reason = se_av_judge(s, uargv, bprm->argc);
+	if (reason)
+		goto unknown;
+	reason = SE_AV_FAULT;
+	if (bpf_probe_read_kernel(facts->argv, sizeof(facts->argv),
+				  s->judged) ||
+	    bpf_probe_read_kernel(facts->argv_offsets,
+				  sizeof(facts->argv_offsets), s->offsets))
+		goto unknown;
+	facts->argc = s->argc;
+	facts->argv_bytes = s->bytes;
+	facts->argv_complete = 1;
+	s->state = SE_AV_JUDGED;
+	real_owner_argv_stat(SE_AV_STAT_READ);
+	return 0;
+unknown:
+	facts->argc = reason;
+	real_owner_argv_stat(real_owner_argv_reason_cell(reason));
+	return 0;
+}
+/* The finish program's arm: the decision of this exec's first pass used its
+ * judged argv, so the commit check must run. 0 armed, -1 not (the judged
+ * argv of this exact exec is gone: the caller fails the pass closed). */
+static __attribute__((noinline)) int real_owner_argv_arm(__u64 bprm,
+							 __u64 invocation,
+							 __u32 mode)
+{
+	struct se_argv_judged *s = bpf_task_storage_get(
+		&se_argv_judged, bpf_get_current_task_btf(), 0, 0);
+	if (!s || s->state != SE_AV_JUDGED || s->bprm != bprm ||
+	    s->invocation != invocation || (mode != 1 && mode != 2)) {
+		real_owner_argv_stat(SE_AV_STAT_ARM_FAILED);
+		return -1;
+	}
+	s->exec_class = mode;
+	s->state = SE_AV_ARMED;
+	real_owner_argv_stat(SE_AV_STAT_ARMED);
+	return 0;
+}
+/* Every exec begins with no armed check (bprm_creds_for_exec): an exec that
+ * armed one and then failed never reaches the commit, and a later exec of
+ * this task must not be checked against it. */
+static __attribute__((noinline)) int real_owner_argv_reset(void)
+{
+	struct se_argv_judged *s = bpf_task_storage_get(
+		&se_argv_judged, bpf_get_current_task_btf(), 0, 0);
+	if (s)
+		s->state = SE_AV_IDLE;
+	return 0;
+}
+/* The commit check's event: a fault event (deny 1, mode = class, error
+ * FE_UNKNOWN, uncertain) with SE_VERDICT_UNKNOWN_ARGV and its reason, and
+ * the final exec file's path when it is absolute. */
+static __attribute__((noinline)) int
+real_owner_argv_event(void *ctx, struct linux_binprm *bprm, __u32 mode,
+		      __u32 bits)
+{
+	struct se_verdict_meta meta;
+	se_verdict_meta_of(ctx, SE_VERDICT_INFO(mode, SE_VERDICT_FAULT,
+						SE_VERDICT_INFO_PASS_UNKNOWN),
+			   &meta);
+	struct shared_verdict_event *event = bpf_ringbuf_reserve(
+		&opaque_real_verdict_events, sizeof(*event), 0);
+	if (!event) {
+		se_verdict_count(SE_VERDICT_LOST);
+		return 0;
+	}
+	if (se_verdict_event_fill(event, 0, 0, &meta))
+		se_verdict_count(SE_VERDICT_OBSERVATION_ERRORS);
+	event->error = FE_UNKNOWN;
+	event->uncertain = 1;
+	event->facts_unknown = SE_VERDICT_UNKNOWN_ARGV | bits;
+	struct file *file = bprm->file;
+	if (file) {
+		int n = bpf_path_d_path(&file->f_path, event->path,
+					sizeof(event->path));
+		if (n > 1 && n <= (int)sizeof(event->path) &&
+		    event->path[0] == '/') {
+			event->path_result = n;
+		} else {
+			event->path_result = -1;
+			event->path[0] = 0;
+		}
+	}
+	bpf_ringbuf_submit(event, 0);
+	se_verdict_count(SE_VERDICT_SUBMITTED);
+	return 0;
+}
+/* The commit check (bprm_committed_creds, after exec_mmap: current->mm is
+ * the new image's). Only an exec whose decision used argv armed it. On a
+ * difference or a failed read Strict sends SIGKILL to the task, which then
+ * dies before it returns to user mode; a failed send is counted
+ * (SE_AV_STAT_KILL_FAILED: the node turns NotReady). Audit only records.
+ * The judged argv is deleted either way. */
+__attribute__((noinline)) int
+real_owner_argv_commit(void *ctx __attribute__((btf_decl_tag("arg:ctx"))),
+		       struct linux_binprm *bprm __arg_trusted)
+{
+	struct task_struct *task = bpf_get_current_task_btf();
+	struct se_argv_judged *s =
+		bpf_task_storage_get(&se_argv_judged, task, 0, 0);
+	if (!s || !bprm)
+		return 0;
+	if (s->state != SE_AV_ARMED || s->bprm != (__u64)bprm) {
+		(void)bpf_task_storage_delete(&se_argv_judged, task);
+		return 0;
+	}
+	__u32 mode = s->exec_class == 1 ? 1 : 2;
+	int interp = bprm->interp != bprm->filename;
+	int result = se_av_verify(s, bprm->p, bprm->argc, interp,
+				  bprm->filename);
+	s->state = SE_AV_IDLE;
+	(void)bpf_task_storage_delete(&se_argv_judged, task);
+	if (result == SE_AV_OK) {
+		real_owner_argv_stat(SE_AV_STAT_VERIFIED);
+		return 0;
+	}
+	real_owner_argv_stat(result == SE_AV_CHANGED ?
+				     SE_AV_STAT_CHANGED :
+				     SE_AV_STAT_VERIFY_FAULT);
+	if (mode == 2) {
+		/* A kill counts only when SIGKILL is pending on this thread
+		 * afterwards (complete_signal sets it for a fatal group
+		 * signal); a send that returned 0 but was ignored is a
+		 * failure too. */
+		long sent = bpf_send_signal(9 /* SIGKILL */);
+		unsigned long pending = BPF_CORE_READ(task, pending.signal.sig[0]);
+		if (sent || !(pending & (1UL << (9 - 1))))
+			real_owner_argv_stat(SE_AV_STAT_KILL_FAILED);
+		else
+			real_owner_argv_stat(SE_AV_STAT_KILLED);
+	}
+	(void)real_owner_argv_event(ctx, bprm, mode,
+				    result == SE_AV_CHANGED ?
+					    SE_VERDICT_ARGV_CHANGED :
+					    SE_VERDICT_ARGV_VERIFY_FAULT);
+	return 0;
+}
+#endif
 #endif
 
 #if defined(ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_CANDIDATE) && \
@@ -6022,12 +6297,15 @@ real_owner_prepare_image(struct se_ol_payload_handle *owner,
 		return;
 	image->handle = snapshot->metadata.image_handle;
 	image->dev = snapshot->metadata.image_dev;
+	__u32 facts = snapshot->metadata.fact_flags;
 	if (SE_SMP_MB())
 		return;
 	phase = snapshot->phase;
 	image->known =
 		snapshot->serial == auth.serial &&
 		(phase == SE_SNAPSHOT_ACTIVE || phase == SE_SNAPSHOT_RETIRING);
+	if (image->known)
+		image->facts = facts;
 	/* H1: the binding's root anchor, only when recorded for this exact
 	 * binding scope (re-checked after the copy: a recycle in between
 	 * leaves it unknown). The fences pair with the publisher's (scope
@@ -6119,6 +6397,13 @@ static __attribute__((noinline)) int real_owner_prepare_frame(__u64 physical)
 #ifdef ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE
 	    real_owner_pass_image(bprm, &work->observation.facts, image.handle,
 				  image.dev, image.known) >= 0 &&
+	    /* SUB-10871: pass p prepares at stage 3p+1. */
+	    real_owner_pass_argv(bprm, &work->observation.facts,
+				 receipt->invocation,
+				 (ticket.continuation_stage / 3 & 0xffU) |
+					 (image.facts & SE_FACT_ARGV ? 1U << 8 :
+								       0)) >=
+		    0 &&
 #endif
 #endif
 	    se_owk_semantic_suspend(
@@ -6992,6 +7277,10 @@ long BPF_PROG(real_owner_capsule_begin, struct linux_binprm *bprm, int prior)
 	 * and unbound tasks proceed and cell [10] latches the node NotReady. */
 	if (d1_exec_mark_reserve() && d1_task_in_strict_cgroup())
 		return -12; /* -ENOMEM: Strict-bound exec only */
+#if defined(ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_CANDIDATE) && \
+	defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE)
+	(void)real_owner_argv_reset();
+#endif
 	(void)real_owner_capsule_begin_core(bprm);
 	if (real_owner_failure_scope()) {
 		__u64 task = (__u64)bpf_get_current_task_btf();
@@ -7619,6 +7908,12 @@ int BPF_PROG(opaque_real_owner_reader_success_probe, struct linux_binprm *bprm)
 {
 	d1_witness_count(D1_WIT_LSM_COMMIT);
 	d1_exec_mark();
+#if defined(ENFORCE_EXEC_POOL_OPAQUE_PASS_FACTS_CANDIDATE) && \
+	defined(ENFORCE_EXEC_POOL_OPAQUE_PRODUCT_PUBLISHER_CANDIDATE)
+	/* SUB-10871: the argv commit check, before the success terminal
+	 * retires the receipt its event reports. */
+	(void)real_owner_argv_commit(ctx, bprm);
+#endif
 #ifdef ENFORCE_EXEC_SHARED_EXEC_MAP_H
 	/* The executable-mapping gate's exec record (program-file exemption). */
 	em_exec_record(bprm);

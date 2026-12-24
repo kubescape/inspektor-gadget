@@ -93,7 +93,69 @@ exception index, if the predicate is in one) and the predicate kind.
 | `Target.FSType` (`target.fsType`) | filesystem class | supported |
 | `Target.Argv.StdinIsPipe` (`target.stdinIsPipe`) | stdin is a pipe | supported |
 | `Actor.FromImage` / `Target.FromImage` (`actor.fromImage` / `target.fromImage`) | image origin (`actor_image`/`target_image`) from the binding's sealed image index: 1 the file is backed by an indexed read-only lower layer of the container's own overlay; 0 not from the image (an upper or copied-up file, another filesystem, a foreign overlay); -1 UNKNOWN (no index, backing file failing the pointer-chain check, writable layer, memfd, overlay layout unavailable, any read fault). A FromImage policy is refused at publish without a sealed index | supported |
-| `Target.Argv.Contains` / `Prefix` (`target.argv`) | argv | **refused for the PoC**: the stock-kernel product evaluator has no authoritative argv fact (documented limitation, follow-up issue) |
+| `Target.Argv.Contains` / `Prefix` (`target.argv`) | the caller's argv on the first pass, checked at commit against the kernel's copy (see "Argv facts"). UNKNOWN past 64 arguments or 4096 bytes, on a read fault, on an interpreter pass, and on a compat, x32 or kernel-initiated exec. Needs an image with `enforce-exec-shared-argv: "1"` | supported |
+
+### Argv facts (SUB-10871)
+
+`Target.Argv.Contains` and `Prefix` test the exec's arguments, `argv[0]`
+included, at any position: `Contains` means an argument equals a value,
+`Prefix` that an argument starts with one. Values in one list are OR,
+`Contains` together with `Prefix` is AND. `argv[0]` is set by the caller,
+like every other argument: identity belongs in `Target.Path`.
+
+No LSM hook that can deny an exec sees the kernel's copy of the new argv.
+The kernel copies it into the new memory map before the first `bprm` hook,
+and that map becomes the task's own only after the point of no return.
+So the product judges in two steps (`full/shared_pass_argv.h`):
+
+1. **Judge** (`bprm_check_security`, first pass). In a binding whose policy
+   has an argv rule (the publisher sets `SE_FACT_ARGV` in the snapshot's
+   `fact_flags`), the prepare frame reads the caller's argv through the
+   argv pointer of the exec syscall. It reads at most 64 arguments and
+   4096 bytes counting the NULs, the count taken from `bprm->argc`. Other
+   bindings read nothing. argv is UNKNOWN when it is over a bound, a read
+   fails, or the exec is not a native `execve`/`execveat` (an ia32 or x32
+   compat exec, or one the kernel starts). The verdict event then names
+   the reason (`SharedVerdictArgv*` bits of `facts_unknown`). A rule that
+   needs an UNKNOWN argv is UNKNOWN: Strict denies, Audit records. A
+   failed read is never a match and never "no match".
+2. **Verify** (`bprm_committed_creds`). A pass whose decision used argv (a
+   rule reached its argv test, whatever the rest of the policy decided)
+   arms a check. The check runs after the new memory map is the task's own
+   and the exec is single-threaded. It compares the judged strings byte
+   for byte with the final strings the program receives. A difference or
+   a failed read is a fault event (`SharedVerdictArgvChanged` or
+   `SharedVerdictArgvVerifyFault`, path = the exec file). Strict then sends
+   SIGKILL to the task, which dies before it returns to user mode. Audit
+   only records. A pass that cannot arm the check fails closed by its
+   class (Strict EPERM, Audit allow with a fault event). An exec whose
+   decision did not use argv is never checked and never killed.
+
+After an interpreter pass (`#!`, binfmt_misc) the kernel has replaced the
+head of argv. The check skips the interpreter's arguments, then requires
+the exec path (or the judged `argv[0]`, binfmt_misc `P` flag) followed by
+the judged arguments after the first. Interpreter passes have no argv fact
+of their own: under Strict, a script started by path that an argv rule
+could match is denied. A rule on the interpreter's path or the script's
+path without argv avoids this.
+
+Health: `NodeEnforcer.ArgvHealth` reports the counters of
+`opaque_real_argv_stats` since node start. Its UNKNOWN reasons and check
+results are policy outcomes and do not change Ready. A Strict kill that
+failed (`bpf_send_signal` returned an error, or SIGKILL is not pending on
+the task afterwards) and an unreadable or backwards witness make the node
+NotReady, and this stays.
+
+Capability: the image annotation `enforce-exec-shared-argv: "1"` is set
+exactly when the object carries `opaque_real_argv_stats` and the per-task
+`se_argv_judged`, and admission requires both (`sharedArgvOf`).
+`BindingSession.Publish` refuses an argv policy on a node whose image does
+not advertise it (`ErrSharedPredicateUnsupported`). An older image refuses
+a nonzero `fact_flags` at publish.
+
+Limits: under Strict the kill happens after the point of no return, so the
+parent sees the child killed by SIGKILL, not an `EPERM` from `execve`. A
+tracer that may write the task's memory (ptrace) is outside the check.
 
 `FromImage` is layer classification, not content authentication. The
 classifier (`full/shared_image_classify.h`) validates the overlay pointer chain
@@ -595,7 +657,7 @@ allow and deny by path keep working.
   users beyond the synthetic coexistence tests; arm64 beyond the kernels its
   product-load ran on (AWS Graviton, AL2023 6.12 and 6.18, GREEN); an EKS
   Graviton node group (pending).
-- Argv predicates are refused (D1). The AT_EXECVE_CHECK and RETIRING residuals
+- Argv predicates are supported with the limits in "Argv facts". The AT_EXECVE_CHECK and RETIRING residuals
   (D3/D4) and the migration-out residual (`MigrationOutUnenforced`) apply.
 
 ### Geometry limits

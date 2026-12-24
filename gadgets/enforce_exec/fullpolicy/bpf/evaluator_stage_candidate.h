@@ -20,6 +20,9 @@ struct fe_stage_cursor {
 #ifdef FE_AUDIT_ISOLATION
 	fm_u32 uncertain_allow;
 #endif
+	/* 1: some rule's result in this pass depended on argv
+	 * (fe_alt_request argv_used; staged rule windows only). */
+	fm_u32 argv_used;
 };
 
 FE_INLINE int fe_stage_begin(void *blob_context, const struct fe_facts *f,
@@ -117,6 +120,10 @@ FE_INLINE int fe_stage_advance(void *blob_context, const struct fe_facts *f,
 		if (cursor->next_rule >= cursor->rules)
 			break;
 		int stop = fe_rule_step(cursor->next_rule, &e);
+#ifdef FE_STAGED_OLD_KERNEL_RULE_WINDOW_DIAGNOSTIC
+		if (alt_request && alt_request->argv_used)
+			cursor->argv_used = 1;
+#endif
 		cursor->next_rule++;
 		if (stop) {
 			cursor->state = FE_STAGE_READY;
