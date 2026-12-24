@@ -223,6 +223,11 @@ static __always_inline int se_av_cmp_user(struct se_argv_judged *s, __u64 p,
 	if (len > SE_AV_MAX_BYTES || from > SE_AV_MAX_BYTES ||
 	    from + len > SE_AV_MAX_BYTES)
 		return SE_AV_CHANGED;
+	/* Clang folds the checks above into a copy of len that older
+	 * verifiers (6.12) do not link back: bound the register passed. */
+	asm volatile("" : "+r"(len));
+	if (len > SE_AV_MAX_BYTES)
+		return SE_AV_CHANGED;
 	if (SE_AV_READ_USER(s->copy, len, (const void *)p))
 		return SE_AV_VERIFY_FAULT;
 	return se_av_cmp(s, from, len);

@@ -102,6 +102,10 @@ const volatile __u64 se_verdict_load_epoch = SE_VERDICT_LOAD_EPOCH_INIT;
 #define SE_VERDICT_ARGV_INTERP 0x800U /* an interpreter pass (#!, binfmt_misc) */
 #define SE_VERDICT_ARGV_ABI 0x1000U /* compat, x32 or kernel-initiated exec */
 #define SE_VERDICT_ARGV_STORE 0x2000U /* no storage for the commit check */
+_Static_assert(SE_VERDICT_ARGV_OVER_COUNT == 0x80U << 1 && SE_VERDICT_ARGV_OVER_BYTES == 0x80U << 2 &&
+		       SE_VERDICT_ARGV_READ_FAULT == 0x80U << 3 && SE_VERDICT_ARGV_INTERP == 0x80U << 4 &&
+		       SE_VERDICT_ARGV_ABI == 0x80U << 5 && SE_VERDICT_ARGV_STORE == 0x80U << 6,
+	       "argv reason bits are 0x80 << SE_AV_* (se_verdict_facts_unknown)");
 /* Commit check events (fault kind, after the point of no return): the
  * kernel's copy of argv differs from the judged one, or cannot be read.
  * Strict killed the task, Audit only records it. */
@@ -144,26 +148,12 @@ se_verdict_facts_unknown(const struct fe_facts *f)
 		unknown |= SE_VERDICT_UNKNOWN_ARGV;
 		/* argc carries the reason while argv is incomplete
 		 * (SE_AV_* of full/shared_pass_argv.h). */
-		switch (f->argc) {
-		case 1:
-			unknown |= SE_VERDICT_ARGV_OVER_COUNT;
-			break;
-		case 2:
-			unknown |= SE_VERDICT_ARGV_OVER_BYTES;
-			break;
-		case 3:
-			unknown |= SE_VERDICT_ARGV_READ_FAULT;
-			break;
-		case 4:
-			unknown |= SE_VERDICT_ARGV_INTERP;
-			break;
-		case 5:
-			unknown |= SE_VERDICT_ARGV_ABI;
-			break;
-		case 6:
-			unknown |= SE_VERDICT_ARGV_STORE;
-			break;
-		}
+		/* One range check, not a switch: distinct constants per case
+		 * multiply the verifier's states (6.18). SE_AV_COUNT (1) ..
+		 * SE_AV_STORE (6) map to 0x100 .. 0x2000. */
+		__u32 reason = f->argc;
+		if (reason - 1 < 6)
+			unknown |= 0x80U << reason;
 	}
 	if (f->stdin_pipe < 0 || f->stdin_pipe > 1)
 		unknown |= SE_VERDICT_UNKNOWN_STDIN;

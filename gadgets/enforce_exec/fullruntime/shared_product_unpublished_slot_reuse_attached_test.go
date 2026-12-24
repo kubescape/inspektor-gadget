@@ -23,7 +23,7 @@ import (
 
 // TestSharedProductUnpublishedSlotReuseAttached (IG #54): bindings removed
 // before publishing (both pure Bind -> Remove and Bind -> refused Compile ->
-// Remove, e.g. D1 argv) must free their route slots and scopes immediately on
+// Remove, e.g. an invalid argv string) must free their route slots and scopes immediately on
 // Remove across both route slots (0 and 1). Running more than
 // profile.Bindings (2) such rounds on the same product node must leave both
 // slots available, keep the node Ready and non-Degraded with no stale
@@ -150,7 +150,7 @@ func TestSharedProductUnpublishedSlotReuseAttached(t *testing.T) {
 	}
 
 	// Bind two unpublished containers at once across slots 0 and 1, refusing odd
-	// rounds at Compile via D1 argv admission, then Remove both and verify both
+	// rounds at Compile with an invalid (empty) argv string, then Remove both and verify both
 	// slots and scopes are freed immediately.
 	for r := 1; r <= rounds; r++ {
 		px, py := cgroup("x"), cgroup("y")
@@ -161,9 +161,9 @@ func TestSharedProductUnpublishedSlotReuseAttached(t *testing.T) {
 		}
 		if r%2 == 1 {
 			argvPolicy := sharedM4Policy(fmt.Sprintf("ig54-argv-%d", r), "1", fullpolicy.Enforce, fullpolicy.Allow)
-			argvPolicy.Rules[0].Target.Argv = &fullpolicy.Argv{Contains: []string{"needle"}}
-			if _, err := sx.Compile(SharedBindingPolicy{Source: argvPolicy, Container: "x"}); !errors.Is(err, ErrSharedPredicateUnsupported) {
-				t.Fatalf("round %d: Compile argv = %v, want ErrSharedPredicateUnsupported", r, err)
+			argvPolicy.Rules[0].Target.Argv = &fullpolicy.Argv{Contains: []string{""}}
+			if _, err := sx.Compile(SharedBindingPolicy{Source: argvPolicy, Container: "x"}); err == nil {
+				t.Fatalf("round %d: Compile with an empty argv string succeeded, want a refusal", r)
 			}
 		}
 		if err := errors.Join(sx.Remove(ctx, 0), sy.Remove(ctx, 0)); err != nil {

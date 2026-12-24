@@ -113,6 +113,14 @@ FE_INLINE int fe_stage_advance(void *blob_context, const struct fe_facts *f,
 		.uncertain_allow = cursor->uncertain_allow,
 #endif
 	};
+#ifdef FE_STAGED_OLD_KERNEL_RULE_WINDOW_DIAGNOSTIC
+	/* argv_used collects over this window's rules (fe_rule_match_global
+	 * keeps it) and joins the cursor once after the loop: a per-rule
+	 * update in the unrolled loop more than doubled the rule programs' verifier
+	 * cost on 6.18. */
+	if (alt_request)
+		alt_request->argv_used = 0;
+#endif
 #if defined(__bpf__) && defined(FE_BOUNDED_LOOP_CANDIDATE)
 #pragma unroll
 #endif
@@ -120,16 +128,16 @@ FE_INLINE int fe_stage_advance(void *blob_context, const struct fe_facts *f,
 		if (cursor->next_rule >= cursor->rules)
 			break;
 		int stop = fe_rule_step(cursor->next_rule, &e);
-#ifdef FE_STAGED_OLD_KERNEL_RULE_WINDOW_DIAGNOSTIC
-		if (alt_request && alt_request->argv_used)
-			cursor->argv_used = 1;
-#endif
 		cursor->next_rule++;
 		if (stop) {
 			cursor->state = FE_STAGE_READY;
 			break;
 		}
 	}
+#ifdef FE_STAGED_OLD_KERNEL_RULE_WINDOW_DIAGNOSTIC
+	if (alt_request && alt_request->argv_used)
+		cursor->argv_used = 1;
+#endif
 	cursor->matched = e.matched;
 	cursor->allow_mode = e.allow_mode;
 	cursor->deny_mode = e.deny_mode;

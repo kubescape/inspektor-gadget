@@ -86,7 +86,7 @@ func TestSharedRemoveUnpublishedFreesSlot(t *testing.T) {
 		case 0:
 			// Plain Bind -> Remove without Compile or Publish.
 		case 1:
-			// Compile refused by D1 argv admission.
+			// Compile refused: the fake image does not advertise argv facts.
 			if _, err := s.Compile(SharedBindingPolicy{Source: argvPolicy, Container: "app"}); !errors.Is(err, ErrSharedPredicateUnsupported) {
 				t.Fatalf("round %d compile argv: %v, want ErrSharedPredicateUnsupported", i, err)
 			}
