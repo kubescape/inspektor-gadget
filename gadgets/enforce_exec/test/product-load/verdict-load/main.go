@@ -8,9 +8,16 @@
 //
 // Exit status: 0 when every program loaded, exitVerifierReject (3, with a
 // VERIFIER-REJECT line on stdout) when the kernel verifier rejected the
-// object (*ebpf.VerifierError: a program, or the object's BTF), and 1 for
-// any other failure, such as an unreadable object or a failed memlock or
-// map setup, where the kernel judged nothing.
+// object (*ebpf.VerifierError: a program, or the object's BTF),
+// exitTargetMissing (4, with a TARGET-MISSING line per program) when the
+// kernel's BTF has no attach target of a program, and 1 for any other
+// failure, such as an unreadable object or a failed memlock or map setup,
+// where the kernel judged nothing.
+//
+// The attach targets are checked before the load, in program name order:
+// the loader loads the programs in map order, so on a kernel that both lacks
+// a target and rejects another program, the first error of the load would
+// change from run to run.
 package main
 
 import (
@@ -25,6 +32,7 @@ import (
 	"strings"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/rlimit"
 	"golang.org/x/sys/unix"
 )
@@ -109,6 +117,39 @@ func run() error {
 	if err = rlimit.RemoveMemlock(); err != nil {
 		return err
 	}
+	if !*each {
+		cache := btf.NewCache()
+		kernel, err := cache.Kernel()
+		if err != nil {
+			return err
+		}
+		modules := func() ([]*btf.Spec, error) {
+			list, err := cache.Modules()
+			if err != nil {
+				return nil, err
+			}
+			var out []*btf.Spec
+			for _, m := range list {
+				s, err := cache.Module(m)
+				if err != nil {
+					return nil, fmt.Errorf("module %s: %w", m, err)
+				}
+				out = append(out, s)
+			}
+			return out, nil
+		}
+		missing, err := missingTargets(spec, names, kernel, modules)
+		if err != nil {
+			// Not decided here: the loader reports what it finds.
+			fmt.Fprintf(os.Stderr, "attach target preflight skipped: %v\n", err)
+		}
+		if len(missing) > 0 {
+			for _, m := range missing {
+				fmt.Println("TARGET-MISSING " + m)
+			}
+			return errTargetMissing
+		}
+	}
 	if *each {
 		failed := 0
 		for _, name := range names {
@@ -181,9 +222,69 @@ func run() error {
 // exitVerifierReject is the exit status of a load the kernel rejected.
 const exitVerifierReject = 3
 
+// exitTargetMissing is the exit status of an object with an attach target
+// the kernel's BTF does not have: the kernel cannot run it.
+const exitTargetMissing = 4
+
+var errTargetMissing = errors.New("the kernel BTF has no attach target of a program")
+
+// missingTargets returns "<program> <target kind> <name>" for each program,
+// in names order, whose attach target is not in the kernel BTF: the same
+// lookup as the loader's (bpf_lsm_<hook>, the fentry/fexit/fmod_ret
+// function, btf_trace_<tracepoint>), in vmlinux and then in the BTF of the
+// loaded modules. A name with several matches is left to the loader. When the
+// module BTF cannot be read, nothing is reported missing and the error is
+// returned: a read error is not a missing target.
+func missingTargets(spec *ebpf.CollectionSpec, names []string, kernel *btf.Spec, modules func() ([]*btf.Spec, error)) ([]string, error) {
+	var out []string
+	var mods []*btf.Spec
+	loaded := false
+	for _, name := range names {
+		p := spec.Programs[name]
+		var kind, typeName string
+		var fn *btf.Func
+		var td *btf.Typedef
+		var target any = &fn
+		switch {
+		case p.Type == ebpf.LSM:
+			kind, typeName = "lsm", "bpf_lsm_"+p.AttachTo
+		case p.Type == ebpf.Tracing && (p.AttachType == ebpf.AttachTraceFEntry || p.AttachType == ebpf.AttachTraceFExit || p.AttachType == ebpf.AttachModifyReturn):
+			kind, typeName = "function", p.AttachTo
+		case p.Type == ebpf.Tracing && p.AttachType == ebpf.AttachTraceRawTp:
+			kind, typeName, target = "raw_tp", "btf_trace_"+p.AttachTo, &td
+		default:
+			continue
+		}
+		if err := kernel.TypeByName(typeName, target); !errors.Is(err, btf.ErrNotFound) {
+			continue
+		}
+		if !loaded {
+			var err error
+			if mods, err = modules(); err != nil {
+				return nil, err
+			}
+			loaded = true
+		}
+		found := false
+		for _, m := range mods {
+			if err := m.TypeByName(typeName, target); !errors.Is(err, btf.ErrNotFound) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, fmt.Sprintf("%s %s %s", name, kind, p.AttachTo))
+		}
+	}
+	return out, nil
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, errTargetMissing) {
+			os.Exit(exitTargetMissing)
+		}
 		if verifierRejected(err) {
 			fmt.Println("VERIFIER-REJECT the kernel verifier rejected the object")
 			os.Exit(exitVerifierReject)
