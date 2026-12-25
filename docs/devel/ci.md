@@ -385,7 +385,9 @@ unless the gate admits the kernel exactly when every program loads. 6.1 and
 where the kernel must reject the object and the gate must refuse it (check
 `trace-target`). Two results count as not loaded. Before the load,
 `verdict-load` looks up the attach target of every program in the kernel
-BTF, in program name order. When one is missing (6.11 has no `path_chroot`
+BTF (vmlinux, then the BTF of the loaded modules, as the loader does), in
+program name order. When the module BTF cannot be read, the check reports
+nothing and the load decides. When one is missing (6.11 has no `path_chroot`
 LSM hook), it exits 4 with a `TARGET-MISSING` line per program, and
 `kernel-load.sh` prints `FAIL <object>: rejected by the kernel BTF`. When the
 verifier rejects a program, `verdict-load` exits 3 with a `VERIFIER-REJECT`

@@ -118,11 +118,32 @@ func run() error {
 		return err
 	}
 	if !*each {
-		kernel, err := btf.LoadKernelSpec()
+		cache := btf.NewCache()
+		kernel, err := cache.Kernel()
 		if err != nil {
 			return err
 		}
-		if missing := missingTargets(spec, names, kernel); len(missing) > 0 {
+		modules := func() ([]*btf.Spec, error) {
+			list, err := cache.Modules()
+			if err != nil {
+				return nil, err
+			}
+			var out []*btf.Spec
+			for _, m := range list {
+				s, err := cache.Module(m)
+				if err != nil {
+					return nil, fmt.Errorf("module %s: %w", m, err)
+				}
+				out = append(out, s)
+			}
+			return out, nil
+		}
+		missing, err := missingTargets(spec, names, kernel, modules)
+		if err != nil {
+			// Not decided here: the loader reports what it finds.
+			fmt.Fprintf(os.Stderr, "attach target preflight skipped: %v\n", err)
+		}
+		if len(missing) > 0 {
 			for _, m := range missing {
 				fmt.Println("TARGET-MISSING " + m)
 			}
@@ -210,10 +231,14 @@ var errTargetMissing = errors.New("the kernel BTF has no attach target of a prog
 // missingTargets returns "<program> <target kind> <name>" for each program,
 // in names order, whose attach target is not in the kernel BTF: the same
 // lookup as the loader's (bpf_lsm_<hook>, the fentry/fexit/fmod_ret
-// function, btf_trace_<tracepoint>), on vmlinux only. A name with several
-// matches is left to the loader.
-func missingTargets(spec *ebpf.CollectionSpec, names []string, kernel *btf.Spec) []string {
+// function, btf_trace_<tracepoint>), in vmlinux and then in the BTF of the
+// loaded modules. A name with several matches is left to the loader. When the
+// module BTF cannot be read, nothing is reported missing and the error is
+// returned: a read error is not a missing target.
+func missingTargets(spec *ebpf.CollectionSpec, names []string, kernel *btf.Spec, modules func() ([]*btf.Spec, error)) ([]string, error) {
 	var out []string
+	var mods []*btf.Spec
+	loaded := false
 	for _, name := range names {
 		p := spec.Programs[name]
 		var kind, typeName string
@@ -230,11 +255,28 @@ func missingTargets(spec *ebpf.CollectionSpec, names []string, kernel *btf.Spec)
 		default:
 			continue
 		}
-		if err := kernel.TypeByName(typeName, target); errors.Is(err, btf.ErrNotFound) {
+		if err := kernel.TypeByName(typeName, target); !errors.Is(err, btf.ErrNotFound) {
+			continue
+		}
+		if !loaded {
+			var err error
+			if mods, err = modules(); err != nil {
+				return nil, err
+			}
+			loaded = true
+		}
+		found := false
+		for _, m := range mods {
+			if err := m.TypeByName(typeName, target); !errors.Is(err, btf.ErrNotFound) {
+				found = true
+				break
+			}
+		}
+		if !found {
 			out = append(out, fmt.Sprintf("%s %s %s", name, kind, p.AttachTo))
 		}
 	}
-	return out
+	return out, nil
 }
 
 func main() {

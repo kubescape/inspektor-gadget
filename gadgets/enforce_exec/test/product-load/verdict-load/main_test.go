@@ -48,12 +48,27 @@ func TestMissingTargets(t *testing.T) {
 		"g_sys":    {Type: ebpf.Syscall},
 	}}
 	names := []string{"a_open", "b_chroot", "c_ns", "d_mount", "e_exit", "f_fork", "g_sys"}
+	none := func() ([]*btf.Spec, error) { return nil, nil }
 	want := []string{"b_chroot lsm path_chroot", "d_mount function mount_too_revealing", "f_fork raw_tp sched_process_fork"}
-	if got := missingTargets(spec, names, kernel); !slices.Equal(got, want) {
-		t.Fatalf("missing %v, want %v", got, want)
+	if got, err := missingTargets(spec, names, kernel, none); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("missing %v %v, want %v", got, err, want)
 	}
-	if got := missingTargets(spec, []string{"a_open", "c_ns", "e_exit", "g_sys"}, kernel); len(got) != 0 {
-		t.Fatalf("present targets reported missing: %v", got)
+	if got, err := missingTargets(spec, []string{"a_open", "c_ns", "e_exit", "g_sys"}, kernel, func() ([]*btf.Spec, error) {
+		t.Fatal("module BTF read with every target in vmlinux")
+		return nil, nil
+	}); err != nil || len(got) != 0 {
+		t.Fatalf("present targets reported missing: %v %v", got, err)
+	}
+	// A target in a loaded module's BTF is not missing.
+	module := kernelBTF(t, &btf.Func{Name: "mount_too_revealing", Type: proto, Linkage: btf.GlobalFunc})
+	withModule := func() ([]*btf.Spec, error) { return []*btf.Spec{module}, nil }
+	if got, err := missingTargets(spec, names, kernel, withModule); err != nil || !slices.Equal(got, []string{"b_chroot lsm path_chroot", "f_fork raw_tp sched_process_fork"}) {
+		t.Fatalf("with module BTF: missing %v %v", got, err)
+	}
+	// A module BTF read error is not a missing target.
+	readErr := errors.New("permission denied")
+	if got, err := missingTargets(spec, names, kernel, func() ([]*btf.Spec, error) { return nil, readErr }); !errors.Is(err, readErr) || len(got) != 0 {
+		t.Fatalf("module read error: missing %v, err %v", got, err)
 	}
 	if !errors.Is(errTargetMissing, errTargetMissing) || verifierRejected(errTargetMissing) {
 		t.Fatal("a missing target is its own result, not a verifier rejection")
