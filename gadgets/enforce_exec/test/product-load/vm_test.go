@@ -16,8 +16,8 @@
 // this directory: in the VM, the host root is read-only and this directory
 // (the test's working directory) is shared writable. It also runs the
 // product kernel gate (fullruntime.SharedProductKernel) on the same kernel
-// and fails unless the gate admits the kernel exactly when its verifier
-// accepts every program. With KERNEL_LOAD_EXPECT=refuse the kernel must
+// and fails unless the gate admits the kernel exactly when it accepts every
+// program (its BTF has every attach target and its verifier accepts each). With KERNEL_LOAD_EXPECT=refuse the kernel must
 // reject a program and the gate must refuse with its trace-target check.
 package productload
 
@@ -37,10 +37,11 @@ import (
 	"github.com/inspektor-gadget/inspektor-gadget/gadgets/enforce_exec/fullruntime"
 )
 
-// rejected is kernel-load.sh's line for an object whose program the
-// kernel's verifier rejected (verdict-load exit 3). A missing object, a
-// timeout, the headroom check or a load error is not.
-var rejected = regexp.MustCompile(`(?m)^FAIL g19pkg[0-9]+\.bpf\.o: rejected by the kernel verifier `)
+// rejected is kernel-load.sh's line for an object the kernel rejected: its
+// BTF has no attach target of a program (verdict-load exit 4) or its
+// verifier rejected a program (exit 3). A missing object, a timeout, the
+// headroom check or a load error is not.
+var rejected = regexp.MustCompile(`(?m)^FAIL g19pkg[0-9]+\.bpf\.o: rejected by the kernel (verifier|BTF: no attach target for) `)
 
 func TestBoot(t *testing.T) {
 	release, err := os.ReadFile("/proc/sys/kernel/osrelease")

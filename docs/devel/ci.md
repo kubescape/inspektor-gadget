@@ -382,12 +382,20 @@ only guests of the host architecture). On every kernel `TestKernelLoad` also
 runs the product kernel gate (`fullruntime.SharedProductKernel`) and fails
 unless the gate admits the kernel exactly when every program loads. 6.1 and
 6.11 are rows with `expect: refuse`: kernels the product does not support,
-where the kernel's verifier must reject the object and the gate must refuse
-it (check `trace-target`). Only a verifier rejection counts as not loaded:
-`verdict-load` exits 3 with a `VERIFIER-REJECT` line when the kernel refused
-a program it was given, and `kernel-load.sh` then prints `FAIL <object>:
-rejected by the kernel verifier`; any other loader failure is a `load error`,
-which fails every row. `TestKernelLoadLoaderError` runs `kernel-load.sh` with
+where the kernel must reject the object and the gate must refuse it (check
+`trace-target`). Two results count as not loaded. Before the load,
+`verdict-load` looks up the attach target of every program in the kernel
+BTF (vmlinux, then the BTF of the loaded modules, as the loader does), in
+program name order. When the module BTF cannot be read, the check reports
+nothing and the load decides. When one is missing (6.11 has no `path_chroot`
+LSM hook), it exits 4 with a `TARGET-MISSING` line per program, and
+`kernel-load.sh` prints `FAIL <object>: rejected by the kernel BTF`. When the
+verifier rejects a program, `verdict-load` exits 3 with a `VERIFIER-REJECT`
+line and `kernel-load.sh` prints `FAIL <object>: rejected by the kernel
+verifier`. The check runs before the load because the loader loads programs
+in map order: on a kernel that has both faults, the first error of the load
+changed from run to run. Any other loader failure is a `load error`, which
+fails every row. `TestKernelLoadLoaderError` runs `kernel-load.sh` with
 `/bin/false` as the loader and fails unless that counts as a load error. The
 overlay step runs only on the `expect: load` rows. Each kernel is a
 `ghcr.io/inspektor-gadget/ci-kernels` image pinned by digest, booted with
