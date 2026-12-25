@@ -224,15 +224,19 @@ func TestSharedProductArgvAttached(t *testing.T) {
 		if err := os.WriteFile(compat, sharedArgvIA32ELF(), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		oa, ob := exec1(ia, compat), exec1(ib, compat)
-		switch {
-		case ob.code != 0 && ob.code != 77:
-			// The 32-bit binary did not run (no ia32 emulation).
-			t.Logf("argv-case ia32: not run on this kernel (B code %d)", ob.code)
-		case oa.code != 77 || ob.code != 0 || !reason(oa, SharedVerdictArgvABI) || !reason(ob, SharedVerdictArgvABI):
-			t.Errorf("ia32: A code %d (want 77, its execve refused), B code %d (want 0), events A %+v B %+v", oa.code, ob.code, oa.events, ob.events)
-		default:
-			t.Log("argv-case ia32: Strict refused, Audit ran, both ABI")
+		// Probe ia32 support from this process, outside both bound
+		// cgroups (no policy): only a binary the kernel cannot run is a
+		// skip, so an Audit refusal or kill below still fails.
+		var exit *exec.ExitError
+		if err := exec.Command(compat).Run(); err != nil && !errors.As(err, &exit) {
+			t.Logf("argv-case ia32: not run, the kernel does not run ia32 binaries: %v", err)
+		} else {
+			oa, ob := exec1(ia, compat), exec1(ib, compat)
+			if oa.code != 77 || ob.code != 0 || !reason(oa, SharedVerdictArgvABI) || !reason(ob, SharedVerdictArgvABI) {
+				t.Errorf("ia32: A code %d (want 77, its execve refused), B code %d (want 0), events A %+v B %+v", oa.code, ob.code, oa.events, ob.events)
+			} else {
+				t.Log("argv-case ia32: Strict refused, Audit ran, both ABI")
+			}
 		}
 	}
 

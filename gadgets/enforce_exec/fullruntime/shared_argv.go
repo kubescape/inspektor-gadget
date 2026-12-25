@@ -209,10 +209,12 @@ func (f *sharedLiveArgvStats) check() error {
 }
 
 func (f *sharedLiveArgvStats) report() (SharedArgvHealth, error) {
-	err := f.check()
+	_ = f.check()
+	// The counts and the fault are read under one lock: a check between
+	// the two would pair new counts with an older error.
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.last, err
+	return f.last, f.fault
 }
 
 func (f *sharedLiveArgvStats) close() {
