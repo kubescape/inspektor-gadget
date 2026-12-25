@@ -48,6 +48,16 @@ func sharedProductExactManifest() *operators.NativeResources {
 	return r
 }
 
+// sharedProductPreArgvManifest is the exact manifest of an image built
+// before argv facts: neither argv map (and no argv annotation).
+func sharedProductPreArgvManifest() *operators.NativeResources {
+	r := sharedProductExactManifest()
+	for _, name := range sharedArgvMaps {
+		delete(r.Maps, name)
+	}
+	return r
+}
+
 // newSharedProductNode is an unstarted product node (as startProductSharedNode
 // sets it up) in a product build.
 func newSharedProductNode(t *testing.T) *NodeEnforcer {

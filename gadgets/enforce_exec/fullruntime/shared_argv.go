@@ -46,6 +46,19 @@ const (
 
 var sharedArgvMaps = []string{ArgvStatsMap, sharedArgvJudgedMap}
 
+// sharedHasArgvMaps reports whether resources carry either argv map. An image
+// without both is one built before argv facts: admission checks it without
+// the pair (validateSharedProductManifest, validateSharedProductControl).
+// A partial pair counts as present, so the missing map is refused.
+func sharedHasArgvMaps(resources *operators.NativeResources) bool {
+	for _, name := range sharedArgvMaps {
+		if _, ok := resources.Maps[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // Cells of ArgvStatsMap (SE_AV_STAT_* in full/shared_pass_argv.h).
 const (
 	ArgvRead        = iota // first passes of an argv binding whose argv was read

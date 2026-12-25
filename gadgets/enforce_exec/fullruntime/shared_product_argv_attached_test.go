@@ -40,9 +40,9 @@ import (
 //   - a script started by path: its interpreter pass is UNKNOWN;
 //   - an ia32 compat exec (amd64, when the kernel runs ia32 binaries): UNKNOWN;
 //   - a thread that rewrites the argument during the exec: Strict never runs
-//     the target with "argv-deny"; a task the commit check kills never runs
-//     its first instruction (the target is a static binary whose first
-//     instruction writes argv[1]); Audit records the changed argv;
+//     the target with "argv-deny"; no task the commit check kills produces
+//     marker output (the target is a static binary that writes argv[1] to
+//     stdout in its first few instructions); Audit records the changed argv;
 //   - an allow-list revision of A: an argument the policy allows runs, any
 //     other is denied;
 //   - exec latency (median, p99) with and without an argv rule.
@@ -441,9 +441,9 @@ func sharedArgvBench() {
 	fmt.Printf("execs=%d median=%dus p99=%dus\n", n, samples[n/2].Microseconds(), samples[n*99/100].Microseconds())
 }
 
-// sharedArgvMarkerELF is a static ELF whose first instruction starts
-// write(1, argv[1], 9), then exit(0): a task that runs any of its
-// instructions writes the marker.
+// sharedArgvMarkerELF is a static ELF whose first few instructions set up
+// and issue write(1, argv[1], 9), then exit(0): a task that reaches the
+// write syscall produces the marker output.
 func sharedArgvMarkerELF(t *testing.T, arch string) []byte {
 	t.Helper()
 	var machine uint16

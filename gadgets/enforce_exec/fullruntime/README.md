@@ -126,11 +126,11 @@ So the product judges in two steps (`full/shared_pass_argv.h`):
    for byte with the final strings the program receives. A difference or
    a failed read is a fault event (`SharedVerdictArgvChanged` or
    `SharedVerdictArgvVerifyFault`, path = the exec file). Strict then sends
-   SIGKILL to the task, which dies before it returns to user mode, so no
-   instruction of the new program runs. Tested on amd64 Linux 6.12.113 and
-   6.18.56: `TestSharedProductArgvAttached` races 2000 execs of a static
-   binary whose first instruction writes a marker, and no killed exec
-   wrote it. arm64 is load-tested only (6.18.54). Audit only records. A pass that cannot arm the check fails closed by its
+   SIGKILL to the task, which dies before it returns to user mode. Tested
+   on amd64 Linux 6.12.113 and 6.18.56: `TestSharedProductArgvAttached`
+   races 2000 execs of a static binary that writes a marker to stdout in
+   its first few instructions, and no killed task produced marker output.
+   arm64 is load-tested only (6.18.54). Audit only records. A pass that cannot arm the check fails closed by its
    class (Strict EPERM, Audit allow with a fault event). An exec whose
    decision did not use argv is never checked and never killed.
 
@@ -152,8 +152,11 @@ NotReady, and this stays.
 Capability: the image annotation `enforce-exec-shared-argv: "1"` is set
 exactly when the object carries `opaque_real_argv_stats` and the per-task
 `se_argv_judged`, and admission requires both (`sharedArgvOf`).
-`BindingSession.Publish` refuses an argv policy on a node whose image does
-not advertise it (`ErrSharedPredicateUnsupported`). An older image refuses
+An image built before argv facts has neither map and no annotation: it is
+admitted (the manifest and map geometry checks leave the pair out), and
+`BindingSession.Publish` refuses an argv policy on it
+(`ErrSharedPredicateUnsupported`) while other policies publish. One of the
+two maps without the other is refused at admission. An older image refuses
 a nonzero `fact_flags` at publish.
 
 Limits: under Strict the kill happens after the point of no return, so the

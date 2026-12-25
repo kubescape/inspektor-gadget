@@ -303,6 +303,12 @@ func validateSharedProductControl(p SharedProfile, r *operators.NativeResources)
 	if err != nil {
 		return err
 	}
+	if !sharedHasArgvMaps(r) {
+		// An image built before argv facts (sharedHasArgvMaps).
+		for _, name := range sharedArgvMaps {
+			delete(product, name)
+		}
+	}
 	for name, want := range product {
 		if got, ok := r.Maps[name]; !ok || got != want {
 			return fmt.Errorf("shared product map %s is %+v, requires %+v", name, got, want)

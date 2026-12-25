@@ -141,33 +141,113 @@ func TestSharedPolicyUsesArgv(t *testing.T) {
 	}
 }
 
-// TestSharedPublishArgvNeedsCapability: an argv policy is refused before any
-// publisher command on a node whose image does not advertise argv facts,
-// and published on one that does.
+// TestSharedPublishArgvNeedsCapability: on a node started from an image built
+// before argv facts (neither argv map, no annotation; the fake start reads
+// the capability with sharedArgvOf and runs the product resource validator)
+// a plain policy publishes and an argv policy is refused before any
+// publisher command. A node started from the argv image publishes it.
 func TestSharedPublishArgvNeedsCapability(t *testing.T) {
+	plain := sharedPredicatePolicy(sharedPredicateRule(SharedPredicateActorUID))
+	argv := sharedPredicatePolicy(sharedPredicateRule(SharedPredicateActorUID), sharedPredicateRule(SharedPredicateTargetArgv))
+
 	pub := newSharedFakePublisher()
-	n, _, a, _ := sharedStartPublishingNode(t, pub)
+	n, _, a, _ := sharedStartPublishingNodeWith(t, pub, sharedProductPreArgvManifest())
+	if n.SupportsArgv() {
+		t.Fatal("SupportsArgv on an image without argv facts")
+	}
 	slot := a.Inspect().RouteSlot
 	before := pub.publishes[slot]
-	source := sharedPredicatePolicy(sharedPredicateRule(SharedPredicateActorUID), sharedPredicateRule(SharedPredicateTargetArgv))
-	_, err := a.Publish(t.Context(), SharedBindingPolicy{Source: source, Container: "app"})
+	_, err := a.Publish(t.Context(), SharedBindingPolicy{Source: argv, Container: "app"})
 	if !errors.Is(err, ErrSharedPredicateUnsupported) || !strings.Contains(err.Error(), SharedArgvAnnotation) {
 		t.Fatalf("argv without the capability: %v", err)
 	}
 	if pub.publishes[slot] != before {
 		t.Fatal("refused argv policy reached the publisher")
 	}
-	n.mu.Lock()
-	n.host.argv = true
-	n.mu.Unlock()
-	if !n.SupportsArgv() {
-		t.Fatal("SupportsArgv false on an advertising image")
+	if _, err := a.Publish(t.Context(), SharedBindingPolicy{Source: plain, Container: "app"}); err != nil {
+		t.Fatalf("plain policy on an image without argv facts: %v", err)
 	}
-	if _, err := a.Publish(t.Context(), SharedBindingPolicy{Source: source, Container: "app"}); err != nil {
+	if pub.publishes[slot] == before {
+		t.Fatal("plain policy did not reach the publisher")
+	}
+
+	pub = newSharedFakePublisher()
+	n, _, a, _ = sharedStartPublishingNodeWith(t, pub, sharedProductExactManifest())
+	if !n.SupportsArgv() {
+		t.Fatal("SupportsArgv false on the argv image")
+	}
+	slot = a.Inspect().RouteSlot
+	before = pub.publishes[slot]
+	if _, err := a.Publish(t.Context(), SharedBindingPolicy{Source: argv, Container: "app"}); err != nil {
 		t.Fatalf("argv with the capability: %v", err)
 	}
 	if pub.publishes[slot] == before {
 		t.Fatal("argv policy did not reach the publisher")
+	}
+}
+
+// TestSharedArgvPartialPairRefused: an object with one argv map and not the
+// other is refused by the capability, the product manifest and the product
+// map geometry, and a node does not start from it; an image with neither
+// map passes the manifest and the geometry.
+func TestSharedArgvPartialPairRefused(t *testing.T) {
+	p := sharedProductTestProfile()
+	control := sharedProductManifest(p)
+	if err := validateSharedProductControl(p, control); err != nil {
+		t.Fatalf("argv control manifest: %v", err)
+	}
+	neither := sharedProductManifest(p)
+	for _, name := range sharedArgvMaps {
+		delete(neither.Maps, name)
+	}
+	if err := validateSharedProductControl(p, neither); err != nil {
+		t.Fatalf("control manifest without argv maps: %v", err)
+	}
+	if err := validateSharedProductManifest(sharedProductPreArgvManifest()); err != nil {
+		t.Fatalf("product manifest without argv maps: %v", err)
+	}
+	for _, keep := range sharedArgvMaps {
+		t.Run(keep, func(t *testing.T) {
+			drop := func(r *operators.NativeResources) {
+				for _, name := range sharedArgvMaps {
+					if name != keep {
+						delete(r.Maps, name)
+					}
+				}
+			}
+			c := sharedProductManifest(p)
+			drop(c)
+			if err := validateSharedProductControl(p, c); err == nil {
+				t.Fatal("control geometry admitted a partial argv pair")
+			}
+			m := sharedProductExactManifest()
+			drop(m)
+			if err := validateSharedProductManifest(m); err == nil {
+				t.Fatal("product manifest admitted a partial argv pair")
+			}
+			for _, value := range []string{"", "1"} {
+				metadata := viper.New()
+				if value != "" {
+					metadata.Set("annotations."+SharedArgvAnnotation, value)
+				}
+				if ok, err := sharedArgvOf(metadata, m); err == nil || ok {
+					t.Fatalf("sharedArgvOf annotation %q admitted a partial pair: %v %v", value, ok, err)
+				}
+			}
+			sharedEnableTestStart(t)
+			host := &sharedFakeNativeHost{manifest: m}
+			if _, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(nil)), sharedTestConfig()); err == nil {
+				t.Fatal("node started from a partial argv pair")
+			}
+		})
+	}
+	// A wrong geometry of a present pair stays refused.
+	bad := sharedProductManifest(p)
+	m := bad.Maps[sharedArgvJudgedMap]
+	m.ValueSize++
+	bad.Maps[sharedArgvJudgedMap] = m
+	if err := validateSharedProductControl(p, bad); err == nil {
+		t.Fatal("control geometry admitted a wrong se_argv_judged")
 	}
 }
 

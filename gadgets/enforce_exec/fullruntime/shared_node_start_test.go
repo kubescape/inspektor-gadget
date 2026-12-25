@@ -724,6 +724,18 @@ func (h *sharedFakeNativeHost) run(ctx context.Context, opt gadgetcontext.Option
 		clear(h.attached) // manager detach closes every link
 		return err
 	}
+	// The argv capability as instantiateSharedNode reads it, with the
+	// annotation the OCI packaging sets exactly when the object has the
+	// argv stats map (sharedAnnotatedShape).
+	metadata := viper.New()
+	if _, ok := h.manifest.Maps[ArgvStatsMap]; ok {
+		metadata.Set("annotations."+SharedArgvAnnotation, "1")
+	}
+	argv, err := sharedArgvOf(metadata, h.manifest)
+	if err != nil {
+		done <- err
+		return stop, done, nil
+	}
 	validate, _ := gc.GetVar(operators.NativeResourceValidatorKey)
 	if err := validate.(func(*operators.NativeResources) error)(h.manifest); err != nil {
 		done <- err
@@ -755,7 +767,7 @@ func (h *sharedFakeNativeHost) run(ctx context.Context, opt gadgetcontext.Option
 		})
 	}
 	node.mu.Lock()
-	node.host.claimed, node.host.context = true, gc
+	node.host.claimed, node.host.context, node.host.argv = true, gc, argv
 	node.mu.Unlock()
 	go func() {
 		if err := node.Start(gc); err != nil {

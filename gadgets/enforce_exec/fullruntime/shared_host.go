@@ -664,10 +664,11 @@ func validateSharedProductManifest(resources *operators.NativeResources) error {
 		wantMaps = sharedSortedUnion(wantMaps, sharedClassChangeMaps)
 		wantPrograms = sharedSortedUnion(wantPrograms, sharedClassChangePrograms)
 	}
-	// An argv object (sharedArgvOf) adds its two maps (a no-op for the
-	// product manifest, which lists them).
-	if _, ok := resources.Maps[ArgvStatsMap]; ok {
-		wantMaps = sharedSortedUnion(wantMaps, sharedArgvMaps)
+	// The argv pair (sharedArgvOf) is optional: an image built before argv
+	// facts has neither map and is checked without them. One map without
+	// the other stays a missing name.
+	if !sharedHasArgvMaps(resources) {
+		wantMaps = slices.DeleteFunc(slices.Clone(wantMaps), func(name string) bool { return slices.Contains(sharedArgvMaps, name) })
 	}
 	if got := slices.Sorted(maps.Keys(resources.Maps)); !slices.Equal(got, wantMaps) {
 		return fmt.Errorf("map set differs from the product manifest: extra %v, missing %v", sharedSetDiff(got, wantMaps), sharedSetDiff(wantMaps, got))
