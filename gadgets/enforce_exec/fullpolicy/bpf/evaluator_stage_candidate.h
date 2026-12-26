@@ -20,6 +20,9 @@ struct fe_stage_cursor {
 #ifdef FE_AUDIT_ISOLATION
 	fm_u32 uncertain_allow;
 #endif
+	/* 1: some rule's result in this pass depended on argv
+	 * (fe_alt_request argv_used; staged rule windows only). */
+	fm_u32 argv_used;
 };
 
 FE_INLINE int fe_stage_begin(void *blob_context, const struct fe_facts *f,
@@ -110,6 +113,14 @@ FE_INLINE int fe_stage_advance(void *blob_context, const struct fe_facts *f,
 		.uncertain_allow = cursor->uncertain_allow,
 #endif
 	};
+#ifdef FE_STAGED_OLD_KERNEL_RULE_WINDOW_DIAGNOSTIC
+	/* argv_used collects over this window's rules (fe_rule_match_global
+	 * keeps it) and joins the cursor once after the loop: a per-rule
+	 * update in the unrolled loop more than doubled the rule programs' verifier
+	 * cost on 6.18. */
+	if (alt_request)
+		alt_request->argv_used = 0;
+#endif
 #if defined(__bpf__) && defined(FE_BOUNDED_LOOP_CANDIDATE)
 #pragma unroll
 #endif
@@ -123,6 +134,10 @@ FE_INLINE int fe_stage_advance(void *blob_context, const struct fe_facts *f,
 			break;
 		}
 	}
+#ifdef FE_STAGED_OLD_KERNEL_RULE_WINDOW_DIAGNOSTIC
+	if (alt_request && alt_request->argv_used)
+		cursor->argv_used = 1;
+#endif
 	cursor->matched = e.matched;
 	cursor->allow_mode = e.allow_mode;
 	cursor->deny_mode = e.deny_mode;

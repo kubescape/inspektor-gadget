@@ -81,7 +81,19 @@ func TestSharedProductPublishBodyExecMap(t *testing.T) {
 		t.Fatalf("exec_map_flags %#x, want %#x", got, f.execMap)
 	}
 	if got := binary.LittleEndian.Uint32(m[sharedExecMapMetadataOffset+4:]); got != 0 {
-		t.Fatalf("exec_map_reserved %#x", got)
+		t.Fatalf("fact_flags %#x", got)
+	}
+	// SUB-10871: fact_flags carries SE_FACT_ARGV, and only it.
+	f.facts = sharedFactFlagArgv
+	if b, err = sharedProductPublishBody(f); err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.LittleEndian.Uint32(b[80+sharedExecMapMetadataOffset+4:]); got != sharedFactFlagArgv {
+		t.Fatalf("fact_flags %#x, want SE_FACT_ARGV", got)
+	}
+	f.facts = 2
+	if _, err := sharedProductPublishBody(f); err == nil {
+		t.Fatal("publish body accepted an unknown fact flag")
 	}
 	for _, bad := range []sharedPublishFields{
 		{container: "c", execMap: sharedExecMapFlagJudge},                                     // no image

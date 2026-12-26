@@ -197,6 +197,11 @@ func (s *BindingSession) compileLocked(policy SharedBindingPolicy) (SharedCompil
 			return SharedCompiled{}, err
 		}
 	}
+	if policy.Source != nil && sharedPolicyUsesArgv(policy.Source) && !s.node.SupportsArgv() {
+		// SUB-10871: argv facts need an image that advertises them.
+		return SharedCompiled{}, fmt.Errorf("%w: policy %s: %s: the shared image does not advertise argv facts (%s)",
+			ErrSharedPredicateUnsupported, policy.Source.ID, SharedPredicateTargetArgv, SharedArgvAnnotation)
+	}
 	if last.published && last.policy.Class != policy.Class && (!policy.AllowClassChange || !s.node.SupportsClassChange()) {
 		// Checked first: the most specific terminal refusal (G019 gap 6),
 		// unless the caller asked for a live class change on a node that

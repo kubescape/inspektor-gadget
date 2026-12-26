@@ -66,6 +66,27 @@ func TestSharedProductManifestClassChange(t *testing.T) {
 	}
 }
 
+// TestSharedProductManifestArgv: the pinned product objects carry argv
+// facts (SUB-10871: both argv maps), so their images advertise them
+// (SharedArgvAnnotation "1") and the argv union of
+// validateSharedProductManifest is a no-op for them.
+func TestSharedProductManifestArgv(t *testing.T) {
+	shape := sharedObjectShape{Maps: map[string]bool{}, Programs: map[string]bool{}}
+	for _, name := range sharedProductManifestMaps {
+		shape.Maps[name] = true
+	}
+	if got, err := sharedAnnotatedShape(shape, "argv", sharedArgvMaps, nil); err != nil || got != "1" {
+		t.Fatalf("product manifest argv %q %v, want \"1\"", got, err)
+	}
+	if got := sharedSortedUnion(sharedProductManifestMaps, sharedArgvMaps); !slices.Equal(got, sharedProductManifestMaps) {
+		t.Fatalf("argv maps not in the product manifest: %v", got)
+	}
+	delete(shape.Maps, sharedArgvJudgedMap)
+	if _, err := sharedAnnotatedShape(shape, "argv", sharedArgvMaps, nil); err == nil {
+		t.Fatal("an object with one of the two argv maps got an annotation")
+	}
+}
+
 // TestSharedProductManifestMatchesObjects (plan 3.8): with
 // IG_ENFORCE_EXEC_PRODUCT_OBJECTS (comma or white-space separated object
 // paths, of either architecture) every object carries exactly the generated

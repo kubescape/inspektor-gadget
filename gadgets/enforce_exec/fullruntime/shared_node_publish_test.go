@@ -85,8 +85,14 @@ func (p *sharedFakePublisher) Close() error { p.closes++; return nil }
 
 func sharedStartPublishingNode(t *testing.T, pub *sharedFakePublisher) (*NodeEnforcer, *sharedFakeNativeHost, *BindingSession, *BindingSession) {
 	t.Helper()
+	return sharedStartPublishingNodeWith(t, pub, sharedProductExactManifest())
+}
+
+// sharedStartPublishingNodeWith is sharedStartPublishingNode over manifest.
+func sharedStartPublishingNodeWith(t *testing.T, pub *sharedFakePublisher, manifest *operators.NativeResources) (*NodeEnforcer, *sharedFakeNativeHost, *BindingSession, *BindingSession) {
+	t.Helper()
 	sharedEnableTestStart(t)
-	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	host := &sharedFakeNativeHost{manifest: manifest}
 	ctx := withSharedTestStart(t.Context(), host.seams(
 		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil }))
 	n, err := startSharedTestNode(ctx, sharedTestConfig())

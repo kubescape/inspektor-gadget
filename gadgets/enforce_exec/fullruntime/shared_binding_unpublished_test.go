@@ -32,7 +32,8 @@ func (p *sharedRouteReadErrorPublisher) Route(slot uint32) (SharedRouteState, er
 func TestSharedRemoveUnpublishedFreesSlot(t *testing.T) {
 	sharedEnableTestStart(t)
 	pub := newSharedFakePublisher()
-	host := &sharedFakeNativeHost{manifest: sharedProductExactManifest()}
+	// An image built before argv facts, so an argv Compile is refused.
+	host := &sharedFakeNativeHost{manifest: sharedProductPreArgvManifest()}
 	n, err := startSharedTestNode(withSharedTestStart(t.Context(), host.seams(
 		func(operators.GadgetContext) (SharedRoutePublisher, error) { return pub, nil })), sharedTestConfig())
 	if err != nil {
@@ -86,7 +87,7 @@ func TestSharedRemoveUnpublishedFreesSlot(t *testing.T) {
 		case 0:
 			// Plain Bind -> Remove without Compile or Publish.
 		case 1:
-			// Compile refused by D1 argv admission.
+			// Compile refused: the image has no argv facts.
 			if _, err := s.Compile(SharedBindingPolicy{Source: argvPolicy, Container: "app"}); !errors.Is(err, ErrSharedPredicateUnsupported) {
 				t.Fatalf("round %d compile argv: %v, want ErrSharedPredicateUnsupported", i, err)
 			}

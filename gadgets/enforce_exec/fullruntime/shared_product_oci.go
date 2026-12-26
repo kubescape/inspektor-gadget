@@ -80,6 +80,14 @@ func sharedImageMetadata(elf []byte, profile SharedProfile, overlays ...[]byte) 
 	if classChange != "" {
 		merged.Set("annotations."+SharedClassChangeAnnotation, classChange)
 	}
+	// Argv facts: advertised exactly when the object carries both maps.
+	argv, err := sharedAnnotatedShape(shape, "argv", sharedArgvMaps, nil)
+	if err != nil {
+		return nil, err
+	}
+	if argv != "" {
+		merged.Set("annotations."+SharedArgvAnnotation, argv)
+	}
 	for key, value := range sharedGeometryAnnotations(profile) {
 		merged.Set(key, value)
 	}

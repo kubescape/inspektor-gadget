@@ -197,45 +197,58 @@ func decodeSharedProductCensus(raw []byte) (SharedClassChangeCensus, error) {
 // annotation is "1" exactly when the object carries the K3 map and the
 // census command, and absent exactly when it carries neither.
 func sharedClassChangeOf(metadata *viper.Viper, resources *operators.NativeResources) (bool, error) {
-	annotation := metadata.GetString("annotations." + SharedClassChangeAnnotation)
-	if annotation != "" && annotation != "1" {
-		return false, fmt.Errorf("shared image %s %q, want \"1\" or none", SharedClassChangeAnnotation, annotation)
-	}
-	present := 0
-	if resources != nil {
-		for _, name := range sharedClassChangeMaps {
-			if _, ok := resources.Maps[name]; ok {
-				present++
-			}
-		}
-		for _, name := range sharedClassChangePrograms {
-			if _, ok := resources.Programs[name]; ok {
-				present++
-			}
-		}
-	}
-	all := len(sharedClassChangeMaps) + len(sharedClassChangePrograms)
-	switch {
-	case annotation == "1" && present == all:
-		return true, nil
-	case annotation == "" && present == 0:
-		return false, nil
-	}
-	return false, fmt.Errorf("shared image %s %q with %d of the %d class-change resources %v %v",
-		SharedClassChangeAnnotation, annotation, present, all, sharedClassChangeMaps, sharedClassChangePrograms)
+	return sharedAnnotatedCapability(metadata, resources, SharedClassChangeAnnotation, sharedClassChangeMaps, sharedClassChangePrograms)
 }
 
 // sharedClassChangeShape is the annotation the image metadata carries for
 // an object (sharedImageMetadata): "1" when it has the K3 map and the
 // census command, "" when it has neither.
 func sharedClassChangeShape(object sharedObjectShape) (string, error) {
+	return sharedAnnotatedShape(object, "class-change", sharedClassChangeMaps, sharedClassChangePrograms)
+}
+
+// sharedAnnotatedCapability is an optional image capability: annotation is
+// "1" exactly when the object carries all of maps and programs, and absent
+// exactly when it carries none of them.
+func sharedAnnotatedCapability(metadata *viper.Viper, resources *operators.NativeResources, annotation string, maps, programs []string) (bool, error) {
+	value := metadata.GetString("annotations." + annotation)
+	if value != "" && value != "1" {
+		return false, fmt.Errorf("shared image %s %q, want \"1\" or none", annotation, value)
+	}
 	present := 0
-	for _, name := range sharedClassChangeMaps {
+	if resources != nil {
+		for _, name := range maps {
+			if _, ok := resources.Maps[name]; ok {
+				present++
+			}
+		}
+		for _, name := range programs {
+			if _, ok := resources.Programs[name]; ok {
+				present++
+			}
+		}
+	}
+	all := len(maps) + len(programs)
+	switch {
+	case value == "1" && present == all:
+		return true, nil
+	case value == "" && present == 0:
+		return false, nil
+	}
+	return false, fmt.Errorf("shared image %s %q with %d of the %d resources %v %v",
+		annotation, value, present, all, maps, programs)
+}
+
+// sharedAnnotatedShape is the annotation value of an optional capability
+// for an object: "1" when it has all of maps and programs, "" when none.
+func sharedAnnotatedShape(object sharedObjectShape, what string, maps, programs []string) (string, error) {
+	present := 0
+	for _, name := range maps {
 		if object.Maps[name] {
 			present++
 		}
 	}
-	for _, name := range sharedClassChangePrograms {
+	for _, name := range programs {
 		if object.Programs[name] {
 			present++
 		}
@@ -243,10 +256,10 @@ func sharedClassChangeShape(object sharedObjectShape) (string, error) {
 	switch present {
 	case 0:
 		return "", nil
-	case len(sharedClassChangeMaps) + len(sharedClassChangePrograms):
+	case len(maps) + len(programs):
 		return "1", nil
 	}
-	return "", fmt.Errorf("object carries %d of the class-change resources %v %v", present, sharedClassChangeMaps, sharedClassChangePrograms)
+	return "", fmt.Errorf("object carries %d of the %s resources %v %v", present, what, maps, programs)
 }
 
 // SupportsClassChange reports whether the admitted shared image advertises

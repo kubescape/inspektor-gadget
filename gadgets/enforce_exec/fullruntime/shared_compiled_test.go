@@ -131,7 +131,8 @@ func TestSharedPublishCompiledStale(t *testing.T) {
 // revision refusals Publish runs, and changes nothing.
 func TestSharedCompileRefusals(t *testing.T) {
 	pub := newSharedFakePublisher()
-	n, _, a, _ := sharedStartPublishingNode(t, pub)
+	// An image built before argv facts: an argv policy is refused.
+	n, _, a, _ := sharedStartPublishingNodeWith(t, pub, sharedProductPreArgvManifest())
 	slot := a.Inspect().RouteSlot
 	argv := sharedTestSourcePolicy("p", "1", "app")
 	argv.Rules[0].Target.Argv = &fullpolicy.Argv{Contains: []string{"-c"}}

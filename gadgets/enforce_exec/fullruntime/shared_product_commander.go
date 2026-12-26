@@ -669,6 +669,8 @@ type sharedPublishFields struct {
 	imageDev    uint32
 	// execMap: se_snapshot_metadata.exec_map_flags (sharedExecMapFlags).
 	execMap uint32
+	// facts: se_snapshot_metadata.fact_flags (sharedPolicyFactFlags).
+	facts uint32
 	// flags: OPAQUE_REAL_PUBLISH_F_* (a class change); token: the K3 taint
 	// sequence of the census an Audit -> Strict class change was decided on.
 	flags uint32
@@ -699,10 +701,13 @@ func sharedProductPublishBody(f sharedPublishFields) ([]byte, error) {
 		(f.execMap != 0 && f.execMap&sharedExecMapFlagJudge == 0) {
 		return nil, fmt.Errorf("executable-mapping flags %#x with image handle %d", f.execMap, f.imageHandle)
 	}
+	if f.facts&^sharedFactFlagArgv != 0 {
+		return nil, fmt.Errorf("fact flags %#x", f.facts)
+	}
 	// struct se_snapshot_metadata: root_epochs[8], policy_uids[8],
 	// image_handle, role_writers, required_known, container_length,
-	// container[256], image_dev, exec_map_flags, exec_map_reserved. One
-	// policy (count 1).
+	// container[256], image_dev, exec_map_flags, fact_flags. One policy
+	// (count 1).
 	m := b[80 : 80+sharedSnapshotMetadataBytes]
 	le.PutUint64(m[0:], f.policy.RootEpoch)
 	le.PutUint64(m[64:], f.policy.UID)
@@ -711,6 +716,7 @@ func sharedProductPublishBody(f sharedPublishFields) ([]byte, error) {
 	copy(m[148:], f.container)
 	le.PutUint32(m[404:], f.imageDev)
 	le.PutUint32(m[sharedExecMapMetadataOffset:], f.execMap)
+	le.PutUint32(m[sharedExecMapMetadataOffset+4:], f.facts)
 	return b, nil
 }
 
@@ -1037,7 +1043,7 @@ func (c *productCommander) publishFirst(ctx context.Context, slot uint32, cgroup
 	body, err := sharedProductPublishBody(sharedPublishFields{
 		cgroup: cgroup, scope: scope, objectGeneration: generation, init: init, initRole: compiled.RootRole,
 		slot: slot, class: compiled.Class, object: object, bank: slot, policy: compiled, container: policy.Container,
-		imageHandle: imageHandle, imageDev: imageDev, execMap: execMap,
+		imageHandle: imageHandle, imageDev: imageDev, execMap: execMap, facts: sharedPolicyFactFlags(policy.Source),
 	})
 	if err != nil {
 		c.discard(context.WithoutCancel(ctx), object)
@@ -1184,7 +1190,7 @@ func (c *productCommander) revise(ctx context.Context, slot uint32, cgroup uint6
 	fields := sharedPublishFields{
 		cgroup: cgroup, scope: record.scope, generationExpected: route.State.Generation, objectGeneration: generation,
 		initRole: compiled.RootRole, slot: slot, class: compiled.Class, object: object, bank: slot, policy: compiled, container: policy.Container,
-		imageHandle: imageHandle, imageDev: imageDev, execMap: execMap, flags: flags, token: token,
+		imageHandle: imageHandle, imageDev: imageDev, execMap: execMap, facts: sharedPolicyFactFlags(policy.Source), flags: flags, token: token,
 	}
 	strictward := classChange && compiled.Class == sharedClassStrict
 	var body []byte

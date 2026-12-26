@@ -266,6 +266,31 @@ int main(void)
 		assert(e.facts_unknown == bits[i]);
 	}
 
+	/* SUB-10871: an incomplete argv names its reason (fe_facts argc,
+	 * SE_AV_* of full/shared_pass_argv.h); a complete one names none. */
+	static const __u32 reasons[] = {
+		0,
+		SE_VERDICT_ARGV_OVER_COUNT,
+		SE_VERDICT_ARGV_OVER_BYTES,
+		SE_VERDICT_ARGV_READ_FAULT,
+		SE_VERDICT_ARGV_INTERP,
+		SE_VERDICT_ARGV_ABI,
+		SE_VERDICT_ARGV_STORE,
+	};
+	for (int i = 0; i < (int)(sizeof(reasons) / sizeof(reasons[0])); i++) {
+		known_facts();
+		facts.argv_complete = 0;
+		facts.argc = i;
+		d = decision(0, 2, FE_OK);
+		e = fill(&facts, &d, meta(2, SE_VERDICT_DECISION), 0);
+		assert(e.facts_unknown == (SE_VERDICT_UNKNOWN_ARGV | reasons[i]));
+	}
+	known_facts();
+	facts.argc = 2;
+	d = decision(0, 2, FE_OK);
+	e = fill(&facts, &d, meta(2, SE_VERDICT_DECISION), 0);
+	assert(!e.facts_unknown);
+
 	/* Faults (user decision D1): Strict deny=1 mode=2, Audit deny=1
 	 * mode=1, error 1 both, no rules, every fact unknown without facts. */
 	e = fill(0, 0, meta(2, SE_VERDICT_FAULT), 0);
